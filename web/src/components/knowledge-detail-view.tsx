@@ -13,7 +13,7 @@ export function KnowledgeDetailView({ recordId, remote: { data, error, loading }
         <article className="content-panel record-detail">
           <div className="detail-topline"><span className="verified-tag">{data.validation_state}</span><span>Scope · {data.scope_id}</span></div>
           <div className="record-content">{data.content}</div>
-          <SourceProvenance source={data} />
+          <details className="provenance-disclosure"><summary>Source, version and provenance</summary><SourceProvenance source={data} /></details>
           <div className="detail-footer"><span>Record {data.record_id}</span><NavLink className="primary-link" href={`/sources/${encodeURIComponent(data.record_id)}`}>Inspect source provenance <span>→</span></NavLink></div>
         </article>
       </>}

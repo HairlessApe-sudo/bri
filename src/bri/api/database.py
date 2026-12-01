@@ -260,6 +260,25 @@ class Database:
         except psycopg.Error as exc:
             raise DatabaseUnavailable("authenticated session lookup failed") from exc
 
+    def read_noordlicht_status(self, auth_user_id: str, session_id: str, issuer: str,
+                               principal_id: str) -> tuple[str, str] | None:
+        try:
+            user, sid, actor = tuple(str(UUID(value)) for value in (auth_user_id, session_id, principal_id))
+        except (ValueError, TypeError, AttributeError):
+            return None
+        try:
+            with self._connect() as connection:
+                connection.execute("SET TRANSACTION READ ONLY")
+                connection.execute("SET LOCAL statement_timeout = '3s'")
+                if connection.execute("SELECT session_user, current_user").fetchone() != ("bri_app", "bri_app"):
+                    raise DatabaseUnavailable("unexpected platform workspace database role")
+                self._set_auth_user_context(connection, user)
+                row = connection.execute("SELECT * FROM bri.read_am7_noordlicht_status(%s,%s,%s,%s)",
+                                         (user, sid, issuer, actor)).fetchone()
+                return None if row is None else (row[0], row[1])
+        except psycopg.Error as exc:
+            raise DatabaseUnavailable("platform workspace status unavailable") from exc
+
     def start_auth_session(
         self,
         auth_user_id: str,

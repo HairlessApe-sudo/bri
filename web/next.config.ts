@@ -3,6 +3,7 @@ import { backendProxyPrefix } from './src/lib/backend-proxy.mjs';
 
 const nextConfig: NextConfig = {
   poweredByHeader: false,
+  devIndicators: false,
   reactStrictMode: true,
   // Let exact proxy routes reject a trailing slash rather than redirecting to an allowed path.
   skipTrailingSlashRedirect: true,

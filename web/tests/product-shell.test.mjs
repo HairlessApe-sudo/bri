@@ -5,7 +5,7 @@ const read = p => readFileSync(new URL('../src/' + p, import.meta.url), 'utf8');
 test('public preview is explicit, data-free and independent of authenticated shell', () => {
   assert.ok(existsSync(new URL('../src/app/preview/page.tsx', import.meta.url)), 'public preview route exists');
   const preview = read('components/product-preview.tsx');
-  assert.match(preview, /UI-only preview/);
+  assert.match(preview, /Interactive fictional demonstration/);
   assert.match(preview, /No account is signed in/);
   assert.doesNotMatch(preview, /fetch\(|useRemote|supabase|authMode|\/api\//);
   assert.match(read('app/preview/[section]/page.tsx'), /notFound/);

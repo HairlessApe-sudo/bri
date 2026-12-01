@@ -131,6 +131,9 @@ class DatabaseProtocol(Protocol):
 
     def auth_session_is_active(self, auth_user_id: str, session_id: str) -> bool: ...
 
+    def read_noordlicht_status(self, auth_user_id: str, session_id: str, issuer: str,
+                               principal_id: str) -> tuple[str, str] | None: ...
+
     def protected_tenant_context(self, tenant_id: str, *, auth_user_id: str, session_id: str,
                                  principal_id: str, issuer: str) -> ContextManager[TenantSession]: ...
 
@@ -632,7 +635,7 @@ def create_app(
             response = await audit_denial(request, response, active_database)
         elapsed_ms = (time.perf_counter() - started) * 1000
         response.headers["X-Request-ID"] = request_id
-        if private_account_read:
+        if private_account_read or path == "/v1/me/workspace":
             response.headers["Cache-Control"] = "no-store"
         if path == "/v1/knowledge" or path.startswith(("/v1/knowledge/", "/v1/sources/")):
             response.headers["Cache-Control"] = "private, no-store"
@@ -652,10 +655,14 @@ def create_app(
             content={"status": "unavailable", "database": "unavailable"},
         )
 
+    def auth_outcome(reason: str) -> dict[str, str]:
+        return {"X-BRI-Auth-Outcome": reason}
+
     async def verify_remote_identity(
         request: Request,
         authorization: str | None,
         x_dev_identity: str | None,
+        *, typed: bool = False,
     ) -> AuthenticatedIdentity:
         request.state.audit_phase = "authentication"
         if active_settings.auth_mode != "supabase":
@@ -675,11 +682,13 @@ def create_app(
             identity: AuthenticatedIdentity = await active_token_verifier.verify(access_token)
         except MfaRejected as exc:
             request.state.audit_phase = "mfa"
-            raise HTTPException(status_code=401, detail="Authentication was rejected") from exc
+            raise HTTPException(status_code=401, detail="Authentication was rejected",
+                                headers=auth_outcome("mfa-required") if typed else None) from exc
         except AuthenticationRejected as exc:
             raise HTTPException(status_code=401, detail="Authentication was rejected") from exc
         except AuthenticationUnavailable as exc:
-            raise HTTPException(status_code=503, detail="Authentication service is unavailable") from exc
+            raise HTTPException(status_code=503, detail="Authentication service is unavailable",
+                                headers=auth_outcome("auth-unavailable") if typed else None) from exc
         request.state.authenticated_identity = identity
         request.state.audit_phase = "membership"
         return identity
@@ -781,14 +790,15 @@ def create_app(
         mark(request, "session_start", "input")
         if await request.body():
             raise HTTPException(status_code=400, detail="Session requests do not accept a body")
-        identity = await verify_remote_identity(request, authorization, x_dev_identity)
+        identity = await verify_remote_identity(request, authorization, x_dev_identity, typed=True)
         principal = active_database.resolve_authenticated_principal(
             identity.auth_user_id,
             identity.issuer,
             identity.auth_user_id,
         )
         if principal is None:
-            raise HTTPException(status_code=403, detail="No active BRI identity mapping exists")
+            raise HTTPException(status_code=403, detail="No active BRI identity mapping exists",
+                                headers=auth_outcome("account-ineligible"))
         request.state.audit_phase = "session"
         expires_at = active_database.start_auth_session(
             identity.auth_user_id,
@@ -800,6 +810,8 @@ def create_app(
             totp_authenticated_at=identity.totp_authenticated_at,
         )
         if expires_at is None:
+            # The database can refuse for several reasons (including a retired
+            # SID or stale authentication). The result does not identify which.
             raise HTTPException(status_code=403, detail="BRI session cannot be started for this identity")
         return {"status": "active", "expires_at": expires_at.isoformat()}
 
@@ -863,6 +875,45 @@ def create_app(
         if not active_database.revoke_auth_session(identity.auth_user_id, identity.session_id, correlation_id=request.state.request_id):
             raise HTTPException(status_code=403, detail="Session revocation was not confirmed")
         return Response(status_code=204)
+
+    @app.get("/v1/me/workspace", tags=["identity"], summary="Resolve the signed-in caller's ordinary workspace")
+    async def my_workspace(
+        request: Request,
+        authorization: str | None = Header(default=None, alias="Authorization"),
+        x_dev_identity: str | None = Header(default=None, alias="X-Dev-Identity"),
+    ) -> dict[str, Any]:
+        mark(request, "authenticate", "input")
+        if request.query_params or await request.body():
+            raise HTTPException(status_code=400, detail="Workspace does not accept selection parameters")
+        identity = await verify_remote_identity(request, authorization, x_dev_identity, typed=True)
+        principal = active_database.resolve_authenticated_principal(identity.auth_user_id, identity.issuer, identity.auth_user_id)
+        if principal is None:
+            raise HTTPException(status_code=403, detail="No active BRI identity mapping exists",
+                                headers=auth_outcome("account-ineligible"))
+        request.state.audit_phase = "session"
+        if not active_database.auth_session_is_active(identity.auth_user_id, identity.session_id):
+            raise HTTPException(status_code=401, detail="BRI session is inactive or expired",
+                                headers=auth_outcome("session-inactive"))
+        request.state.audit_phase = "authority"
+        if principal.platform_superadmin:
+            status = active_database.read_noordlicht_status(
+                identity.auth_user_id, identity.session_id, identity.issuer, principal.subject_id,
+            )
+            if status is None:
+                raise HTTPException(status_code=403, detail="Platform access could not be confirmed")
+            activation, eligibility = status
+            return {"workspace": "platform", "noordlicht": {"activation": activation, "eligibility": eligibility}}
+        if len(principal.tenant_ids) == 1:
+            try:
+                with active_database.protected_tenant_context(
+                    next(iter(principal.tenant_ids)), auth_user_id=identity.auth_user_id,
+                    session_id=identity.session_id, principal_id=principal.subject_id, issuer=identity.issuer,
+                ):
+                    return {"workspace": "customer"}
+            except ProtectedAccessDenied:
+                pass
+        raise HTTPException(status_code=403, detail="No usable client context could be confirmed",
+                            headers=auth_outcome("no-tenant-access"))
 
     @app.get("/v1/me/tenants", tags=["identity"], summary="List the caller's explicitly active BRI tenant memberships")
     def my_tenants(principal: Principal = Depends(current_principal)) -> dict[str, list[str]]:

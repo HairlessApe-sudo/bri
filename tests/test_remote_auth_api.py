@@ -434,6 +434,18 @@ class RemoteAuthenticationApiTests(unittest.TestCase):
             200,
         )
 
+    def test_session_start_does_not_classify_an_unexplained_database_refusal(self) -> None:
+        headers = {"Authorization": "Bearer valid-supabase-token"}
+        client, _, database = make_app(principal=self.principal)
+        with patch.object(database, "start_auth_session", return_value=None):
+            response = client.post("/v1/auth/session", headers=headers)
+        self.assertEqual(response.status_code, 403)
+        self.assertNotIn("x-bri-auth-outcome", response.headers)
+        client, _, _ = make_app(principal=None)
+        response = client.post("/v1/auth/session", headers=headers)
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(response.headers["x-bri-auth-outcome"], "account-ineligible")
+
     def test_remote_logout_revokes_the_bri_session(self) -> None:
         client, _, _ = make_app(principal=self.principal)
         response = client.delete(
