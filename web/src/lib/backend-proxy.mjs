@@ -1,3 +1,4 @@
+import { briAuthFailureReason } from './auth-flow.mjs';
 import { DIRECTORY_FILTERS, DIRECTORY_MAX_OFFSET, DIRECTORY_MAX_QUERY, isDirectoryUserId, isHistoryCursor } from './user-directory.mjs';
 
 // Include encoded aliases in the development log and auth-refresh exclusions.
@@ -54,8 +55,10 @@ function backendOrigin(env, mode) {
   if (mode === 'synthetic' && (base.protocol !== 'http:' || !['127.0.0.1', 'localhost', '[::1]'].includes(base.hostname))) {
     throw new Error('Backend origin must be loopback HTTP');
   }
-  if (mode === 'supabase' && (base.protocol !== 'https:' || !base.hostname)) {
-    throw new Error('Backend origin must be a fixed HTTPS origin');
+  const localDevelopmentHttp = env.NODE_ENV === 'development' && !env.VERCEL
+    && base.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]'].includes(base.hostname);
+  if (mode === 'supabase' && ((base.protocol !== 'https:' && !localDevelopmentHttp) || !base.hostname)) {
+    throw new Error('Backend origin must be HTTPS, or loopback HTTP in local development');
   }
   return base;
 }
@@ -161,6 +164,54 @@ export function buildBackendRequest(path, searchParams, env = process.env, optio
   return makeBackendRequest(validateBackendTarget(path, searchParams, mode, method), env, mode, options.accessToken);
 }
 
+const exactKeys = (value, keys) => Boolean(value && typeof value === 'object' && !Array.isArray(value)
+  && Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key)));
+
+async function readAdmissionPayload(response) {
+  const reader = response.body?.getReader();
+  if (!reader) throw new Error('Missing workspace response');
+  const bytes = new Uint8Array(1024);
+  let total = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (total + value.length > bytes.length) {
+      void reader.cancel().catch(() => {});
+      throw new Error('Workspace response too large');
+    }
+    bytes.set(value, total);
+    total += value.length;
+  }
+  return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(0, total)));
+}
+
+// Fixed server-render admission check. This path is not browser-proxied.
+export async function readWorkspaceAdmission(accessToken, env = process.env, fetchImpl = fetch) {
+  try {
+    if (resolveUiAuthMode(env) !== 'supabase') return { reason: 'auth-unavailable' };
+    const { url, headers } = makeBackendRequest({ normalized: '/v1/me/workspace', params: new URLSearchParams() }, env, 'supabase', accessToken);
+    const response = await fetchImpl(url, {
+      method: 'GET', headers: Object.fromEntries(headers), cache: 'no-store',
+      redirect: 'manual', signal: AbortSignal.timeout(8000),
+    });
+    if (response.status !== 200) {
+      void response.body?.cancel().catch(() => {});
+      return { reason: briAuthFailureReason(response) };
+    }
+    const payload = await readAdmissionPayload(response);
+    if (exactKeys(payload, ['workspace']) && payload.workspace === 'customer') return { workspace: 'customer' };
+    if (exactKeys(payload, ['workspace', 'noordlicht']) && payload.workspace === 'platform'
+        && exactKeys(payload.noordlicht, ['activation', 'eligibility'])
+        && ['activated', 'not-activated'].includes(payload.noordlicht.activation)
+        && ['meets-floor', 'below-floor', 'unavailable'].includes(payload.noordlicht.eligibility)) {
+      return { workspace: 'platform', noordlicht: payload.noordlicht };
+    }
+  } catch {
+    // Keep the bearer and upstream diagnostics out of redirects.
+  }
+  return { reason: 'auth-unavailable' };
+}
+
 export function assertNoSpoofedIdentityHeaders(headers) {
   for (const name of ['x-dev-identity', 'x-tenant-id', 'x-bri-tenant-context']) {
     if (headers.has(name)) {
@@ -181,6 +232,28 @@ export function assertSameOriginMutation(requestUrl, originHeader) {
   }
 }
 
+async function assertBodylessSessionRequest(request) {
+  const length = request.headers.get('content-length');
+  const rejected = () => new BackendRequestError('Session routes do not accept a body', 400);
+  if ((length !== null && length !== '0') || request.headers.has('transfer-encoding')) throw rejected();
+  // Next can wrap an empty incoming POST/DELETE in a non-null stream. Do
+  // not buffer it or accept even one byte before looking up the session.
+  const reader = request.body?.getReader();
+  if (!reader) return;
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) return;
+      if (value?.byteLength) {
+        void reader.cancel().catch(() => {});
+        throw rejected();
+      }
+    }
+  } finally {
+    reader.releaseLock();
+  }
+}
+
 export async function prepareProxyRequest(request, path, env, readSessionToken) {
   const method = request.method.toUpperCase();
   const mode = resolveUiAuthMode(env);
@@ -196,7 +269,8 @@ export async function prepareProxyRequest(request, path, env, readSessionToken) 
     }
     if (method === 'POST' || method === 'DELETE') {
       assertSameOriginMutation(request.url, request.headers.get('origin'));
-      if (request.body !== null) throw new BackendRequestError('Session routes do not accept a body', 400);
+      if (target.normalized === '/v1/auth/session') await assertBodylessSessionRequest(request);
+      else if (request.body !== null) throw new BackendRequestError('Session routes do not accept a body', 400);
     }
     accessToken = await readSessionToken(target.directory);
     if (!accessToken) throw new BackendRequestError('Authentication required', 401);

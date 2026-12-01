@@ -1,3 +1,4 @@
+import { explicitBriAuthOutcome } from '@/lib/auth-flow.mjs';
 import { NextResponse } from 'next/server';
 import { recoveryBinding } from '@/lib/password-recovery.mjs';
 import { BackendRequestError, prepareProxyRequest, readProxySessionToken } from '@/lib/backend-proxy.mjs';
@@ -37,6 +38,14 @@ async function proxyRequest(request: Request, context: RouteContext) {
     }
     const binding = accessToken && method === 'POST' && path.join('/') === 'v1/auth/recovery/invalidate' && upstream.status === 204
       ? await recoveryBinding(accessToken) : null;
+    const authOutcome = method === 'POST' && url.endsWith('/v1/auth/session') ? explicitBriAuthOutcome(upstream) : undefined;
+    if (method === 'POST' && url.endsWith('/v1/auth/session') && !upstream.ok) {
+      void upstream.body?.cancel().catch(() => {});
+      return NextResponse.json({ detail: 'Sign-in could not be completed.' }, {
+        status: upstream.status >= 400 ? upstream.status : 502,
+        headers: { 'cache-control': 'no-store', ...(authOutcome ? { 'x-bri-auth-outcome': authOutcome } : {}) },
+      });
+    }
     const body = upstream.status === 204 || upstream.status === 304 ? null : await upstream.text();
     return new Response(body, {
       status: upstream.status,

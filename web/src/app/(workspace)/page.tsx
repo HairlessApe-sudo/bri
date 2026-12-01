@@ -12,7 +12,7 @@ export default function Dashboard() {
   const knowledge = useRemote<KnowledgeRecord[]>('/api/bri/v1/knowledge');
 
   return <>
-    <PageHeading eyebrow="WORKSPACE / OVERVIEW" title="Organisation intelligence" description="A governed view of organisational information and validated knowledge." />
+    <PageHeading eyebrow="WORKSPACE / DASHBOARD" title="Dashboard" description="A governed view of organisational information and validated knowledge." />
     <section className="dashboard-intro">
       <div><span className="section-kicker">YOUR WORKSPACE</span><h2>Knowledge, with its context intact.</h2><p>Explore the organisation and inspect validated records with their original source references.</p></div>
       <div className="live-indicator"><span className={health.data?.status === 'ok' ? 'pulse-dot is-live' : 'pulse-dot'} />

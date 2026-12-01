@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { errorMessageForStatus } from '../src/lib/client-errors.mjs';
-import { BackendRequestError, assertNoSpoofedIdentityHeaders, assertSameOriginMutation, buildBackendRequest, resolveUiAuthMode } from '../src/lib/backend-proxy.mjs';
+import { BackendRequestError, assertNoSpoofedIdentityHeaders, assertSameOriginMutation, buildBackendRequest, prepareProxyRequest, resolveUiAuthMode } from '../src/lib/backend-proxy.mjs';
 
 test('maps access denied, identity, missing record, and server failures to explicit states', () => {
   assert.match(errorMessageForStatus(403), /Access denied/);
@@ -71,6 +71,22 @@ test('hosted Supabase mode allows only bodyless session start and revoke methods
     assert.equal(result.url, 'https://api.example.test/v1/auth/session');
     assert.deepEqual([...result.headers.entries()], [['authorization', 'Bearer server-session-token']]);
   }
+});
+
+test('the real Next empty POST stream is accepted but payloads never reach session lookup', async () => {
+  const hosted = { BRI_UI_AUTH_MODE: 'supabase', BRI_API_ORIGIN: 'https://api.example.test' };
+  const origin = 'https://ui.example.test';
+  const send = (body, headers = {}) => new Request(`${origin}/api/bri/v1/auth/session`, {
+    method: 'POST', duplex: 'half', body, headers: { origin, ...headers },
+  });
+  let lookups = 0;
+  const prepare = request => prepareProxyRequest(request, '/v1/auth/session', hosted, async () => { ++lookups; return 'signed.token'; });
+  const result = await prepare(send(new ReadableStream({ start(controller) { controller.close(); } }), { 'content-length': '0' }));
+  assert.equal(result.url, 'https://api.example.test/v1/auth/session');
+  for (const request of [send('x'), send('x', { 'content-length': '0' }), send('', { 'transfer-encoding': 'chunked' })]) {
+    await assert.rejects(prepare(request), { status: 400 });
+  }
+  assert.equal(lookups, 1);
 });
 
 test('hosted mode denies missing sessions, synthetic writes, unapproved methods, and spoof paths', () => {

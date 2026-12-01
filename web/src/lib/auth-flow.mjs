@@ -1,3 +1,90 @@
+const notices = new Map([
+  ['invalid-credentials', 'Email or password could not be verified.'],
+  ['mfa-required', 'Verification with your authenticator is required. Check your code or sign in again.'],
+  ['session-inactive', 'Your sign-in session is inactive or expired. Sign in again to continue.'],
+  ['auth-unavailable', 'BRI could not verify your sign-in right now. Try again later.'],
+  ['sign-in-not-verified', 'BRI could not verify your sign-in. Sign in again to continue.'],
+  ['account-ineligible', 'This account is not eligible for BRI access. Contact authorized BRI support.'],
+  ['no-tenant-access', 'No active tenant access could be confirmed for this account. Contact authorized BRI support.'],
+  ['access-not-confirmed', 'BRI could not confirm active access for this account. Contact authorized BRI support if this persists.'],
+  ['no-active-access', 'BRI could not confirm active access for this account. Contact authorized BRI support if this persists.'],
+  ['session-cleanup-pending', 'You are signed out. The BRI session revocation could not be confirmed; it will expire automatically.'],
+  ['recovery-link-invalid', 'That recovery link is invalid or expired. Request a new one.'],
+  ['password-updated', 'Your password was updated. Sign in with your new password and verify your authenticator.'],
+]);
+
+export function authNotice(reason) {
+  return notices.get(reason) ?? '';
+}
+
+export class SafeAuthError extends Error {
+  constructor(reason) {
+    super(authNotice(reason) || authNotice('auth-unavailable'));
+    this.name = 'SafeAuthError';
+  }
+}
+
+export function loginRoute(reason) {
+  return notices.has(reason) ? `/login?reason=${reason}` : '/login';
+}
+
+export function providerFailureReason(error, operation) {
+  if (operation === 'password' && error?.code === 'invalid_credentials') return 'invalid-credentials';
+  if (operation === 'mfa' && ['mfa_verification_failed', 'mfa_challenge_expired', 'insufficient_aal'].includes(error?.code)) return 'mfa-required';
+  if (['session_not_found', 'session_expired', 'refresh_token_not_found', 'refresh_token_already_used'].includes(error?.code)) return 'session-inactive';
+  if (error?.name === 'AuthSessionMissingError') return operation === 'session' ? 'signed-out' : 'session-inactive';
+  if (error?.name === 'AuthRetryableFetchError' || error?.status >= 500) return 'auth-unavailable';
+  return operation === 'password' || operation === 'claims' ? 'sign-in-not-verified' : 'auth-unavailable';
+}
+
+// The fixed status/code pairs are the only upstream feedback forwarded to a browser.
+export function explicitBriAuthOutcome(response) {
+  const code = response.headers.get('x-bri-auth-outcome');
+  if (response.status === 401 && ['mfa-required', 'session-inactive'].includes(code)) return code;
+  if (response.status === 403 && ['account-ineligible', 'no-tenant-access'].includes(code)) return code;
+  if (response.status === 503 && code === 'auth-unavailable') return code;
+  return undefined;
+}
+
+export function briAuthFailureReason(response) {
+  return explicitBriAuthOutcome(response) ?? (response.status === 401 ? 'sign-in-not-verified'
+    : response.status === 403 ? 'access-not-confirmed' : 'auth-unavailable');
+}
+
+export async function readVerifiedCookie(auth) {
+  try {
+    const { data, error } = await auth.getSession();
+    if (error) return { reason: providerFailureReason(error, 'session') };
+    const accessToken = data?.session?.access_token;
+    if (!accessToken) return { reason: 'signed-out' };
+    const { data: claimsData, error: claimsError } = await auth.getClaims(accessToken);
+    if (claimsError) return { reason: providerFailureReason(claimsError, 'claims') };
+    const claims = claimsData?.claims;
+    if (!claims?.sub || typeof claims.sub !== 'string' || claims.role !== 'authenticated' || claims.is_anonymous === true) {
+      return { reason: 'sign-in-not-verified' };
+    }
+    return { accessToken, claims };
+  } catch {
+    return { reason: 'auth-unavailable' };
+  }
+}
+
+export async function readWorkspaceAuth(auth) {
+  const verified = await readVerifiedCookie(auth);
+  if (verified.reason) return { reason: verified.reason };
+  try {
+    const { data, error } = await auth.mfa.listFactors();
+    if (error) return { reason: providerFailureReason(error, 'mfa') };
+    if (!Array.isArray(data?.totp)) return { reason: 'auth-unavailable' };
+    const hasVerifiedTotp = data.totp.some(factor => factor.status === 'verified');
+    return { accessToken: verified.accessToken, destination: resolveMfaRoute({
+      currentLevel: verified.claims.aal, nextLevel: hasVerifiedTotp ? 'aal2' : 'aal1', hasVerifiedTotp,
+    }) };
+  } catch {
+    return { reason: 'auth-unavailable' };
+  }
+}
+
 export function resolveMfaRoute({ currentLevel, nextLevel, hasVerifiedTotp }) {
   if (currentLevel === 'aal2' && nextLevel === 'aal2' && hasVerifiedTotp === true) return '/';
   if (hasVerifiedTotp === true) return '/auth/mfa/challenge';
@@ -56,15 +143,16 @@ export function recoveryState(claims, verifiedTotp, now = Date.now() / 1000) {
 // falls through to enrollment or to the workspace session-start path.
 export async function verifyTotpChallenge(mfa, code, recovery = false) {
   const {data, error} = await mfa.listFactors();
-  if (error) throw new Error('Authenticator status could not be verified.');
+  if (error) throw new SafeAuthError(providerFailureReason(error, 'mfa'));
   const factor = data?.totp?.find(item => item.status === 'verified');
   if (!factor) {
     if (recovery) throw new Error('Recovery requires your registered authenticator. Contact BRI support.');
     return '/auth/mfa/enroll';
   }
   const challenge = await mfa.challenge({factorId: factor.id});
-  if (challenge.error || !challenge.data?.id) throw new Error('Authenticator challenge could not be started.');
+  if (challenge.error || !challenge.data?.id) throw new SafeAuthError(providerFailureReason(challenge.error, 'mfa'));
   const verified = await mfa.verify({factorId: factor.id, challengeId: challenge.data.id, code: code.trim()});
-  if (verified.error) throw new Error('That code was not accepted. Check the code and try again.');
+  if (verified.error) throw recovery ? new Error('That code was not accepted. Check the code and try again.')
+    : new SafeAuthError(providerFailureReason(verified.error, 'mfa'));
   return recovery ? '/auth/update-password' : null;
 }

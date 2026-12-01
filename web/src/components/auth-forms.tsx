@@ -3,14 +3,8 @@
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { type FormEvent, useEffect, useState } from 'react';
-import { completeBriAuth, verifyTotpChallenge } from '@/lib/auth-flow.mjs';
+import { authNotice, briAuthFailureReason, completeBriAuth, providerFailureReason, SafeAuthError, verifyTotpChallenge } from '@/lib/auth-flow.mjs';
 import { createSupabaseBrowserClient } from '@/lib/supabase/browser';
-
-function messageFromApi(status: number) {
-  if (status === 403) return 'This account is not linked to active BRI access. Contact authorized BRI support.';
-  if (status === 401) return 'Your sign-in session expired. Sign in again to continue.';
-  return 'BRI could not start a session. Try again later.';
-}
 
 async function startBriSession() {
   const response = await fetch('/api/bri/v1/auth/session', {
@@ -18,15 +12,15 @@ async function startBriSession() {
     credentials: 'same-origin',
     cache: 'no-store',
   });
-  if (!response.ok) throw new Error(messageFromApi(response.status));
+  if (!response.ok) throw new SafeAuthError(briAuthFailureReason(response));
 }
 
 async function routeAfterAuth(router: ReturnType<typeof useRouter>) {
   const supabase = createSupabaseBrowserClient();
   const { data: assurance, error: assuranceError } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
-  if (assuranceError) throw new Error('Authentication status could not be verified. Try again.');
+  if (assuranceError) throw new SafeAuthError(providerFailureReason(assuranceError, 'mfa'));
   const { data: factorData, error: factorError } = await supabase.auth.mfa.listFactors();
-  if (factorError) throw new Error('Authentication status could not be verified. Try again.');
+  if (factorError) throw new SafeAuthError(providerFailureReason(factorError, 'mfa'));
   const hasVerifiedTotp = Boolean(factorData?.totp?.some((factor) => factor.status === 'verified'));
   const destination = await completeBriAuth({
     currentLevel: assurance?.currentLevel ?? null,
@@ -58,10 +52,10 @@ export function LoginForm({ notice = '' }: { notice?: string }) {
     setError('');
     try {
       const { error: signInError } = await createSupabaseBrowserClient().auth.signInWithPassword({ email: email.trim(), password });
-      if (signInError) throw new Error('Email or password could not be verified.');
+      if (signInError) throw new SafeAuthError(providerFailureReason(signInError, 'password'));
       await routeAfterAuth(router);
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : 'Sign-in could not be completed.');
+      setError(caught instanceof SafeAuthError ? caught.message : authNotice('auth-unavailable'));
       setBusy(false);
     }
   }
@@ -89,12 +83,12 @@ export function TotpChallengeForm() {
     async function checkFactors() {
       try {
         const { data, error: factorError } = await createSupabaseBrowserClient().auth.mfa.listFactors();
-        if (factorError) throw factorError;
+        if (factorError) throw new SafeAuthError(providerFailureReason(factorError, 'mfa'));
         if (!data?.totp?.some((factor) => factor.status === 'verified') && !cancelled) {
           router.replace('/auth/mfa/enroll');
         }
-      } catch {
-        if (!cancelled) setError('A verified authenticator could not be found. Sign in again or contact BRI support.');
+      } catch (caught) {
+        if (!cancelled) setError(caught instanceof SafeAuthError ? caught.message : authNotice('auth-unavailable'));
       } finally {
         if (!cancelled) setLoading(false);
       }
@@ -113,7 +107,7 @@ export function TotpChallengeForm() {
       if (destination) router.replace(destination);
       else await routeAfterAuth(router);
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : 'Verification did not complete. Check the code or contact BRI support.');
+      setError(caught instanceof SafeAuthError ? caught.message : authNotice('auth-unavailable'));
       setBusy(false);
     }
   }
@@ -141,7 +135,7 @@ export function TotpEnrollmentForm() {
     try {
       const supabase = createSupabaseBrowserClient();
       const { data: existing, error: listError } = await supabase.auth.mfa.listFactors();
-      if (listError) throw listError;
+      if (listError) throw new SafeAuthError(providerFailureReason(listError, 'mfa'));
       const verified = existing?.totp?.find((item) => item.status === 'verified');
       if (verified) {
         router.replace('/auth/mfa/challenge');
@@ -149,13 +143,13 @@ export function TotpEnrollmentForm() {
       }
       for (const pending of existing?.all?.filter((item) => item.factor_type === 'totp' && item.status === 'unverified') ?? []) {
         const { error: removeError } = await supabase.auth.mfa.unenroll({ factorId: pending.id });
-        if (removeError) throw removeError;
+        if (removeError) throw new SafeAuthError(providerFailureReason(removeError, 'mfa'));
       }
       const { data, error: enrollError } = await supabase.auth.mfa.enroll({ factorType: 'totp', friendlyName: 'BRI authenticator' });
-      if (enrollError || !data?.totp) throw new Error('Authenticator setup could not be started.');
+      if (enrollError || !data?.totp) throw new SafeAuthError(providerFailureReason(enrollError, 'mfa'));
       setFactor({ id: data.id, qrCode: data.totp.qr_code, secret: data.totp.secret });
-    } catch {
-      setError('Sign in before setting up an authenticator. If this continues, contact BRI support.');
+    } catch (caught) {
+      setError(caught instanceof SafeAuthError ? caught.message : authNotice('auth-unavailable'));
     } finally {
       setBusy(false);
     }
@@ -169,12 +163,12 @@ export function TotpEnrollmentForm() {
     try {
       const supabase = createSupabaseBrowserClient();
       const { data: challenge, error: challengeError } = await supabase.auth.mfa.challenge({ factorId: factor.id });
-      if (challengeError || !challenge) throw new Error('Authenticator challenge could not be started.');
+      if (challengeError || !challenge) throw new SafeAuthError(providerFailureReason(challengeError, 'mfa'));
       const { error: verifyError } = await supabase.auth.mfa.verify({ factorId: factor.id, challengeId: challenge.id, code: code.trim() });
-      if (verifyError) throw new Error('That code was not accepted. Check the code and try again.');
+      if (verifyError) throw new SafeAuthError(providerFailureReason(verifyError, 'mfa'));
       await routeAfterAuth(router);
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : 'Authenticator setup could not be completed.');
+      setError(caught instanceof SafeAuthError ? caught.message : authNotice('auth-unavailable'));
       setBusy(false);
     }
   }
