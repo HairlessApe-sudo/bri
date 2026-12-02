@@ -113,7 +113,7 @@ try {
     const html = await response.text();
     assert.match(html, /<h1>Platform workspace<\/h1>/);
     assert.match(html, /Fewer than two eligible administrators/);
-    assert.match(html, /Restricted CLI operations/);
+    assert.match(html, /Owner-controlled setup/);
     assert.match(html, />Sign out</);
     assert.doesNotMatch(html, /href="\/(organization|knowledge|users)"|Organisation intelligence/);
   }
