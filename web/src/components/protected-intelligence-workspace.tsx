@@ -3,7 +3,7 @@
 import {useEffect, useRef, useState, type FormEvent} from 'react';
 import {PageHeading, StateMessage, useRemote} from '@/components/data-state';
 import {fetchApi, type OrganizationStructure} from '@/lib/api';
-import {profiles, loadBrief, revalidateBrief} from '@/lib/protected-intelligence.mjs';
+import {profiles, loadBrief, revalidateBrief, formatBriefMarkdown} from '@/lib/protected-intelligence.mjs';
 
 type Brief = Awaited<ReturnType<typeof loadBrief>>;
 const base='/api/bri/v1';
@@ -25,7 +25,7 @@ export function ProtectedIntelligenceWorkspace() {
   window.addEventListener('pagehide',focus);window.addEventListener('focus',focus);document.addEventListener('visibilitychange',hide);
   return ()=>{active.current?.abort();window.removeEventListener('pagehide',focus);window.removeEventListener('focus',focus);document.removeEventListener('visibilitychange',hide);};
  },[]);
- async function run(exporting=false){
+ async function run(exporting: false | 'json' | 'markdown'=false){
   if(active.current)return;
   const captured=brief;
   setBrief(null);setError(null);setBusy(true);
@@ -35,8 +35,9 @@ export function ProtectedIntelligenceWorkspace() {
    const result=exporting&&captured?await revalidateBrief(captured,read):await loadBrief({profileId,question,scopeId,read});
    if(controller.signal.aborted || active.current!==controller)return;
    if(exporting){
-    const url=URL.createObjectURL(new Blob([JSON.stringify(result,null,2)],{type:'application/json'}));
-    const link=document.createElement('a');link.href=url;link.download=`${result.profile.id}-evidence-brief.json`;link.click();setTimeout(()=>URL.revokeObjectURL(url),0);
+    const markdown=exporting==='markdown';
+    const url=URL.createObjectURL(new Blob([markdown?formatBriefMarkdown(result):JSON.stringify(result,null,2)],{type:markdown?'text/markdown;charset=utf-8':'application/json'}));
+    const link=document.createElement('a');link.href=url;link.download=`${result.profile.id}-evidence-brief.${markdown?'md':'json'}`;link.click();setTimeout(()=>URL.revokeObjectURL(url),0);
    }
    setBrief(result);
   }catch(failure){if(!controller.signal.aborted)setError(failure instanceof Error?failure:new Error('Evidence could not be verified.'));}
@@ -67,9 +68,10 @@ export function ProtectedIntelligenceWorkspace() {
     <p className="section-kicker">{brief.method}</p><h2>{brief.profile.name}</h2><p>{brief.question}</p><p>Exact scope: {brief.scopeId} · Profile version {brief.profile.version}</p>
     {!brief.evidence.length&&<p>No matching verified citations for this exact scope. This is a context gap, not evidence that no relevant knowledge exists.</p>}
     {brief.evidence.map(item=><article className="citation-row" key={item.record_id}><h3><a href={item.recordLink}>{item.title}</a></h3><blockquote>{item.excerpt}</blockquote><p>Source version {item.source_version} · {item.source_location}</p><details><summary>Captured evidence identifiers</summary><dl>{['record_id','scope_id','validation_state','source_id','source_version_id','extraction_id','content_sha256'].map(key=><span key={key}><dt>{key}</dt><dd>{String(item[key as keyof typeof item])}</dd></span>)}</dl></details><a href={item.sourceLink}>Inspect protected source provenance →</a></article>)}
-    <h3>Report structure and remaining assessment</h3>{brief.sections.map(section=><p key={section.title}><strong>{section.title}</strong> · {section.status}</p>)}
+    <h3>Structured evidence brief</h3>{brief.sections.map(section=><section key={section.title}><h4>{section.title}</h4><ul>{section.items.map((item,index)=><li key={index}>{section.title==='Human judgment checklist'?'☐ ':''}{item}</li>)}</ul></section>)}
     <h3>Limitations and context gaps</h3><ul>{brief.limitations.map(item=><li key={item}>{item}</li>)}</ul>
-    <button type="button" onClick={()=>void run(true)}>Revalidate and export structured brief (JSON)</button>
+    <button type="button" onClick={()=>void run('json')}>Revalidate and export structured brief (JSON)</button>
+    <button type="button" onClick={()=>void run('markdown')}>Revalidate and export readable brief (Markdown)</button>
     <p>Export rereads the exact records through the protected bridge. Any denial or version change hides the brief; separate reads cannot guarantee one atomic snapshot.</p>
    </section>}
   </StateMessage>

@@ -1,5 +1,14 @@
 # Protected Intelligence WP8 verification
 
+## Usefulness increment (profiles 1.1.0 / brief schema 1.1)
+
+- RED: new `protected-intelligence-format.test.mjs` failed because `formatBriefMarkdown` did not exist. GREEN: deterministic numbered observations, configured whole-token literal dimensions, captured-excerpt-only gaps, context and human checklists now compose into populated sections.
+- Both JSON and Markdown export buttons use the same existing `revalidateBrief` path before Blob creation. No retrieval endpoints, authorization or storage changed.
+- Actual fresh disposable browser fixture: composed `retention` for `fixture-team`; observed E1 with the exact returned retention excerpt, four explicit dimension gaps and human checklist. Captured both real export Blobs: Markdown contained readable sections, quoted excerpt, record/source links and captured provenance; JSON contained the same E1 observation and five populated sections.
+- Enabled backend denial and retried Markdown export: zero Blobs, Access denied visible, prior evidence and scope options hidden.
+- Final focused command: `node --test tests/protected-intelligence*.test.mjs tests/protected-knowledge-view.test.mjs` — 12 passed, 0 failed, 0 skipped. TypeScript `--noEmit --incremental false` passed.
+- Dimensions are case-insensitive whole ASCII-word literal matching over the captured approved excerpt only, not semantic analysis. A literal hit does not establish a fact; no hit does not establish absence in knowledge. No costs, options, scores or recommendations are inferred.
+
 Scope: deterministic evidence briefs only. No provider, database, migration, hosted identity, A15 report service or unified knowledge qualification.
 
 ## Automated
