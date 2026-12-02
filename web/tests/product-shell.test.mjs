@@ -15,5 +15,6 @@ test('persistent product navigation includes all six destinations and login prev
   for (const label of ['Dashboard', 'Organisation', 'Knowledge', 'Intelligence', 'Administration', 'Account']) assert.ok(nav.includes(label), label);
   assert.match(nav, /aria-current/);
   assert.match(read('app/login/page.tsx'), /href="\/preview"/);
-  for (const route of ['intelligence', 'administration', 'account']) assert.ok(existsSync(new URL(`../src/app/(workspace)/${route}/page.tsx`, import.meta.url)), route);
+  for (const route of ['intelligence', 'administration']) assert.ok(existsSync(new URL(`../src/app/(workspace)/${route}/page.tsx`, import.meta.url)), route);
+  assert.ok(existsSync(new URL('../src/app/(identity)/account/page.tsx', import.meta.url)), 'account');
 });

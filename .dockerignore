@@ -1,0 +1,13 @@
+**
+!requirements.txt
+!src/
+!src/bri/
+!src/bri/**
+!api/
+!api/index.py
+!deploy/
+!deploy/backend.py
+!deploy/supabase-root-2021.crt
+**/__pycache__/
+**/*.pyc
+**/.env*

@@ -1,5 +1,6 @@
 import { PageHeading } from '@/components/data-state';
-import { resolveUiAuthMode } from '@/lib/backend-proxy.mjs';
+import { readWorkspaceAdmission, resolveUiAuthMode } from '@/lib/backend-proxy.mjs';
+import { readWorkspaceAuth } from '@/lib/auth-flow.mjs';
 import { createSupabaseServerClient } from '@/lib/supabase/server';
 
 // Identity is request-local and remains behind the ordinary workspace gate.
@@ -9,7 +10,14 @@ export default async function Page() {
   let identity: { id: string; email: string | null; emailConfirmed: boolean } | null = null;
   try {
     if (resolveUiAuthMode(process.env) === 'supabase') {
-      const { data, error } = await (await createSupabaseServerClient()).auth.getUser();
+      const client = await createSupabaseServerClient();
+      const auth = await readWorkspaceAuth(client.auth);
+      if (auth.reason || !('accessToken' in auth) || !auth.accessToken || auth.destination !== '/') throw new Error('Identity not admitted');
+      const admission = await readWorkspaceAdmission(auth.accessToken);
+      if (admission.workspace !== 'platform' && admission.workspace !== 'customer') throw new Error('Identity not admitted');
+      // Re-read exactly the bearer checked by native admission, not a possibly
+      // refreshed unrelated cookie session. Never rely on a layout alone.
+      const { data, error } = await client.auth.getUser(auth.accessToken);
       if (!error && data.user) {
         identity = {
           id: data.user.id,

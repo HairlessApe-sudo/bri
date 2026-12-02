@@ -12,6 +12,7 @@ const links = [
   { href: '/knowledge', label: 'Knowledge', short: '03' },
 ];
 const directoryLink = { href: '/users', label: 'Users', short: '04' };
+const accountLink = { href: '/account', label: 'Account', short: '06' };
 
 type AuthMode = 'synthetic' | 'supabase';
 
@@ -56,7 +57,7 @@ export function AppShell({ children, authMode, workspace = 'customer' }: { child
       <div className="environment"><span className="environment-dot" />{hosted ? workspaceLabel : 'Synthetic development'}</div>
       <p className="nav-label">WORKSPACE</p>
       {!platform ? <WorkspaceNavigation /> : <nav aria-label="Main navigation" className="main-nav">
-        {(platform ? [links[0]] : hosted ? [...links, directoryLink] : links).map((item) => <Link key={item.href} href={item.href} aria-current={pathname === item.href ? 'page' : undefined} className={pathname === item.href || (item.href !== '/' && pathname.startsWith(`${item.href}/`)) ? 'nav-link active' : 'nav-link'}>
+        {(platform ? [links[0], accountLink] : hosted ? [...links, directoryLink] : links).map((item) => <Link key={item.href} href={item.href} aria-current={pathname === item.href ? 'page' : undefined} className={pathname === item.href || (item.href !== '/' && pathname.startsWith(`${item.href}/`)) ? 'nav-link active' : 'nav-link'}>
           <span className="nav-index">{item.short}</span>{item.label}<span className="nav-arrow">↗</span>
         </Link>)}
       </nav>}

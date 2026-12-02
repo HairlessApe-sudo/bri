@@ -55,7 +55,11 @@ const backend = createServer({ key: readFileSync(keyFile), cert: readFileSync(ce
   res.statusCode = 404;
   res.end('{}');
 });
-const bound = new Promise((resolve, reject) => backend.listen(0, ip, resolve).once('error', reject));
+// NEXT_PUBLIC_* values are build-time settings. An isolated fixture can pin
+// this port and build with the same public origin before starting the smoke.
+const providerPort = Number(process.env.BRI_SMOKE_PROVIDER_PORT ?? 0);
+assert.ok(Number.isInteger(providerPort) && providerPort >= 0 && providerPort <= 65535);
+const bound = new Promise((resolve, reject) => backend.listen(providerPort, ip, resolve).once('error', reject));
 await bound;
 const origin = `https://${ip}:${backend.address().port}`;
 const encode = value => Buffer.from(JSON.stringify(value)).toString('base64url');
@@ -114,9 +118,21 @@ try {
     assert.doesNotMatch(html, /href="\/(organization|knowledge|users)"|Organisation intelligence/);
   }
   assert.deepEqual(observed, Array.from({ length: 3 }, () => ({ url: '/v1/me/workspace', method: 'GET', bearer: `Bearer ${currentToken}` })));
+  const account = await get('/account', cookie);
+  assert.equal(account.status, 200);
+  const accountHtml = await account.text();
+  assert.match(accountHtml, /<h1>Account<\/h1>/);
+  assert.match(accountHtml, new RegExp(uid));
+  assert.doesNotMatch(accountHtml, /<h1>Platform workspace<\/h1>|href="\/(organization|knowledge|users)"/);
+  backendStatus = 403;
+  backendOutcome = 'account-ineligible';
+  await redirects('/account', cookie, '/login?reason=account-ineligible');
+  backendStatus = 200;
+  backendOutcome = undefined;
   assert.equal((await get('/api/bri/v1/me/workspace', cookie)).status, 404);
   workspace = { workspace: 'customer' };
-  assert.match(await (await get('/', cookie)).text(), /Organisation intelligence/);
+  assert.match(await (await get('/', cookie)).text(), /<h1>Dashboard<\/h1>/);
+  assert.match(await (await get('/account', cookie)).text(), new RegExp(uid));
   for (const [status, outcome, reason] of [[401, undefined, 'sign-in-not-verified'], [401, 'session-inactive', 'session-inactive'],
     [403, 'account-ineligible', 'account-ineligible'], [403, 'no-tenant-access', 'no-tenant-access'], [503, undefined, 'auth-unavailable']]) {
     backendStatus = status;
@@ -143,9 +159,11 @@ try {
   currentToken = tokenFor('aal1');
   const aal1 = await signedCookie();
   await redirects('/', aal1, '/auth/mfa/challenge');
+  await redirects('/account', aal1, '/auth/mfa/challenge');
   assert.match(await (await get('/auth/mfa/challenge', aal1)).text(), /Authenticator code/);
   providerUnavailable = true;
   await redirects('/', aal1, '/login?reason=auth-unavailable');
+  await redirects('/account', aal1, '/login?reason=auth-unavailable');
   assert.equal(observed.length, beforeAuthFailure);
   assert.match(await (await get('/login?reason=session-inactive')).text(), /inactive or expired/);
   console.log('Ordinary optimized Next smoke: signed cookie, AAL1/2, platform/customer separation, exact bearer, safe denial and provider outage passed.');

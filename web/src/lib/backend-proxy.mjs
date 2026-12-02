@@ -212,6 +212,23 @@ export async function readWorkspaceAdmission(accessToken, env = process.env, fet
   return { reason: 'auth-unavailable' };
 }
 
+// Used only by the server-rendered administration page, not a proxied route.
+// Report generic dependency readiness, never upstream bodies or diagnostics.
+export async function readBackendReadiness(env = process.env, fetchImpl = fetch) {
+  try {
+    const mode = resolveUiAuthMode(env);
+    if (mode !== 'supabase') return { status: 'unavailable' };
+    const base = backendOrigin(env, mode);
+    const response = await fetchImpl(new URL('/ready', base).toString(), {
+      method: 'GET', cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(3000),
+    });
+    void response.body?.cancel().catch(() => {});
+    return { status: response.status === 200 ? 'ready' : 'unavailable' };
+  } catch {
+    return { status: 'unavailable' };
+  }
+}
+
 export function assertNoSpoofedIdentityHeaders(headers) {
   for (const name of ['x-dev-identity', 'x-tenant-id', 'x-bri-tenant-context']) {
     if (headers.has(name)) {

@@ -1,5 +1,6 @@
 'use client';
 
+import { ProtectedKnowledgeWorkspace } from '@/components/protected-knowledge-workspace';
 import Link from 'next/link';
 import { FormEvent, useState } from 'react';
 import { PageHeading, StateMessage, useRemote } from '@/components/data-state';
@@ -26,6 +27,10 @@ type LocalEvidence = {
 };
 
 export function KnowledgeWorkspace({ apiBase, local }: { apiBase: string; local?: LocalEvidence }) {
+  return local ? <LocalKnowledgeWorkspace apiBase={apiBase} local={local} /> : <ProtectedKnowledgeWorkspace apiBase={apiBase} />;
+}
+
+function LocalKnowledgeWorkspace({ apiBase, local }: { apiBase: string; local?: LocalEvidence }) {
   const NavLink = local ? 'a' : Link;
   const [draft, setDraft] = useState('');
   const [query, setQuery] = useState('');
