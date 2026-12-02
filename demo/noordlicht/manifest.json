@@ -1,0 +1,344 @@
+{
+  "synthetic_only": true,
+  "tenant_fixture_id": "tenant-synth-noordlicht",
+  "ingestion_order": [
+    "NL-01",
+    "NL-02",
+    "NL-03",
+    "NL-04",
+    "NL-05",
+    "NL-06",
+    "NL-07",
+    "NL-08",
+    "NL-09",
+    "NL-10",
+    "NL-11",
+    "NL-12",
+    "NL-13",
+    "NL-14",
+    "NL-15",
+    "NL-16"
+  ],
+  "documents": [
+    {
+      "document_id": "NL-01",
+      "path": "documents/nl-01.csv",
+      "format": "csv",
+      "bytes": 1028,
+      "sha256": "41e8e3d1ab52b5fc50cddb5776701daa8476be1cf4e06d322829f4a921b29c5e",
+      "responsible_unit": "org-noordlicht-root",
+      "classification_label": "governance",
+      "catalogue_mapping": "requires_operator_authorised_catalogue",
+      "proposed_metadata_template": {
+        "version": 1,
+        "primary_classification_id": "operator-mapping-required",
+        "additional_classification_ids": [],
+        "title": "Organisation responsibilities",
+        "description": "Entirely fictional Noordlicht knowledge: organisation responsibilities. Not approved or published.",
+        "effective_date": "2026-12-01",
+        "review_date": "2027-03-31",
+        "expiry_date": null
+      }
+    },
+    {
+      "document_id": "NL-02",
+      "path": "documents/nl-02.xlsx",
+      "format": "xlsx",
+      "bytes": 4409,
+      "sha256": "c27992bafbab48d67bea6f55d8dc4297e5b097c02fe9d9c6682ea7d4e76fd2f0",
+      "responsible_unit": "org-noordlicht-policy-team",
+      "classification_label": "policy",
+      "catalogue_mapping": "requires_operator_authorised_catalogue",
+      "proposed_metadata_template": {
+        "version": 1,
+        "primary_classification_id": "operator-mapping-required",
+        "additional_classification_ids": [],
+        "title": "Social support service policy",
+        "description": "Entirely fictional Noordlicht knowledge: social support service policy. Not approved or published.",
+        "effective_date": "2026-12-01",
+        "review_date": "2027-03-31",
+        "expiry_date": null
+      }
+    },
+    {
+      "document_id": "NL-03",
+      "path": "documents/nl-03.csv",
+      "format": "csv",
+      "bytes": 1040,
+      "sha256": "6300cf518d3f2ebb2402faab7f3bb55d8403a2166dc9b1c90aed979fb0798a85",
+      "responsible_unit": "org-noordlicht-public-team",
+      "classification_label": "process",
+      "catalogue_mapping": "requires_operator_authorised_catalogue",
+      "proposed_metadata_template": {
+        "version": 1,
+        "primary_classification_id": "operator-mapping-required",
+        "additional_classification_ids": [],
+        "title": "Intake and exception process",
+        "description": "Entirely fictional Noordlicht knowledge: intake and exception process. Not approved or published.",
+        "effective_date": "2026-12-01",
+        "review_date": "2027-03-31",
+        "expiry_date": null
+      }
+    },
+    {
+      "document_id": "NL-04",
+      "path": "documents/nl-04.xlsx",
+      "format": "xlsx",
+      "bytes": 4343,
+      "sha256": "60f3a902d1cea9bc37735573bc99e7d899f18f5270f36b96041af3426f4e0f53",
+      "responsible_unit": "org-noordlicht-public-team",
+      "classification_label": "measurement",
+      "catalogue_mapping": "requires_operator_authorised_catalogue",
+      "proposed_metadata_template": {
+        "version": 1,
+        "primary_classification_id": "operator-mapping-required",
+        "additional_classification_ids": [],
+        "title": "September baseline measurements",
+        "description": "Entirely fictional Noordlicht knowledge: september baseline measurements. Not approved or published.",
+        "effective_date": "2026-12-01",
+        "review_date": "2027-03-31",
+        "expiry_date": null
+      }
+    },
+    {
+      "document_id": "NL-05",
+      "path": "documents/nl-05.csv",
+      "format": "csv",
+      "bytes": 1041,
+      "sha256": "9763e9a69360d89e2770df3b962e9337894a778e0d51ac49a8f0a83b7e9a80a3",
+      "responsible_unit": "org-noordlicht-policy",
+      "classification_label": "decision",
+      "catalogue_mapping": "requires_operator_authorised_catalogue",
+      "proposed_metadata_template": {
+        "version": 1,
+        "primary_classification_id": "operator-mapping-required",
+        "additional_classification_ids": [],
+        "title": "Historical portfolio decisions",
+        "description": "Entirely fictional Noordlicht knowledge: historical portfolio decisions. Not approved or published.",
+        "effective_date": "2026-12-01",
+        "review_date": "2027-03-31",
+        "expiry_date": null
+      }
+    },
+    {
+      "document_id": "NL-06",
+      "path": "documents/nl-06.xlsx",
+      "format": "xlsx",
+      "bytes": 4437,
+      "sha256": "e6be213b03543644704b34001d5935b5428eb69adc9621cf80f87fee9e5e7947",
+      "responsible_unit": "org-noordlicht-information",
+      "classification_label": "landscape",
+      "catalogue_mapping": "requires_operator_authorised_catalogue",
+      "proposed_metadata_template": {
+        "version": 1,
+        "primary_classification_id": "operator-mapping-required",
+        "additional_classification_ids": [],
+        "title": "Application landscape",
+        "description": "Entirely fictional Noordlicht knowledge: application landscape. Not approved or published.",
+        "effective_date": "2026-12-01",
+        "review_date": "2027-03-31",
+        "expiry_date": null
+      }
+    },
+    {
+      "document_id": "NL-07",
+      "path": "documents/nl-07.csv",
+      "format": "csv",
+      "bytes": 1050,
+      "sha256": "e248457de28b96483d2362f3cf22a13dbd20cd0d0ce0ff3dbbebaba62f4cf6e8",
+      "responsible_unit": "org-noordlicht-information",
+      "classification_label": "request",
+      "catalogue_mapping": "requires_operator_authorised_catalogue",
+      "proposed_metadata_template": {
+        "version": 1,
+        "primary_classification_id": "operator-mapping-required",
+        "additional_classification_ids": [],
+        "title": "Software request INT-01",
+        "description": "Entirely fictional Noordlicht knowledge: software request int-01. Not approved or published.",
+        "effective_date": "2026-12-01",
+        "review_date": "2027-03-31",
+        "expiry_date": null
+      }
+    },
+    {
+      "document_id": "NL-08",
+      "path": "documents/nl-08.xlsx",
+      "format": "xlsx",
+      "bytes": 4431,
+      "sha256": "9215441396b6ac7928d050b3aff45876e9981f7b4f8232f8942a7f5fbb5a62ac",
+      "responsible_unit": "org-noordlicht-information",
+      "classification_label": "risk",
+      "catalogue_mapping": "requires_operator_authorised_catalogue",
+      "proposed_metadata_template": {
+        "version": 1,
+        "primary_classification_id": "operator-mapping-required",
+        "additional_classification_ids": [],
+        "title": "Pilot risk register",
+        "description": "Entirely fictional Noordlicht knowledge: pilot risk register. Not approved or published.",
+        "effective_date": "2026-12-01",
+        "review_date": "2027-03-31",
+        "expiry_date": null
+      }
+    },
+    {
+      "document_id": "NL-09",
+      "path": "documents/nl-09.csv",
+      "format": "csv",
+      "bytes": 934,
+      "sha256": "ab17fdda6f4f8b999e9fa2269d043c4979902b18144f99c345485ffc6dadbabd",
+      "responsible_unit": "org-noordlicht-root",
+      "classification_label": "strategy",
+      "catalogue_mapping": "requires_operator_authorised_catalogue",
+      "proposed_metadata_template": {
+        "version": 1,
+        "primary_classification_id": "operator-mapping-required",
+        "additional_classification_ids": [],
+        "title": "Strategic objectives 2027",
+        "description": "Entirely fictional Noordlicht knowledge: strategic objectives 2027. Not approved or published.",
+        "effective_date": "2026-12-01",
+        "review_date": "2027-03-31",
+        "expiry_date": null
+      }
+    },
+    {
+      "document_id": "NL-10",
+      "path": "documents/nl-10.xlsx",
+      "format": "xlsx",
+      "bytes": 4365,
+      "sha256": "07bfbd9acaf2bc7a99555f4fd31ab26f8112ba4654e637053c99d8364387cea4",
+      "responsible_unit": "org-noordlicht-public",
+      "classification_label": "plan",
+      "catalogue_mapping": "requires_operator_authorised_catalogue",
+      "proposed_metadata_template": {
+        "version": 1,
+        "primary_classification_id": "operator-mapping-required",
+        "additional_classification_ids": [],
+        "title": "Public services department plan",
+        "description": "Entirely fictional Noordlicht knowledge: public services department plan. Not approved or published.",
+        "effective_date": "2026-12-01",
+        "review_date": "2027-03-31",
+        "expiry_date": null
+      }
+    },
+    {
+      "document_id": "NL-11",
+      "path": "documents/nl-11.csv",
+      "format": "csv",
+      "bytes": 1019,
+      "sha256": "4ccabcbb6753b90298fd97f7eaebab17dee79a249e8aed2295c4ce223218af72",
+      "responsible_unit": "org-noordlicht-policy",
+      "classification_label": "finance",
+      "catalogue_mapping": "requires_operator_authorised_catalogue",
+      "proposed_metadata_template": {
+        "version": 1,
+        "primary_classification_id": "operator-mapping-required",
+        "additional_classification_ids": [],
+        "title": "Budget and option comparison",
+        "description": "Entirely fictional Noordlicht knowledge: budget and option comparison. Not approved or published.",
+        "effective_date": "2026-12-01",
+        "review_date": "2027-03-31",
+        "expiry_date": null
+      }
+    },
+    {
+      "document_id": "NL-12",
+      "path": "documents/nl-12.xlsx",
+      "format": "xlsx",
+      "bytes": 4410,
+      "sha256": "5d00cc02b4058f0fe559638dd4ea7e27341e08401d3c79c8fe5684ef540bcde6",
+      "responsible_unit": "org-noordlicht-information",
+      "classification_label": "plan",
+      "catalogue_mapping": "requires_operator_authorised_catalogue",
+      "proposed_metadata_template": {
+        "version": 1,
+        "primary_classification_id": "operator-mapping-required",
+        "additional_classification_ids": [],
+        "title": "Information management department plan",
+        "description": "Entirely fictional Noordlicht knowledge: information management department plan. Not approved or published.",
+        "effective_date": "2026-12-01",
+        "review_date": "2027-03-31",
+        "expiry_date": null
+      }
+    },
+    {
+      "document_id": "NL-13",
+      "path": "documents/nl-13.csv",
+      "format": "csv",
+      "bytes": 1013,
+      "sha256": "06a63e45354fb9d86d02205cd74b87f32d661258b85de21bcc1ed1e35bc45d5d",
+      "responsible_unit": "org-noordlicht-public-team",
+      "classification_label": "lessons",
+      "catalogue_mapping": "requires_operator_authorised_catalogue",
+      "proposed_metadata_template": {
+        "version": 1,
+        "primary_classification_id": "operator-mapping-required",
+        "additional_classification_ids": [],
+        "title": "Lessons from earlier channel trial",
+        "description": "Entirely fictional Noordlicht knowledge: lessons from earlier channel trial. Not approved or published.",
+        "effective_date": "2026-12-01",
+        "review_date": "2027-03-31",
+        "expiry_date": null
+      }
+    },
+    {
+      "document_id": "NL-14",
+      "path": "documents/nl-14.xlsx",
+      "format": "xlsx",
+      "bytes": 4472,
+      "sha256": "0627f21b7db52fca6899a896de0603f184b8d90df7788f2572b19ae1497944c2",
+      "responsible_unit": "org-noordlicht-information",
+      "classification_label": "governance",
+      "catalogue_mapping": "requires_operator_authorised_catalogue",
+      "proposed_metadata_template": {
+        "version": 1,
+        "primary_classification_id": "operator-mapping-required",
+        "additional_classification_ids": [],
+        "title": "Information governance and release gates",
+        "description": "Entirely fictional Noordlicht knowledge: information governance and release gates. Not approved or published.",
+        "effective_date": "2026-12-01",
+        "review_date": "2027-03-31",
+        "expiry_date": null
+      }
+    },
+    {
+      "document_id": "NL-15",
+      "path": "documents/nl-15.csv",
+      "format": "csv",
+      "bytes": 1035,
+      "sha256": "233e056753e69a8ded1660003b6c59e6c2a98ebf3db4cae72fc72b2508cdbecd",
+      "responsible_unit": "org-noordlicht-public-team",
+      "classification_label": "process",
+      "catalogue_mapping": "requires_operator_authorised_catalogue",
+      "proposed_metadata_template": {
+        "version": 1,
+        "primary_classification_id": "operator-mapping-required",
+        "additional_classification_ids": [],
+        "title": "Continuity and review checklist",
+        "description": "Entirely fictional Noordlicht knowledge: continuity and review checklist. Not approved or published.",
+        "effective_date": "2026-12-01",
+        "review_date": "2027-03-31",
+        "expiry_date": null
+      }
+    },
+    {
+      "document_id": "NL-16",
+      "path": "documents/nl-16.xlsx",
+      "format": "xlsx",
+      "bytes": 5246,
+      "sha256": "73103edb1d4f2d557a0b397b1ed55e5ae7c7a6cfa78d6e79df82425355006960",
+      "responsible_unit": "org-noordlicht-policy-team",
+      "classification_label": "decision-support",
+      "catalogue_mapping": "requires_operator_authorised_catalogue",
+      "proposed_metadata_template": {
+        "version": 1,
+        "primary_classification_id": "operator-mapping-required",
+        "additional_classification_ids": [],
+        "title": "Director decision and measurement brief",
+        "description": "Entirely fictional Noordlicht knowledge: director decision and measurement brief. Not approved or published.",
+        "effective_date": "2026-12-01",
+        "review_date": "2027-03-31",
+        "expiry_date": null
+      }
+    }
+  ]
+}

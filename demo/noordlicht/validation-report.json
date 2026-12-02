@@ -1,0 +1,188 @@
+{
+  "documents": 16,
+  "formats": {
+    "csv": 8,
+    "xlsx": 8
+  },
+  "parser_passed": 16,
+  "catalogue_admission": "not_checked_operator_mapping_required",
+  "hosted_ingestion": "not_attempted",
+  "results": [
+    {
+      "document_id": "NL-01",
+      "parser": "extract_bounded_csv",
+      "status": "passed",
+      "rows": 3,
+      "extracted_bytes": 1118,
+      "extracted_sha256": "10e5ecbfaa279add5bfc70c2c23064d31c79a400eca1ff622c10fd31e2ee5846",
+      "physical_lines": [
+        1,
+        4
+      ]
+    },
+    {
+      "document_id": "NL-02",
+      "parser": "extract_xlsx_strict",
+      "status": "passed",
+      "rows": 3,
+      "extracted_bytes": 1470,
+      "extracted_sha256": "0bbe2f18553106f2596b782c759bf297ce305a9a57549e604e7e1b70d6e2b6d0",
+      "worksheet": "Knowledge",
+      "range": "A1:H4"
+    },
+    {
+      "document_id": "NL-03",
+      "parser": "extract_bounded_csv",
+      "status": "passed",
+      "rows": 3,
+      "extracted_bytes": 1128,
+      "extracted_sha256": "fb0c3085259ddc98fb765353d227c505e244222e191c2efda602b1c3521edef6",
+      "physical_lines": [
+        1,
+        4
+      ]
+    },
+    {
+      "document_id": "NL-04",
+      "parser": "extract_xlsx_strict",
+      "status": "passed",
+      "rows": 3,
+      "extracted_bytes": 1404,
+      "extracted_sha256": "3bdf51c9287462901a3fb2a648d9f18ca11568f47f48f4fcfc21dc52483c79f0",
+      "worksheet": "Knowledge",
+      "range": "A1:H4"
+    },
+    {
+      "document_id": "NL-05",
+      "parser": "extract_bounded_csv",
+      "status": "passed",
+      "rows": 3,
+      "extracted_bytes": 1129,
+      "extracted_sha256": "5df6e3c9225f97073e700cff4201efd2df3292ea87f46164e351f9d3e4612595",
+      "physical_lines": [
+        1,
+        4
+      ]
+    },
+    {
+      "document_id": "NL-06",
+      "parser": "extract_xlsx_strict",
+      "status": "passed",
+      "rows": 3,
+      "extracted_bytes": 1498,
+      "extracted_sha256": "53ef5a7f1068e5c71f0a0f5d58711e0af8fe8abdc5eab31d41f3078ec6e8b267",
+      "worksheet": "Knowledge",
+      "range": "A1:H4"
+    },
+    {
+      "document_id": "NL-07",
+      "parser": "extract_bounded_csv",
+      "status": "passed",
+      "rows": 3,
+      "extracted_bytes": 1140,
+      "extracted_sha256": "2349ca4885874bd417bf0fbc670a7fe2595898d400334fe04639a9aed30c311e",
+      "physical_lines": [
+        1,
+        4
+      ]
+    },
+    {
+      "document_id": "NL-08",
+      "parser": "extract_xlsx_strict",
+      "status": "passed",
+      "rows": 3,
+      "extracted_bytes": 1492,
+      "extracted_sha256": "be699302cbd97e9b31a58c971f456c47128748c9d3ca29680bfecb599197a170",
+      "worksheet": "Knowledge",
+      "range": "A1:H4"
+    },
+    {
+      "document_id": "NL-09",
+      "parser": "extract_bounded_csv",
+      "status": "passed",
+      "rows": 3,
+      "extracted_bytes": 1024,
+      "extracted_sha256": "4127e190e4a85455f5ea8d814c61b5fbe6506f853eefa85d42f783992ec8a016",
+      "physical_lines": [
+        1,
+        4
+      ]
+    },
+    {
+      "document_id": "NL-10",
+      "parser": "extract_xlsx_strict",
+      "status": "passed",
+      "rows": 3,
+      "extracted_bytes": 1426,
+      "extracted_sha256": "4c0ef22224c609c8ff72906fd80c7844b17041d38372903a106a5447ed8a632e",
+      "worksheet": "Knowledge",
+      "range": "A1:H4"
+    },
+    {
+      "document_id": "NL-11",
+      "parser": "extract_bounded_csv",
+      "status": "passed",
+      "rows": 3,
+      "extracted_bytes": 1109,
+      "extracted_sha256": "e762f8280ff483e05bae80417d21559c8aea1de4faed2e4b365c4ffcb08c2f7d",
+      "physical_lines": [
+        1,
+        4
+      ]
+    },
+    {
+      "document_id": "NL-12",
+      "parser": "extract_xlsx_strict",
+      "status": "passed",
+      "rows": 3,
+      "extracted_bytes": 1471,
+      "extracted_sha256": "eee94d8bd8d92eb0725737871432f09a1a104eead23dfa46e4ed379a78f99ca7",
+      "worksheet": "Knowledge",
+      "range": "A1:H4"
+    },
+    {
+      "document_id": "NL-13",
+      "parser": "extract_bounded_csv",
+      "status": "passed",
+      "rows": 3,
+      "extracted_bytes": 1105,
+      "extracted_sha256": "d3f6ecf9952c41023af124603ead2901d200db0e04e6c739ee0723ebfb5b7d77",
+      "physical_lines": [
+        1,
+        4
+      ]
+    },
+    {
+      "document_id": "NL-14",
+      "parser": "extract_xlsx_strict",
+      "status": "passed",
+      "rows": 3,
+      "extracted_bytes": 1533,
+      "extracted_sha256": "23b75e60ffe1fcd0bea338f2e09842223d2dd0283eeb014f8e0302513b24ab4b",
+      "worksheet": "Knowledge",
+      "range": "A1:H4"
+    },
+    {
+      "document_id": "NL-15",
+      "parser": "extract_bounded_csv",
+      "status": "passed",
+      "rows": 3,
+      "extracted_bytes": 1121,
+      "extracted_sha256": "979b5e448934439ba1e0fb8974ad0cf6444adb6287eaa66c3805864009b6dc8c",
+      "physical_lines": [
+        1,
+        4
+      ]
+    },
+    {
+      "document_id": "NL-16",
+      "parser": "extract_xlsx_strict",
+      "status": "passed",
+      "rows": 4,
+      "extracted_bytes": 2036,
+      "extracted_sha256": "53bd6f6a7bcc5407203a3715bce91735dd84fede4dd74da9f9a81580009efda7",
+      "worksheet": "Knowledge",
+      "range": "A1:H5"
+    }
+  ]
+}
