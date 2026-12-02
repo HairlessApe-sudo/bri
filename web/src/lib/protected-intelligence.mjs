@@ -63,9 +63,26 @@ export function formatBriefMarkdown(brief) {
 export async function loadBrief({profileId,question,scopeId,read}) {
  const structure=await read('/organizations/structure');
  exactScope(structure,scopeId);
- const records=await read('/knowledge');
+ const listed=await read('/knowledge');
+ if(!Array.isArray(listed)) throw new Error('Invalid evidence list response.');
  const search=await read(`/knowledge/search?q=${encodeURIComponent(question.trim())}`);
- const brief=createBrief({profileId,question,scopeId,structure,records,citations:search?.citations});
+ // The governed CSV list is a capped first-row preview, not full evidence.
+ // Resolve each search candidate independently through its protected detail.
+ if(!Array.isArray(search?.citations) || search.citations.length>5) throw new Error('Invalid or unbounded evidence response.');
+ const records=[];
+ const seen=new Set();
+ for(const citation of search.citations) {
+  if(typeof citation?.record_id!=='string' || !citation.record_id) throw new Error('Invalid evidence identifier.');
+  if(seen.has(citation.record_id)) continue;
+  seen.add(citation.record_id);
+  const record=await read(`/knowledge/${encodeURIComponent(citation.record_id)}`);
+  if(record?.record_id!==citation.record_id) throw new Error('Evidence identifier changed during follow-through.');
+  const preview=listed.find(item=>item.record_id===citation.record_id);
+  if(preview && (preview.scope_id!==record.scope_id || preview.validation_state!==record.validation_state)) throw new Error('Evidence scope or approval changed during follow-through.');
+  validRecord(record,record.scope_id);
+  if(record.scope_id===scopeId) records.push(record);
+ }
+ const brief=createBrief({profileId,question,scopeId,structure,records,citations:search.citations});
  for(const captured of brief.evidence) sameRecord(captured,await read(`/knowledge/${encodeURIComponent(captured.record_id)}`),scopeId);
  exactScope(await read('/organizations/structure'),scopeId);
  return brief;

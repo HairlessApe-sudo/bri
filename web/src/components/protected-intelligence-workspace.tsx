@@ -53,7 +53,7 @@ export function ProtectedIntelligenceWorkspace() {
    <label>Analytical profile <select value={profileId} onChange={event=>{retire();setProfileId(event.target.value);}}>{profiles.map(item=><option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
    <h3>{profile.name} · v{profile.version}</h3><p>{profile.framework}</p>
    <details><summary>Profile configuration and governance</summary><dl><dt>Identity</dt><dd>{profile.id} · {profile.version}</dd><dt>Scope contract</dt><dd>{profile.scope}</dd><dt>Question</dt><dd>{profile.question}</dd><dt>Evidence requirements</dt><dd>{profile.evidence.join(' · ')}</dd><dt>Report structure</dt><dd>{profile.reportStructure.join(' → ')}</dd><dt>Governance</dt><dd>{profile.governance.join(' ')}</dd></dl></details>
-   <StateMessage loading={structure.loading} error={error ?? structure.error}>
+   <StateMessage loading={structure.loading} error={structure.error}>
     {structure.data&&<form onSubmit={submit}>
      <label>Exact authorized scope <select required value={scopeId} onChange={event=>{retire();setScopeId(event.target.value);}}><option value="">Select an exact node</option>{structure.data.nodes.map(node=><option key={node.node_id} value={node.node_id}>{node.display_name} · {node.node_id}</option>)}</select></label>
      <p>Search uses the existing server-authorized set with q only. Exact scope selects matching evidence locally; it does not enforce server search scope or imply parent/child access.</p>

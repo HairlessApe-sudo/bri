@@ -25,9 +25,16 @@ export function ProtectedKnowledgeWorkspace({ apiBase, view = 'knowledge', workf
     try { selected = selectKnowledgeScope(structure.data, records.data, search.data, scope); }
     catch (failure) { selectionError = failure as Error; }
   }
+  // A failed search must not disable its own recovery control. Base reads
+  // still gate admission; result visibility remains fail-closed above.
+  let canSearch = false;
+  if (!structure.loading && !records.loading && !structure.error && !records.error && structure.data && records.data) {
+    try { selectKnowledgeScope(structure.data, records.data, null, scope); canSearch = true; }
+    catch { /* Refresh an unavailable exact scope before searching. */ }
+  }
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!draft.trim() || !selected) return;
+    if (!draft.trim() || !canSearch || loading) return;
     setQuery(draft.trim());
     setRevision(value => value + 1);
   }
@@ -53,7 +60,7 @@ export function ProtectedKnowledgeWorkspace({ apiBase, view = 'knowledge', workf
         <form className="knowledge-search" onSubmit={submit}>
           <label className="sr-only" htmlFor="protected-knowledge-query">Search validated knowledge</label>
           <input id="protected-knowledge-query" value={draft} onChange={event => setDraft(event.target.value)} maxLength={512} placeholder="Search approved records…" />
-          <button type="submit" disabled={!draft.trim() || !selected}>Search →</button>
+          <button type="submit" disabled={!draft.trim() || !canSearch || loading}>Search →</button>
         </form>
         <button type="button" onClick={() => setRevision(value => value + 1)}>Refresh authorized evidence</button>
       </section>
