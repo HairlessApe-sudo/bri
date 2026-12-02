@@ -85,9 +85,20 @@ is checked by the external runner rather than self-referential SQL.
 
 Private PostgreSQL qualification checks the accepted old prefix before and
 after adding 0030, every successor-approved recoverable prefix, unknown 0041,
-installed-checksum drift, lane drift and a missing predecessor. This is prefix
-compatibility qualification, **not complete AM7 appointment/recovery regression**.
-Full accepted identity-operation qualification remains a pre-rollout gate.
+installed-checksum drift, lane drift and a missing predecessor.
+
+The subsequent bounded **AM7 operation qualification passed 13 tests, zero skips**
+against the complete 45-row ledger (33 preserved baseline entries, 0048 and all
+0030–0040). It exercised appointment/retirement, two-account onboarding,
+positive-evidence recovery, administrator withdrawal/session revocation/quorum
+closure, audit-failure rollback and exact retry, signed consent/readback,
+cancellation/replay, and current-rollout versus stale-rollout refusal. All 33
+legacy checksum pins, existing routine ACLs/roles/memberships/RLS and 25 identity
+routine definitions other than the intended prefix change remained intact.
+No proposal or checksum change was needed. Evidence and reproducible private
+harness: `/home/black/.hermes/evidence/BRI/DEMO-04-AM7-compatibility/`.
+This satisfies the bounded changed-operation prerequisite, not actual hosted
+PostgreSQL/provider/role-management qualification or migration permission.
 
 ## One practical Owner decision; do not infer consent
 

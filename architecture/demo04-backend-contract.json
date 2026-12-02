@@ -3,7 +3,7 @@
   "status": "local-synthetic-pipeline-qualified-hosted-off",
   "core_api_changes": [],
   "new_proxy_flag_required": false,
-  "compatibility_proposal": {"path": "scripts/demo04/migrations/0048_demo04_ingestion_compatibility.sql", "status": "unapproved; private prefix qualification only", "execution_order": "0048 first, then 0030-0040 in manifest order", "full_identity_regression_still_required": true},
+  "compatibility_proposal": {"path": "scripts/demo04/migrations/0048_demo04_ingestion_compatibility.sql", "status": "unapproved; private prefix and 13 bounded AM7 operation checks passed", "execution_order": "0048 first, then 0030-0040 in manifest order", "bounded_changed_operation_qualification": {"passed": 13, "failed": 0, "skipped": 0, "ledger_entries": 45, "legacy_checksum_pins_preserved": 33, "evidence": "/home/black/.hermes/evidence/BRI/DEMO-04-AM7-compatibility/qualification-summary.json"}, "full_identity_regression_still_required": true},
   "hosted_enablement": false,
   "native_auth_contract": "Signed bearer verified by accepted provider fixture; native DB server-derived principal, tenant, active session/MFA and exact action/node. No browser authority overrides. Hosted auth is not qualified by the fixture.",
   "critical_migration_blocker": "Installed 0045 am7_prefix_matches hashes ALL ledger entries below 0044 and pins SHA256 0409ebd96629ec2d7d448e44469e32c513b0f7296a8ed3d4df0325dc30655bf0 (exact 0001-0029). Adding ANY 0030-0040 invalidates that accepted AM7 prefix. Append-only compatibility successor must be separately reviewed and covered in the consolidated Owner migration decision; do not mutate installed migration files.",

@@ -16,7 +16,16 @@ An **already existing** supported Management bearer may additionally be supplied
 
 An implementation-time **read-only** catalog lookup found no `bri_am7_platform_executor` role. The installed routine naming it does not provision it. The Owner must arrange this exact restricted temporary login privately; packet issuance fails without it.
 
-Configure private libpq services `bri-demo04-owner` and `bri-demo04-executor`. Pin database `postgres`, TLS `verify-full` with the trusted existing CA, and either:
+**Order:** this one-time packet pins the current 33-row rollout. Complete and retire the first appointment before any separately approved ingestion-lane migration. The expanded 45-row ledger has passed bounded private AM7 operation checks, but this packet intentionally refuses a different rollout. Do not edit its digest pin or reuse an earlier signed receipt; a later ceremony needs the exact separately qualified installed-rollout evidence.
+
+The current WSL shell has no `psql` on PATH. The already exercised client is available without installing another dependency:
+
+```sh
+export PATH="/home/black/.hermes/cache/scratch/bri16.2.DGQrGAFq/pgserver/pginstall/bin:$PATH"
+command -v psql
+```
+
+If that cached toolchain has been removed, stop and arrange a supported PostgreSQL client rather than running a substitute SQL path. Configure private libpq services `bri-demo04-owner` and `bri-demo04-executor`. Pin database `postgres`, TLS `verify-full` with the trusted existing CA, and either:
 
 - Direct host `db.bwqdyibvuecgthtatrtv.supabase.co:5432`, users `postgres` / `bri_am7_platform_executor`.
 - Exactly `aws-1-eu-west-1.pooler.supabase.com:5432`, users `postgres.bwqdyibvuecgthtatrtv` / `bri_am7_platform_executor.bwqdyibvuecgthtatrtv`.
@@ -50,7 +59,7 @@ PYTHONPATH=.:src /mnt/c/Users/black/Documents/BRS/BRI/.venv/bin/python -B script
   --out "$HOME/.local/state/bri-demo04/appointment-<new-local-label>"
 ```
 
-Personally log into the native application with the prepared account's existing password/TOTP. Obtain its current AAL2 access token in your private browser/devtools and paste it **only into the hidden local prompt**. Supply the project's publishable key, not an admin secret. Clear the clipboard afterward; do not export browser logs. The script does not perform login, generate a TOTP or accept refresh tokens.
+Authenticate with the prepared account's existing password/TOTP through the ordinary login interface. Before appointment, **BRI workspace/native-session admission may still be denied; that is expected and is not proof the provider password/TOTP failed**. The packet needs the fresh provider AAL2 session, not a pre-existing BRI platform appointment. Obtain its current AAL2 access token from the successful provider MFA verification response in your private browser/devtools and paste it **only into the hidden local prompt**. Supply the project's publishable key, not an admin secret. Clear the clipboard afterward; do not export browser logs, save a HAR, or record the populated developer tools. The script does not perform login, generate a TOTP or accept refresh tokens.
 
 The existing live `/auth/v1/user` verifier checks the exact bearer, verified current TOTP/AAL2, issuer/sub/SID/exp/iat. The packet adds exact designation, structured password/TOTP times (password age <15 minutes; password ≤ TOTP ≤ now), token SHA-256, and repeat provider verification after Dashboard observation and consent. No refresh substitutes approved evidence.
 
