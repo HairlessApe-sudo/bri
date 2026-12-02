@@ -10,7 +10,7 @@ import { join, resolve } from 'node:path';
 
 const web = resolve(import.meta.dirname, '..');
 const scratch = mkdtempSync(join(process.env.TMPDIR || tmpdir(), 'demo03-knowledge-'));
-for (const name of ['src', 'public', 'next.config.ts', 'tsconfig.json', 'next-env.d.ts', 'package.json']) {
+for (const name of ['src', 'public', 'local-workspace', 'next.config.ts', 'tsconfig.json', 'next-env.d.ts', 'package.json']) {
   if (existsSync(join(web, name))) cpSync(join(web, name), join(scratch, name), { recursive: true });
 }
 symlinkSync(join(web, 'node_modules'), join(scratch, 'node_modules'), 'dir');

@@ -1,3 +1,4 @@
+import { governedResponse } from '@/lib/governed-workflows.mjs';
 import { explicitBriAuthOutcome } from '@/lib/auth-flow.mjs';
 import { NextResponse } from 'next/server';
 import { recoveryBinding } from '@/lib/password-recovery.mjs';
@@ -11,7 +12,7 @@ async function proxyRequest(request: Request, context: RouteContext) {
   try {
     const { path } = await context.params;
     const method = request.method.toUpperCase();
-    const { url, headers, accessToken, directory, grants } = await prepareProxyRequest(request, `/${path.join('/')}`, process.env, async (directory: boolean) => {
+    const { url, headers, accessToken, directory, grants, governed, body: requestBody, input } = await prepareProxyRequest(request, `/${path.join('/')}`, process.env, async (directory: boolean) => {
       const supabase = await createSupabaseServerClient();
       // BRI independently verifies the application session, client Admin role and grant.
       return readProxySessionToken(supabase.auth, directory);
@@ -19,10 +20,12 @@ async function proxyRequest(request: Request, context: RouteContext) {
     const upstream = await fetch(url, {
       method,
       headers: Object.fromEntries(headers),
+      ...(requestBody ? { body: requestBody } : {}),
       cache: 'no-store',
       redirect: 'manual',
       signal: AbortSignal.timeout(8000),
     });
+    if (governed) return await governedResponse(upstream, governed, input);
     if (directory && !upstream.ok) {
       await upstream.body?.cancel();
       const status = upstream.status >= 400 ? upstream.status : 502;
@@ -57,6 +60,9 @@ async function proxyRequest(request: Request, context: RouteContext) {
       },
     });
   } catch (error) {
+    if (error instanceof Error && error.name === 'GovernedRequestError') {
+      return NextResponse.json({ detail: 'The governed workflow response could not be confirmed.' }, { status: 502, headers: { 'cache-control': 'no-store' } });
+    }
     if (error instanceof BackendRequestError) {
       return NextResponse.json({ detail: error.message }, { status: error.status, headers: { 'cache-control': 'no-store' } });
     }

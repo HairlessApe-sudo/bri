@@ -1,0 +1,13 @@
+{
+  "consumer": "protected-product-workflows",
+  "status": "private-local-ui-qualified; hosted enablement blocked by accepted native boundary",
+  "backend_contract_reviewed": "architecture/demo04-backend-contract.json",
+  "accepted_components": ["web/local-workspace/app/classification/fields.tsx", "web/local-workspace/app/classification/client.mjs", "web/local-workspace/app/classification/initial-review.tsx", "web/local-workspace/app/classification/page.tsx", "web/local-workspace/xlsx-intake.mjs", "web/local-workspace/xlsx-governance.mjs", "web/local-workspace/review-contract.mjs"],
+  "native_paths": ["/v1/knowledge-metadata/catalogue/admin", "/v1/knowledge-metadata/catalogue/admin/{seed|create|rename|describe|retire}", "/v1/knowledge-metadata/catalogue/selection/{csv_submit|xlsx_submit|csv_review|xlsx_review}/{node}", "/v1/knowledge-metadata/{csv|xlsx}/uploads", "/v1/knowledge-metadata/{csv|xlsx}/review/{job}", "/v1/knowledge-metadata/{csv|xlsx}/review/{job}/decision", "/v1/sources/csv/{job}", "/v1/intake/xlsx/{job}", "/v1/knowledge/proposals/{csv|xlsx}", "/v1/knowledge/proposals/{csv|xlsx}/{format:job}"],
+  "screen_routes": ["/knowledge?view=submit", "/knowledge?view=reviews", "/knowledge?view=reviews&format=csv|xlsx&job=uuid", "/knowledge?view=classification"],
+  "trusted_local_ui_gate": {"BRI_UI_GOVERNED_WORKFLOWS": "qualified", "BRI_UI_AUTH_MODE": "supabase", "NODE_ENV": "development", "VERCEL": "must be absent", "BRI_API_ORIGIN": "exact loopback HTTP origin only"},
+  "hosted_policy": "UI flag never enables production, Vercel or non-loopback API workflows; proxy returns 404 before session lookup. Native staged factories are not mounted by this work.",
+  "unresolved_contract_requests": ["Approved hosted-native assembly preserving real session, MFA, restricted DB roles and exact grants; accepted factories currently require MockTransport and private Unix socket", "Append-only migration compatibility successor and Owner approval; installed 0045 pins the pre-0030 ledger prefix", "Persisted reviewer rationale, which is unsupported by accepted metadata decision body", "XLSX detailed history, which is not supplied by the accepted proposal reader"],
+  "default_write_policy": "off; server and native API gates both required; no publication/withdrawal routes",
+  "hosted_verification": "not attempted; no provider or hosted DB calls authorized"
+}

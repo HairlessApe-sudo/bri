@@ -1,3 +1,4 @@
+import { governedTarget, prepareGovernedBody } from './governed-workflows.mjs';
 import { briAuthFailureReason } from './auth-flow.mjs';
 import { DIRECTORY_FILTERS, DIRECTORY_MAX_OFFSET, DIRECTORY_MAX_QUERY, isDirectoryUserId, isHistoryCursor } from './user-directory.mjs';
 
@@ -80,7 +81,11 @@ export function resolveUiAuthMode(env = process.env) {
   return mode;
 }
 
-function validateBackendTarget(path, searchParams, mode, method, pathname = undefined) {
+function validateBackendTarget(path, searchParams, mode, method, pathname = undefined, env = process.env) {
+  try {
+    const governed = governedTarget(path, method, searchParams, pathname, env);
+    if (governed) return { normalized: path, params: searchParams, directory: false, governed };
+  } catch (error) { throw new BackendRequestError(error.message, error.status); }
   const normalized = `/${String(path).replace(/^\/+|\/+$/g, '')}`;
   const directory = normalized === DIRECTORY_LIST || normalized.startsWith(`${DIRECTORY_LIST}/`);
   const userPath = normalized.slice(DIRECTORY_LIST.length + 1);
@@ -161,7 +166,7 @@ function makeBackendRequest({ normalized, params }, env, mode, accessToken) {
 export function buildBackendRequest(path, searchParams, env = process.env, options = {}) {
   const mode = resolveUiAuthMode(env);
   const method = String(options.method || 'GET').toUpperCase();
-  return makeBackendRequest(validateBackendTarget(path, searchParams, mode, method), env, mode, options.accessToken);
+  return makeBackendRequest(validateBackendTarget(path, searchParams, mode, method, undefined, env), env, mode, options.accessToken);
 }
 
 const exactKeys = (value, keys) => Boolean(value && typeof value === 'object' && !Array.isArray(value)
@@ -275,24 +280,36 @@ export async function prepareProxyRequest(request, path, env, readSessionToken) 
   const method = request.method.toUpperCase();
   const mode = resolveUiAuthMode(env);
   const { pathname, searchParams, href } = new URL(request.url);
-  const target = validateBackendTarget(path, searchParams, mode, method, pathname);
+  const target = validateBackendTarget(path, searchParams, mode, method, pathname, env);
+  if (target.governed && href.includes('?') && (!searchParams.size || href.split('?')[1] !== searchParams.toString())) {
+    throw new BackendRequestError('Unsupported query parameter', 400);
+  }
   // URLSearchParams does not expose empty query strings or separators alone.
   if (target.grants && href.split('#', 1)[0].includes('?')) throw new BackendRequestError('Unsupported query parameter', 400);
   let accessToken;
+  let governedBody;
+  if (target.governed) {
+    if (method !== 'GET') assertSameOriginMutation(request.url, request.headers.get('origin'));
+    try { governedBody = await prepareGovernedBody(request, target.governed); }
+    catch (error) { throw new BackendRequestError(error.message, error.status); }
+  }
   if (mode === 'supabase') {
     assertNoSpoofedIdentityHeaders(request.headers);
     if (target.directory && ['authorization', 'x-role', 'x-bri-role'].some((name) => request.headers.has(name))) {
       throw new BackendRequestError('Client authorization headers are not accepted', 400);
     }
-    if (method === 'POST' || method === 'DELETE') {
+    if (!target.governed && (method === 'POST' || method === 'DELETE')) {
       assertSameOriginMutation(request.url, request.headers.get('origin'));
       if (target.normalized === '/v1/auth/session') await assertBodylessSessionRequest(request);
       else if (request.body !== null) throw new BackendRequestError('Session routes do not accept a body', 400);
     }
-    accessToken = await readSessionToken(target.directory);
+    accessToken = await readSessionToken(target.directory || Boolean(target.governed));
     if (!accessToken) throw new BackendRequestError('Authentication required', 401);
   }
-  return {...makeBackendRequest(target, env, mode, accessToken), accessToken, directory: target.directory, grants: target.grants};
+  const result = makeBackendRequest(target, env, mode, accessToken);
+  for (const [name, value] of governedBody?.headers ?? []) result.headers.set(name, value);
+  return {...result, accessToken, directory: target.directory, grants: target.grants,
+    governed: target.governed, body: governedBody?.body, input: governedBody?.input};
 }
 
 export async function readProxySessionToken(auth, directory) {

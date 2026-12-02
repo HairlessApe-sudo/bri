@@ -74,7 +74,7 @@ const authoritative = (value) => exact(value, ['revision', 'responsible_node_id'
   && value.additional_classifications.every(label) && allClasses(value.primary_classification.classification_id,
     value.additional_classifications.map((item) => item.classification_id));
 
-function validReply(value, target, body) {
+export function validMetadataReply(value, target, body) {
   const { kind, record, version, proposal, after } = target;
   const versioned = (keys) => exact(value, ['record_id', 'source_version_id', ...keys])
     && value.record_id === record && value.source_version_id === version;
@@ -116,7 +116,7 @@ function validReply(value, target, body) {
 const adminFields = { seed: [], create: ['category_id', 'classification_id', 'label', 'description'],
   rename: ['classification_id', 'label'], describe: ['classification_id', 'description'], retire: ['classification_id'] };
 
-function validCommand(value, { kind, operation }) {
+export function validMetadataCommand(value, { kind, operation }) {
   if (kind === 'maintenance') {
     const keys = adminFields[operation];
     return exact(value, keys) && keys.every((key) => key.endsWith('_id') ? isClass(value[key])
@@ -130,8 +130,8 @@ function validCommand(value, { kind, operation }) {
     && (!replacement || (value.action === 'approve' && proposed(value.metadata, false)));
 }
 
-export const validAdminCatalogue = (value) => validReply(value, { kind: 'admin' });
-export const validSelectionCatalogue = (value) => validReply(value, { kind: 'selection' });
+export const validAdminCatalogue = (value) => validMetadataReply(value, { kind: 'admin' });
+export const validSelectionCatalogue = (value) => validMetadataReply(value, { kind: 'selection' });
 export const validProposedMetadata = (value) => proposed(value, false);
 
 export function single(req, name) {
@@ -217,7 +217,7 @@ export async function forwardMetadata(req, res, target, { browserAuthority, orig
         body = await readExact(req, Number(length));
         if (!upload) {
           input = JSON.parse(utf8.decode(body)); // Preserve raw bytes: Python detects duplicate keys.
-          if (!validCommand(input, target)) return denyMetadata(res, 422);
+          if (!validMetadataCommand(input, target)) return denyMetadata(res, 422);
         }
       } catch (error) {
         return denyMetadata(res, typeof error === 'number' ? error : 422);
@@ -230,7 +230,7 @@ export async function forwardMetadata(req, res, target, { browserAuthority, orig
     if (!/^application\/json(?:\s*;|$)/i.test(upstream.contentType ?? '') || upstream.body.length > limit) return denyMetadata(res, 502);
     try {
       const value = JSON.parse(utf8.decode(upstream.body));
-      if (!validReply(value, target, input)) return denyMetadata(res, 502);
+      if (!validMetadataReply(value, target, input)) return denyMetadata(res, 502);
       const serialized = JSON.stringify(value);
       return Buffer.byteLength(serialized) <= limit ? send(res, expected, serialized) : denyMetadata(res, 502);
     } catch {

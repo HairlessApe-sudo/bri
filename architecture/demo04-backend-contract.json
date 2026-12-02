@@ -1,0 +1,75 @@
+{
+  "schema_version": 1,
+  "status": "local-synthetic-pipeline-qualified-hosted-off",
+  "core_api_changes": [],
+  "new_proxy_flag_required": false,
+  "compatibility_proposal": {"path": "scripts/demo04/migrations/0048_demo04_ingestion_compatibility.sql", "status": "unapproved; private prefix qualification only", "execution_order": "0048 first, then 0030-0040 in manifest order", "full_identity_regression_still_required": true},
+  "hosted_enablement": false,
+  "native_auth_contract": "Signed bearer verified by accepted provider fixture; native DB server-derived principal, tenant, active session/MFA and exact action/node. No browser authority overrides. Hosted auth is not qualified by the fixture.",
+  "critical_migration_blocker": "Installed 0045 am7_prefix_matches hashes ALL ledger entries below 0044 and pins SHA256 0409ebd96629ec2d7d448e44469e32c513b0f7296a8ed3d4df0325dc30655bf0 (exact 0001-0029). Adding ANY 0030-0040 invalidates that accepted AM7 prefix. Append-only compatibility successor must be separately reviewed and covered in the consolidated Owner migration decision; do not mutate installed migration files.",
+  "hosted_integration_boundary": "Accepted CSV/XLSX factories require httpx.MockTransport plus owner-private Unix socket roles and SQL guards requiring inet_server_addr() IS NULL and listen_addresses empty. Ordinary hosted API write denial remains unchanged. No fixture transport or bypass may be mounted in hosted runtime.",
+  "existing_assemblies": {
+    "csv_intake": "bri.api.csv_intake:create_staged_csv_intake_app",
+    "csv_review": "bri.api.csv_review_workspace:create_staged_csv_review_app",
+    "xlsx_intake": "bri.api.xlsx_intake:create_staged_xlsx_intake_app",
+    "xlsx_governance": "bri.api.xlsx_governance:create_staged_xlsx_governance_app",
+    "metadata_catalogue": "bri.api.knowledge_metadata:create_staged_metadata_catalogue_app"
+  },
+  "trusted_local_factory_flags": {
+    "enable_metadata": false,
+    "enable_knowledge_administration": false,
+    "administration_requires_metadata": true
+  },
+  "upload_contract": {
+    "headers": ["Authorization: Bearer <server-held token>", "Content-Type: exact native format", "X-Node-ID: exact authorized node", "Idempotency-Key: retained nonzero UUID"],
+    "metadata_header": "X-BRI-Metadata: existing encoded proposed-metadata envelope; use existing bridge encoder",
+    "body": "Original bounded bytes, not multipart; original digest computed server-side",
+    "csv_max_bytes": 5000000,
+    "xlsx_max_bytes": 5000000,
+    "success_status": 202,
+    "success_shape": {"id": "server UUID", "state": "native state"},
+    "sensitive_fields_never_returned": ["object_key", "artifact_key", "private filesystem paths", "original bytes", "worker credentials"],
+    "ambiguous_receipt": "Retain exact idempotency key and payload; unavailable is not proof of rollback. Never auto-issue a new operation after an invalid or interrupted response."
+  },
+  "native_local_routes": [
+    {"method": "POST", "path": "/v1/sources/csv", "permission": "source:submit", "format": "csv", "receipt": "id,state"},
+    {"method": "GET", "path": "/v1/sources/csv/{job_uuid}", "permission": "source:submit", "format": "csv", "receipt": "id,state"},
+    {"method": "POST", "path": "/v1/intake/xlsx", "permission": "source:submit", "format": "xlsx", "receipt": "id,state"},
+    {"method": "GET", "path": "/v1/intake/xlsx/{job_uuid}", "permission": "source:submit", "format": "xlsx", "receipt": "id,state"},
+    {"method": "POST", "path": "/v1/knowledge-administration/csv/uploads", "permission": "source:submit", "requires": ["enable_metadata", "enable_knowledge_administration"]},
+    {"method": "POST", "path": "/v1/knowledge-administration/xlsx/uploads", "permission": "source:submit", "requires": ["enable_metadata", "enable_knowledge_administration"]},
+    {"method": "GET", "path": "/v1/knowledge/proposals/csv", "permission": "knowledge:review", "assembly": "csv_review"},
+    {"method": "GET", "path": "/v1/knowledge/proposals/csv/{csv:job_uuid}", "permission": "knowledge:review", "assembly": "csv_review"},
+    {"method": "POST", "path": "/v1/knowledge/proposals/csv/{csv:job_uuid}/decision", "permission": "knowledge:review", "decision_values": ["approved", "rejected"]},
+    {"method": "GET", "path": "/v1/knowledge/proposals/xlsx", "permission": "knowledge:review", "assembly": "xlsx_governance"},
+    {"method": "GET", "path": "/v1/knowledge/proposals/xlsx/{xlsx:job_uuid}", "permission": "knowledge:review", "assembly": "xlsx_governance"},
+    {"method": "POST", "path": "/v1/knowledge/proposals/xlsx/{xlsx:job_uuid}/decision", "permission": "knowledge:review", "decision_values": ["approve", "reject"], "requires_idempotency_key": true},
+    {"method": "GET", "path": "/v1/knowledge-metadata/{csv|xlsx}/review/{job_uuid}", "permission": "knowledge:review", "requires": ["enable_metadata"]},
+    {"method": "POST", "path": "/v1/knowledge-metadata/{csv|xlsx}/review/{job_uuid}/decision", "permission": "knowledge:review", "decision_values": ["approve", "reject"], "requires": ["enable_metadata"]},
+    {"method": "GET", "path": "/v1/knowledge-metadata/catalogue/selection/{csv_submit|xlsx_submit|csv_review|xlsx_review}/{node_id}", "permission": "native exact operation/node"},
+    {"method": "GET", "path": "/v1/knowledge-metadata/catalogue/admin", "permission": "native catalogue manager"},
+    {"method": "POST", "path": "/v1/knowledge-metadata/catalogue/admin/{seed|create|rename|describe|retire}", "permission": "native catalogue manager"}
+  ],
+  "governance_invariants": [
+    "CSV approval/validation never grants record or source-version reads",
+    "XLSX approval, publication, record access and version access remain separate",
+    "No public worker dispatch or quarantine endpoint",
+    "No A19.3 publication/withdrawal route added",
+    "Decision Support should compose existing protected legacy reads; no hosted A15 reader required",
+    "A15 and A18 physical timing/availability acceptance remains local-synthetic-only, not accepted on Owner behalf"
+  ],
+  "processing": {
+    "command": "scripts/demo04/processing_once.py",
+    "trusted_config": {"BRI_DEMO04_LOCAL_PROCESSING_ENABLED": "true", "BRI_ENVIRONMENT": "local"},
+    "default": "disabled before storage or DB access",
+    "hosted": "refused",
+    "arguments": ["--format csv|xlsx", "--job <server-issued uuid>", "--socket <private socket directory>", "--quarantine <private format-specific root>"],
+    "behavior": "One fenced attempt through accepted parser/repository, no daemon, no HTTP dispatch, no new service activated",
+    "results": ["completed", "skipped", "failed", "unavailable", "disabled"]
+  },
+  "qualification": {
+    "postgres": "16.2 ephemeral private socket-only clusters, synthetic data only",
+    "new_vertical": "Real signed native loopback upload -> private filesystem -> separate processing command -> real SQL proposal -> protected exact status; repeated dispatch creates no second attempt; original bytes unchanged; no publication/read grants",
+    "scope": "81 focused tests pass including accepted intake/review/classification/metadata/governance suites; 2 verifier boundary tests pass; no hosted write or browser qualification claimed"
+  }
+}

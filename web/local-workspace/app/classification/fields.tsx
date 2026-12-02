@@ -6,7 +6,7 @@ import { metadataInput, type CatalogueEntry, type MetadataInput, type ValidatedM
 export const statusOf = (error: unknown) => (error as { status?: number } | null)?.status ?? 502;
 
 export function MetadataError({ status, retry = false }: { status: number; retry?: boolean }) {
-  const message = status === 401 ? 'A current signed fixture session is required.'
+  const message = status === 401 ? 'A current authenticated session with MFA is required.'
     : status === 403 ? 'Access denied.'
     : status === 404 ? 'This target was not found or is not available to this session.'
     : status === 409 ? 'The state changed. Refresh to inspect the current state before trying again.'

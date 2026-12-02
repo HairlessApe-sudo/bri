@@ -1,0 +1,60 @@
+name: Development delivery checks
+
+on:
+  push:
+    branches: [demo/demo-03]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: development-delivery-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  frontend:
+    if: vars.BRI_DEV_CI_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+      - run: npm test
+      - run: npm run typecheck
+
+  backend-packaging:
+    if: vars.BRI_DEV_CI_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+      - name: Check packaging boundaries without credentials
+        run: python -m unittest discover -s tests -p test_railway_packaging.py -v
+      - name: Build deployment image
+        run: docker build -t bri-backend:ci .
+      - name: Check image dependencies and fail-closed runtime
+        run: |
+          docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges bri-backend:ci python -m pip check
+          docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges bri-backend:ci python -c 'from api.index import app; from fastapi.testclient import TestClient; c=TestClient(app); assert c.get("/live").status_code == 200; assert c.get("/ready").status_code == 503'
+
+# Provider-native GitHub integrations perform deployments after owner setup.
+# No deploy token, production promotion, migration, seed or hosted mutation here.
+# Railway must have Wait for CI enabled. Vercel Preview checks must be reviewed
+# before sharing; Vercel does not implicitly wait for this workflow.

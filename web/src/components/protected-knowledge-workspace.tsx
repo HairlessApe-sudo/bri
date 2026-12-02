@@ -1,20 +1,21 @@
 'use client';
 
 import Link from 'next/link';
+import { ProductWorkflows, type WorkflowView, type WorkflowSelection } from '@/components/product-workflows';
 import { useState, type FormEvent } from 'react';
 import { PageHeading, StateMessage, useRemote } from '@/components/data-state';
 import { SourceProvenance } from '@/components/source-provenance';
 import { selectKnowledgeScope } from '@/lib/protected-knowledge.mjs';
 import type { KnowledgeRecord, OrganizationStructure, SearchResult } from '@/lib/api';
 
-export function ProtectedKnowledgeWorkspace({ apiBase }: { apiBase: string }) {
+export function ProtectedKnowledgeWorkspace({ apiBase, view = 'knowledge', workflowsEnabled = false, selection }: { apiBase: string; view?: WorkflowView; workflowsEnabled?: boolean; selection?: WorkflowSelection }) {
   const [draft, setDraft] = useState('');
   const [query, setQuery] = useState('');
   const [scope, setScope] = useState('');
   const [revision, setRevision] = useState(0);
-  const [tab, setTab] = useState('knowledge');
-  const structure = useRemote<OrganizationStructure>(`${apiBase}/organizations/structure`, revision);
-  const records = useRemote<KnowledgeRecord[]>(`${apiBase}/knowledge`, revision);
+  const tab = view;
+  const structure = useRemote<OrganizationStructure>(tab === 'knowledge' ? `${apiBase}/organizations/structure` : null, revision);
+  const records = useRemote<KnowledgeRecord[]>(tab === 'knowledge' ? `${apiBase}/knowledge` : null, revision);
   const search = useRemote<SearchResult>(query ? `${apiBase}/knowledge/search?q=${encodeURIComponent(query)}` : null, revision);
   const error = structure.error ?? records.error ?? search.error;
   const loading = structure.loading || records.loading || Boolean(query && search.loading);
@@ -31,19 +32,15 @@ export function ProtectedKnowledgeWorkspace({ apiBase }: { apiBase: string }) {
     setRevision(value => value + 1);
   }
   return <>
-    <PageHeading eyebrow="WORKSPACE / KNOWLEDGE" title="Validated knowledge" description="Read approved records and follow search evidence to its protected record and source provenance." />
-    <p>Read-only: submission and review writes remain disabled (A19.3 held). A18 unified migrations 0035/0036 are not installed. The proposals collection is not allowlisted by this proxy.</p>
-    <div className="panel-toolbar" aria-label="Knowledge sections">
-      <button type="button" aria-pressed={tab === 'knowledge'} onClick={() => setTab('knowledge')}>Knowledge</button>
-      <button type="button" aria-pressed={tab === 'submission'} onClick={() => setTab('submission')}>Submission · unavailable</button>
-      <button type="button" aria-pressed={tab === 'review'} onClick={() => setTab('review')}>Review · unavailable</button>
-    </div>
-    {tab !== 'knowledge' ? <section className="content-panel" role="status">
-      <h2>{tab === 'submission' ? 'Submission' : 'Review'} is unavailable in this read-only workspace</h2>
-      {tab === 'submission' ? <p>Source intake and proposal creation require separately authorized write endpoints, source/extraction access and the corresponding installed workflow. Hosted-development writes remain disabled; A19.3 is held.</p>
-        : <p>The older API has GET /v1/knowledge/proposals, requiring knowledge:review at exact scopes. This proxy does not allowlist that collection, so no proposal list is requested. Decisions require separately authorized writes, a pending proposal and an independent reviewer; writes remain disabled and A19.3 is held.</p>}
-      <p>A18 unified knowledge is not installed here: migrations 0035/0036 and their runtime dependencies are unavailable. This screen uses the older validated-search API only, not unified search or its submission/review workflow.</p>
-    </section> : <>
+    <PageHeading eyebrow="WORKSPACE / KNOWLEDGE" title={tab === 'submit' ? 'Source submission' : tab === 'reviews' ? 'Independent review' : tab === 'classification' ? 'Classification catalogue' : 'Validated knowledge'} description={tab === 'knowledge' ? 'Read approved records and follow search evidence to its protected record and source provenance.' : 'Use protected source workflows with exact permissions; no operation grants publication or additional access.'} />
+    {!workflowsEnabled && <details><summary>Workflow availability</summary><p>Submission, classification and review require separately qualified native endpoints. A19.3 publication remains held. Unified migrations 0035/0036 and related dependencies are not qualified here; unavailable proposals are not requested.</p></details>}
+    <nav className="panel-toolbar" aria-label="Knowledge sections">
+      <Link href="/knowledge" aria-current={tab === 'knowledge' ? 'page' : undefined}>Knowledge</Link>
+      <Link href="/knowledge?view=submit" aria-current={tab === 'submit' ? 'page' : undefined}>Submission</Link>
+      <Link href="/knowledge?view=reviews" aria-current={tab === 'reviews' ? 'page' : undefined}>Review</Link>
+      <Link href="/knowledge?view=classification" aria-current={tab === 'classification' ? 'page' : undefined}>Classification</Link>
+    </nav>
+    {tab !== 'knowledge' ? <ProductWorkflows key={tab} view={tab} enabled={workflowsEnabled} selection={selection} /> : <>
       <section className="search-hero">
         <h2>Search approved evidence</h2>
         <p>Legacy validated search searches the server-authorized knowledge set. Exact scope below filters the displayed records and matching citations only, not the server query. No parent/child access is inferred.</p>

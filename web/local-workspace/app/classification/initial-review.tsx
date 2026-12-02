@@ -5,7 +5,7 @@ import { useAuthorizedRead } from '../xlsx/read';
 import { decideInitialMetadata, readInitialMetadata, readSelection, type MetadataInput } from './client.mjs';
 import { MetadataError, MetadataFields, MetadataValues, readMetadataForm, useAction } from './fields';
 
-type ReviewContext = { format: 'csv' | 'xlsx'; job: string; node: string; refresh: () => void; block: (status: number) => void };
+type ReviewContext = { format: 'csv' | 'xlsx'; job: string; node: string; refresh: () => void; block: (status: number) => void; transport?: typeof fetch };
 type InitialReviewContext = ReviewContext & { legacy: ReactNode };
 const MetadataReviewRequired = createContext(true);
 
@@ -17,24 +17,24 @@ export function InitialMetadataReview(props: InitialReviewContext) {
   return useContext(MetadataReviewRequired) ? <DiscoverInitialMetadata {...props} /> : props.legacy;
 }
 
-function DiscoverInitialMetadata({ format, job, node, refresh, block, legacy }: InitialReviewContext) {
+function DiscoverInitialMetadata({ format, job, node, refresh, block, legacy, transport = fetch }: InitialReviewContext) {
   const load = useCallback(async (signal: AbortSignal) => {
-    const receipt = await readInitialMetadata(fetch, format, job, signal);
+    const receipt = await readInitialMetadata(transport, format, job, signal);
     if (receipt.node_id !== node) throw new Error('Unmatched proposal scope');
     return receipt;
-  }, [format, job, node]);
+  }, [format, job, node, transport]);
   const state = useAuthorizedRead(load);
   if (!state) return <p role="status">Checking proposed classification…</p>;
   if (!state.data) return <MetadataError status={state.error ?? 502} />;
   return state.data.proposed_metadata ? <ClassifiedDecision format={format} job={job} node={node} refresh={refresh} block={block}
-    proposed={state.data.proposed_metadata} /> : <>
+    proposed={state.data.proposed_metadata} transport={transport} /> : <>
     <section className="content-panel" aria-label="Proposed classification"><h2>Proposed classification</h2><p>No classification was submitted with this legacy proposal.</p></section>
     {legacy}
   </>;
 }
 
-function ClassifiedDecision({ format, job, node, refresh, block, proposed }: ReviewContext & { proposed: MetadataInput }) {
-  const load = useCallback((signal: AbortSignal) => readSelection(fetch, `${format}_review`, node, signal), [format, node]);
+function ClassifiedDecision({ format, job, node, refresh, block, proposed, transport = fetch }: ReviewContext & { proposed: MetadataInput }) {
+  const load = useCallback((signal: AbortSignal) => readSelection(transport, `${format}_review`, node, signal), [format, node, transport]);
   const active = useAuthorizedRead(load);
   const { action, run } = useAction<Awaited<ReturnType<typeof decideInitialMetadata>>>();
   const [choice, choose] = useState<'approve' | 'replace' | 'reject' | null>(null);
@@ -47,7 +47,7 @@ function ClassifiedDecision({ format, job, node, refresh, block, proposed }: Rev
     if (decision === 'approve' && (replacement === null ? choice !== 'approve' || !approveOriginal : choice !== 'replace' || !options?.length)) return;
     if (decision === 'reject' && (choice !== 'reject' || replacement !== null)) return;
     void run(async (signal) => {
-      try { return await decideInitialMetadata(fetch, format, job, decision, crypto.randomUUID(), replacement, signal); }
+      try { return await decideInitialMetadata(transport, format, job, decision, crypto.randomUUID(), replacement, signal); }
       catch (err) { if (!signal.aborted) block((err as { status?: number }).status ?? 502); throw err; }
     }, refresh);
   }

@@ -1,7 +1,7 @@
 'use client';
 
 import type { FormEvent } from 'react';
-import { useState } from 'react';
+import { useCallback, useState } from 'react';
 import { PageHeading } from '@/components/data-state';
 import { useEvidenceRefresh } from '../refresh';
 import { useAuthorizedRead } from '../xlsx/read';
@@ -22,8 +22,9 @@ export default function CataloguePage() {
   </>;
 }
 
-function CatalogueSnapshot({ refresh }: { refresh: () => void }) {
-  const state = useAuthorizedRead(load);
+export function CatalogueSnapshot({ refresh, transport = fetch }: { refresh: () => void; transport?: typeof fetch }) {
+  const read = useCallback((signal: AbortSignal) => readAdminCatalogue(transport, signal), [transport]);
+  const state = useAuthorizedRead(read);
   const { action, run } = useAction<void>();
   const [operation, choose] = useState<Operation | null>(null);
   if (action && 'error' in action) return <MetadataError status={action.error} retry />;
@@ -44,7 +45,7 @@ function CatalogueSnapshot({ refresh }: { refresh: () => void }) {
     if (op === 'create' && !categories.some(([value]) => value === category_id)) return;
     const payload = op === 'seed' ? {} : op === 'create' ? { category_id, classification_id: id, label, description }
       : op === 'rename' ? { classification_id: id, label } : op === 'describe' ? { classification_id: id, description } : { classification_id: id };
-    void run((signal) => writeCatalogue(fetch, op, payload, signal), refresh);
+    void run((signal) => writeCatalogue(transport, op, payload, signal), refresh);
   }
   return <>
     {rows.length ? <div className="table-wrap"><table aria-label="Tenant catalogue">

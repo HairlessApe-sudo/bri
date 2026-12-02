@@ -1,5 +1,6 @@
 'use client';
 
+import type { WorkflowView, WorkflowSelection } from '@/components/product-workflows';
 import { ProtectedKnowledgeWorkspace } from '@/components/protected-knowledge-workspace';
 import Link from 'next/link';
 import { FormEvent, useState } from 'react';
@@ -26,8 +27,8 @@ type LocalEvidence = {
   parseRecords: (value: unknown) => KnowledgeRecord[];
 };
 
-export function KnowledgeWorkspace({ apiBase, local }: { apiBase: string; local?: LocalEvidence }) {
-  return local ? <LocalKnowledgeWorkspace apiBase={apiBase} local={local} /> : <ProtectedKnowledgeWorkspace apiBase={apiBase} />;
+export function KnowledgeWorkspace({ apiBase, local, view, workflowsEnabled, selection }: { apiBase: string; local?: LocalEvidence; view?: WorkflowView; workflowsEnabled?: boolean; selection?: WorkflowSelection }) {
+  return local ? <LocalKnowledgeWorkspace apiBase={apiBase} local={local} /> : <ProtectedKnowledgeWorkspace apiBase={apiBase} view={view} workflowsEnabled={workflowsEnabled} selection={selection} />;
 }
 
 function LocalKnowledgeWorkspace({ apiBase, local }: { apiBase: string; local?: LocalEvidence }) {
