@@ -5,6 +5,12 @@ import { backendProxyPrefix } from '@/lib/backend-proxy.mjs';
 export async function proxy(request: NextRequest) {
   // The API handler validates the method and target before resolving its own session.
   if (backendProxyPrefix.test(request.nextUrl.pathname)) return NextResponse.next();
+  // Invitation completion validates its one-use proof independently and rejects
+  // ambient sessions. Do not refresh cookies before that boundary, even for an
+  // encoded alias which the completion handler will subsequently reject.
+  let invitationPath = request.nextUrl.pathname;
+  try { invitationPath = decodeURIComponent(invitationPath); } catch { /* malformed paths remain untrusted */ }
+  if (invitationPath === '/auth/invite' || invitationPath.startsWith('/auth/invite/')) return NextResponse.next();
   if (
     process.env.BRI_UI_AUTH_MODE !== 'supabase'
     || !process.env.NEXT_PUBLIC_SUPABASE_URL
