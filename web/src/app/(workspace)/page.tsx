@@ -19,6 +19,16 @@ export default function Dashboard() {
         <div><strong>{health.loading ? 'Connecting to API' : health.error ? 'API unavailable' : 'Connected to API'}</strong><small>{health.loading ? 'Checking backend readiness…' : health.error ? health.error.message : 'FastAPI · PostgreSQL-backed knowledge'}</small></div>
       </div>
     </section>
+    <section className="content-panel" aria-labelledby="workflow-starts">
+      <div className="panel-head"><div><span className="section-kicker">NEXT ACTION</span><h2 id="workflow-starts">Start a workflow</h2></div></div>
+      <p className="panel-copy">Use your authorised organisation and evidence. Each operation checks your current access; opening a workspace does not grant permission.</p>
+      <div className="overview-grid">
+        <article className="overview-panel"><h3>Explore your organisation</h3><p className="panel-copy">Navigate departments and teams, inspect their context and find connected knowledge.</p><Link className="text-link" href="/organization">Open organisation →</Link></article>
+        <article className="overview-panel"><h3>Contribute knowledge</h3><p className="panel-copy">Prepare a CSV or XLSX submission with its responsible unit, classification and dates. Availability is checked before submitting.</p><Link className="text-link" href="/knowledge?view=submit">Open submission →</Link></article>
+        <article className="overview-panel"><h3>Review evidence</h3><p className="panel-copy">Inspect supported pending submissions and governance decisions. Review requires an independently authorised account.</p><Link className="text-link" href="/knowledge?view=reviews">Open review workspace →</Link></article>
+        <article className="overview-panel"><h3>Support a decision</h3><p className="panel-copy">Build a structured, deterministic brief from authorised evidence, inspect its citations and export it.</p><Link className="text-link" href="/intelligence">Open Intelligence Profiles →</Link></article>
+      </div>
+    </section>
     <section className="overview-grid" aria-label="Available information">
       <article className="overview-panel">
         <div className="panel-head"><div><span className="section-kicker">01 / STRUCTURE</span><h3>Organisation</h3></div><Link className="text-link" href="/organization">Browse <span>→</span></Link></div>
