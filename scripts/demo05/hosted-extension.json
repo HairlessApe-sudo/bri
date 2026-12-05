@@ -1,0 +1,17 @@
+{
+  "base_manifest_sha256": "7dcd1ca3e9681ce31a9b52e36c31a3f1952b9f14b09f3a0163c873ac1028f393",
+  "append": [
+    {
+      "version": "0049_0_hosted_ingestion_compatibility",
+      "path": "scripts/demo05/migrations/0049_0_hosted_ingestion_compatibility.sql",
+      "sha256": "0a2e0fa4da8c4634ba1321646fd46ec759a8d98ff3094f00ea8f475e37289b58",
+      "source": "repository"
+    },
+    {
+      "version": "0049_hosted_ingestion_boundary",
+      "path": "scripts/demo05/migrations/0049_hosted_ingestion_boundary.sql",
+      "sha256": "1023329b62546a67269ea0de59cb99dd6798d7d6857e359c3230dd0d2c7a9a81",
+      "source": "repository"
+    }
+  ]
+}

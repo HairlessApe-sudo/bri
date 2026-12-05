@@ -1,0 +1,49 @@
+{
+  "version": 1,
+  "status": "candidate-development-not-qualified",
+  "entrypoint": "deploy.backend:app (default native API; opt-in hosted ingestion dispatch)",
+  "ingestion_factory": "bri.hosted_ingestion.app:create_app",
+  "storage_design": "operator-approved Railway single-service private POSIX volume, shared only by API and separate bounded worker process; no Supabase privileged storage credentials",
+  "default_enabled": false,
+  "enable_flag": "BRI_DEMO05_HOSTED_INGESTION_ENABLED",
+  "enable_value": "true",
+  "production_gate": "operator approval, migration/ACL qualification, provider identity/storage and worker isolation qualification required; do not enable yet",
+  "routes": [
+    {"method":"POST","path":"/v1/sources/csv","content_type":"text/csv","headers":["Authorization: Bearer <provider token>","X-Node-ID: <native scope>","Idempotency-Key: <uuid>"],"success_status":202,"success_shape":{"id":"uuid","state":"native job state"}},
+    {"method":"GET","path":"/v1/sources/csv/{job_id}","success_status":200,"success_shape":{"id":"uuid","state":"native job state"}},
+    {"method":"POST","path":"/v1/intake/xlsx","content_type":"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet","headers":["Authorization: Bearer <provider token>","X-Node-ID: <native scope>","Idempotency-Key: <uuid>"],"success_status":202,"success_shape":{"id":"uuid","state":"native job state"}},
+    {"method":"GET","path":"/v1/intake/xlsx/{job_id}","success_status":200,"success_shape":{"id":"uuid","state":"native job state"}}
+  ],
+  "worker_http_routes": [],
+  "browser_original_download_routes": [],
+  "authority": "native provider verifier AAL2, native single tenant principal/session and source:submit; tenant/key never browser-selected",
+  "environment": {
+    "DATABASE_URL":"existing restricted bri_app native identity database URL; approved project only, sslmode=verify-full",
+    "SUPABASE_URL":"https://bwqdyibvuecgthtatrtv.supabase.co",
+    "SUPABASE_PUBLISHABLE_KEY":"public provider key (sb_publishable_ or legacy anon JWT); no secret/service_role",
+    "BRI_AUTH_MODE":"supabase for native hosted login; never synthetic",
+    "RAILWAY_VOLUME_MOUNT_PATH":"must exactly match BRI_DEMO05_VOLUME_ROOT and be a real mountpoint",
+    "BRI_DEMO05_HOSTED_WORKER_ENABLED":"true separately opts into same-service supervised worker; default off",
+    "BRI_DEMO05_VOLUME_ROOT":"operator-approved mounted private POSIX volume; same-service API and separate worker process only, one replica",
+    "BRI_DEMO05_VOLUME_APPROVED":"must equal true; separate volume/cost/operator approval required",
+    "BRI_DEMO05_CSV_DATABASE_URL":"restricted bri_csv_intake login; hosted verify-full TLS",
+    "BRI_DEMO05_XLSX_DATABASE_URL":"restricted bri_xlsx_submitter login; hosted verify-full TLS",
+    "BRI_DEMO05_CSV_WORKER_DATABASE_URL":"restricted bri_csv_worker login; worker process only",
+    "BRI_DEMO05_XLSX_WORKER_DATABASE_URL":"restricted bri_xlsx_worker login; worker process only",
+    "BRI_DEMO05_HOSTED_INGESTION_ENABLED":"absent/false disables; true alone does not qualify hosted execution"
+  },
+  "completion_contract": {
+    "status":"implementation-in-progress-default-off",
+    "metadata_uploads":["POST /v1/knowledge-administration/csv/uploads","POST /v1/knowledge-administration/xlsx/uploads"],
+    "catalogue":"GET /v1/knowledge-metadata/catalogue/selection/{csv_submit|xlsx_submit|csv_review|xlsx_review}/{node}",
+    "metadata_review":"GET /v1/knowledge-metadata/{csv|xlsx}/review/{uuid}; POST same /decision with accepted action/request_id/optional metadata",
+    "queues":["GET /v1/knowledge/proposals/csv","GET /v1/knowledge/proposals/xlsx"],
+    "csv_read_flag":"BRI_DEMO05_GOVERNED_CSV_READ_ENABLED=true (separate default-off CSV-only mode, not unified search)",
+    "csv_read_role_env":"BRI_DEMO05_CSV_READER_DATABASE_URL (bri_csv_reader)",
+    "xlsx_reviewer_role_env":"BRI_DEMO05_XLSX_REVIEWER_DATABASE_URL (bri_xlsx_reviewer)",
+    "csv_read_routes":["GET /v1/knowledge","GET /v1/knowledge/search?q=...","GET /v1/knowledge/csv:{uuid}","GET /v1/sources/csv:{uuid}"],
+    "report_scope":"A13 citation-backed UI report via search/detail/source only; A15 inventory route and A18 unified search/publication remain excluded",
+    "transport_gap_found":"Original XLSX role checks and metadata/review/read routines enforce SQL socket-only guards. Completion must add independently named hosted counterparts and exact new RLS read contexts; originals remain unchanged. TCP loopback qualification is required, not just socket tests."
+  },
+  "notes":["No fixture factory mounted; existing private factories/guards unchanged.","No hosted writes, provisioning, migrations or paid resources authorized.","Contract is candidate; siblings must preserve gate and not infer implementation completion."]
+}

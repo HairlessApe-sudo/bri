@@ -11,15 +11,49 @@ if os.environ.get("DATABASE_URL"):
     if modes != ["verify-full"]:
         raise RuntimeError("hosted DATABASE_URL requires sslmode=verify-full")
 
-from api.index import app
+from api.index import app as native_app
 from bri.api.server import resolve_server_bind
 import uvicorn
+
+app = native_app
+if os.environ.get('BRI_DEMO05_HOSTED_INGESTION_ENABLED') == 'true':
+    from bri.hosted_ingestion.runtime import from_environment
+    ingestion_app = from_environment()
+    governed_csv_reads = os.environ.get('BRI_DEMO05_GOVERNED_CSV_READ_ENABLED') == 'true'
+
+    class HostedAssembly:
+        async def __call__(self, scope, receive, send):
+            path = scope.get('path', '')
+            import re
+            intake = scope['type'] == 'http' and (
+                any(path == prefix or path.startswith(prefix + '/') for prefix in (
+                    '/v1/sources/csv', '/v1/intake/xlsx', '/v1/knowledge-administration',
+                    '/v1/knowledge-metadata', '/v1/knowledge/proposals/csv', '/v1/knowledge/proposals/xlsx'))
+                or (governed_csv_reads and scope.get('method') == 'GET' and (
+                    path in ('/v1/knowledge', '/v1/knowledge/search') or re.fullmatch(
+                        r'/v1/(?:knowledge|sources)/csv:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}', path))))
+            # Keep accepted native sessions/legacy workflow; explicit CSV-only
+            # reads are A13, not A15 inventory, A18 merging or XLSX publication.
+            await (ingestion_app if intake else native_app)(scope, receive, send)
+
+    app = HostedAssembly()
 
 
 def main() -> None:
     host, port = resolve_server_bind(os.environ)
-    uvicorn.run(app, host=host, port=port, workers=1, access_log=False,
-                proxy_headers=False, server_header=False)
+    if (os.environ.get('BRI_DEMO05_HOSTED_INGESTION_ENABLED') == 'true'
+            and os.environ.get('BRI_DEMO05_HOSTED_WORKER_ENABLED') == 'true'):
+        from bri.hosted_ingestion.runtime import worker_environment
+        from bri.hosted_ingestion.supervisor import run_with_worker
+        from pathlib import Path
+        import sys
+        server = uvicorn.Server(uvicorn.Config(app, host=host, port=port, workers=1, access_log=False,
+                                               proxy_headers=False, server_header=False))
+        command = [sys.executable, str(Path(__file__).resolve().parents[1] / 'scripts/demo05/worker.py')]
+        run_with_worker(server, command, worker_environment())
+    else:
+        uvicorn.run(app, host=host, port=port, workers=1, access_log=False,
+                    proxy_headers=False, server_header=False)
 
 
 if __name__ == "__main__":

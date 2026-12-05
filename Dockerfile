@@ -7,6 +7,7 @@ RUN python -m pip install --no-cache-dir -r requirements.txt     && groupadd --g
 COPY src/bri/ ./src/bri/
 COPY api/index.py ./api/index.py
 COPY deploy/backend.py ./deploy/backend.py
+COPY scripts/demo05/worker.py ./scripts/demo05/worker.py
 COPY deploy/supabase-root-2021.crt ./deploy/supabase-root-2021.crt
 USER 10001:10001
 EXPOSE 8000
