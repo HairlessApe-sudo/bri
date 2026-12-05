@@ -2,6 +2,8 @@
 
 ## Current decision
 
+Update after Owner log inspection: the Owner confirmed HTTP 400 `invalid_credentials` on the correct project and explicitly authorized an exact-account password reset preserving the UUID, confirmation and verified TOTP. The reviewed private command and reconciliation requirements are now in `docs/demo06-password-reset.md`; the bounded review passed for frozen tree `1688e376e854e601dc076fe41e7246bcc002e98c`. No live reset has yet been performed. The earlier investigation below is preserved as the evidence chronology.
+
 Appointment execution is suspended. **The exact cause of the reported password rejection is not yet established.** No new real password/TOTP attempts, reset, account recreation, factor removal, recovery email or provider-setting change were performed during this investigation. The full success definition remains unmet.
 
 ## Temporary authority safely retired
