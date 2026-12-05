@@ -1,10 +1,14 @@
-http://127.0.0.1:3103/login — running local application; real authenticated platform access is still awaiting the supervised Owner appointment.
+http://localhost:3103/login — verified canonical local application origin; platform appointment remains pending explicit approval and fresh request-bound consent.
 
 # DEMO-06R handover — 2026-12-05
 
 ## Current authentication-blocker update (supersedes earlier setup/status snapshots below)
 
-Appointment is SUSPENDED. The Owner identified an incorrect password-manager username and reports password authentication now succeeds. After exact preflight found an existing AAL2 session, the Owner explicitly reaffirmed replacement because the authenticator is unavailable/untrusted. Only the pinned obsolete TOTP was administratively removed (HTTP 200 plus independent readback); UUID/email/confirmation are unchanged and no password update was sent in this recovery. The provider downgraded its existing session to AAL1. New enrollment, fresh AAL2 proof and global logout are pending the unchanged private AM13 `--resume` procedure in `docs/demo06-totp-recovery.md`. No native platform login is yet verified; normal MFA/native gates remain fail-closed.
+Appointment is not executed and the executor remains retired. The Owner completed new-factor enrollment, distinct fresh password/TOTP AAL2 proof, global logout and both ceremony refresh denials. Independent readback confirms exactly one new verified factor, old factor absent, unchanged identity/confirmation, and later fresh AAL2 sessions. Neither password nor TOTP needs another reset.
+
+A live credential-free probe reproduced the browser blocker at the old 127.0.0.1 frontend origin: 403 Cross-origin request denied before authentication/FastAPI. The canonical `http://localhost:3103` origin passes that check (401 without credentials); login and preview are 200. No origin guard was weakened. The reported provider Session not found log cannot be precisely correlated without its timestamp/endpoint; current metadata does show successful fresh authentication.
+
+Split-custody operational packets are prepared and passed 14 focused tests against a hosted-like non-superuser Owner observer and actual restricted custodian. Bounded independent review passed for final tree `b6fd257a2f91fcb9266ed6be28a50411ffdd96ac`, including the final CLI-guidance correction. See `docs/demo06-split-custody-appointment.md`. Rearming/permit execution still requires explicit privileged approval and new short-lived exact request-hash consent; no migration or broader authority is included.
 
 The temporary executor was provisioned under explicit Owner authorization, then safely retired: NOLOGIN, no BRI schema/function authority, no active sessions, no permit, no consumption or platform appointment. The previous launcher now exits SUSPENDED; extra copied passfiles were removed. Role validity was unset, not independently time-limited. A further actual prerequisite is missing EXECUTE for the Owner connection on the runbook governance lock; no grants/workaround were applied. Do not execute the old restart/ceremony instructions as authorization to resume.
 

@@ -108,6 +108,13 @@ def literal(value):
 
 
 def packet(request, consent):
+    if 'custody' in request or request.get('version') == 'demo06-supervised-split-custody-v1':
+        from scripts.demo06.appointment_custody import packet as split_packet
+        return split_packet(request, consent)
+    return _legacy_packet(request, consent)
+
+
+def _legacy_packet(request, consent):
     """Produce commands only; the human Owner is the supervised trust boundary.
 
     This is not a signed fixture attestation or an autonomous consent verifier.
@@ -231,6 +238,8 @@ def main(argv=None):
     prepare = commands.add_parser('prepare', help='Read-only verification; emit private SQL for Owner review')
     prepare.add_argument('--organization', required=True, help='Exact organization slug from authenticated Dashboard')
     prepare.add_argument('--owner', required=True, help='Exact Management ID, or manually observed Dashboard account identifier')
+    prepare.add_argument('--custody', choices=('legacy-owner', 'restricted-migrator'), default='legacy-owner',
+                         help='Explicit qualified SQL custody route; does not authorize or execute writes')
     prepare.add_argument('--out', required=True, type=Path, help='New directory below an existing private parent')
     verify = commands.add_parser('verify', help='Live native bearer recheck immediately before executor action; no DB writes')
     verify.add_argument('--packet', required=True, type=Path)
@@ -270,6 +279,9 @@ def main(argv=None):
     # Native verification is repeated after the human observation, before the challenge.
     proof = asyncio.run(native_proof(token, key))
     request = make_request(proof, args.organization, args.owner)
+    if args.custody == 'restricted-migrator':
+        from scripts.demo06.appointment_custody import bind_request
+        request = bind_request(request)
     request['owner_verification'] = provenance
     request['dashboard_observed_at'] = int(time.time())
     print(canonical(request))
@@ -285,7 +297,12 @@ def main(argv=None):
         raise Denied('Native evidence changed after Owner consent')
     write_packet(args.out, packet(request, consent))
     print('Prepared private packet only. No permit, grant, login, appointment or hosted write occurred.')
-    print('Owner must review/apply owner-permit.sql, verify exact bearer, execute with dedicated login, then reconcile/retire.')
+    if request.get('custody'):
+        print('Owner-approved custodian applies custodian-permit.sql; verify exact bearer and execute only with dedicated login.')
+        print('ALWAYS apply owner-disable.sql, then owner-observe.sql; custodian-retire.sql and owner-final.sql confirm completion.')
+        print('For an unconsumed request only: custodian-cancel.sql then owner-cancel-final.sql; never retry uncertain execution.')
+    else:
+        print('Owner must review/apply owner-permit.sql, verify exact bearer, execute with dedicated login, then reconcile/retire.')
     return 0
 
 
