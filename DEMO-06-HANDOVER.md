@@ -2,6 +2,14 @@ http://127.0.0.1:3103/login — running local application; real authenticated pl
 
 # DEMO-06R handover — 2026-12-05
 
+## Current authentication-blocker update (supersedes earlier setup/status snapshots below)
+
+Appointment is SUSPENDED following the Owner's reported password rejection. Normal local backend Supabase auth is enabled, but no real password/TOTP or native platform login has succeeded in this session. The exact rejection cause is not yet established; the existing failed response's safe status/code is required, not another password attempt. Current running frontend bundle/public key and exact confirmed account/verified TOTP were checked read-only.
+
+The temporary executor was provisioned under explicit Owner authorization, then safely retired: NOLOGIN, no BRI schema/function authority, no active sessions, no permit, no consumption or platform appointment. The previous launcher now exits SUSPENDED; extra copied passfiles were removed. Role validity was unset, not independently time-limited. A further actual prerequisite is missing EXECUTE for the Owner connection on the runbook governance lock; no grants/workaround were applied. Do not execute the old restart/ceremony instructions as authorization to resume.
+
+Current diagnosis and conditional private recovery: `docs/demo06-authentication-blocker.md`. New OPEN production gate: `governance/authentication-abuse-release-gate.md`. No reset, MFA change, repeated automated password attempt or broader hardening implementation occurred. Earlier details below describe their original checkpoint state, not newly completed authentication.
+
 ## Delivery identity
 
 Development worktree: `/home/black/.local/share/bri-demo-01`.

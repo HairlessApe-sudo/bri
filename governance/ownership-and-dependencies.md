@@ -54,6 +54,8 @@ For each source and customer contract, define who owns source data, derived/extr
 
 Before adopting production/release dependencies, complete the legal/license inventory and architecture review. Before customer data: data-processing terms, classification, DPIA/privacy/security review as applicable, retention/deletion and incident responsibilities. Before external model use: provider and data-flow approval for the specific deployment and data classes. Before connector release: API terms, security review, least-privilege scope and revocation/deletion behavior. Before launch: ownership, notices, support and vulnerability-response process.
 
+Production authentication additionally remains blocked by the open [authentication abuse prevention release gate](authentication-abuse-release-gate.md): server-enforced progressive cooldowns after three consecutive failures, direct-provider and cross-session enforcement, MFA/source/account controls, anti-lockout and privacy/accessibility qualification. The proposed schedule is recorded for later approval; it is not implemented or waived by development login recovery.
+
 ## 6. Open owners
 
 Accountable legal reviewer, product owner, security owner, data-protection/privacy lead, deployment operator, connector owner and AI/provider approver are not named in the initiating brief. Assign them before relevant gates.
