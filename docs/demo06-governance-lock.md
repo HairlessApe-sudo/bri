@@ -22,6 +22,8 @@ The provider-managed `bri_migrator → postgres` membership edge is ADMIN true, 
 
 The original accepted migration 0018 defines/restricts the lock. Supplemental 0044 assigns permit custody to the existing `bri_migrator` policy and keeps the entrypoints private until a request-specific grant. The separate restricted migrator login already has owner execution rights. No historical checksum/source needs to be changed to explain this defect.
 
+A separate actual-login read-only check on 2026-12-05 confirmed `bri_migrator` is LOGIN/NOINHERIT, connection limit 2, without elevated flags, and has only the exact allowed provider-managed membership edge. Its lock/fence/prefix/permit custody and command grant-option privileges all read back true; existing forced-RLS policies cover fence/permit custody. No lock or state mutation was invoked. Evidence: `/home/black/.hermes/evidence/BRI/DEMO-06R/governance-custodian-readonly.json`. This verifies existing capabilities, not a corrected operational packet or permission to appoint.
+
 ## Smallest supported authority path to prepare after authentication
 
 Separate the verified human Management Owner and read-only receipt observer from the SQL object-owning custodian. Reuse the **actual restricted `bri_migrator` login** for its existing exact governance-fence/permit/grant custody, not `SET ROLE` and not an unrestricted credential. This is a proposed correction to operational ceremony routing, NOT permission to run migrations or a completed qualification.
