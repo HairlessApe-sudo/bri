@@ -796,8 +796,8 @@ def create_app(
             identity.issuer,
             identity.auth_user_id,
         )
-        if principal is None:
-            raise HTTPException(status_code=403, detail="No active BRI identity mapping exists",
+        if principal is None or (not principal.platform_superadmin and not principal.tenant_ids):
+            raise HTTPException(status_code=403, detail="No active BRI access assignment exists",
                                 headers=auth_outcome("account-ineligible"))
         request.state.audit_phase = "session"
         expires_at = active_database.start_auth_session(

@@ -4,6 +4,15 @@ import * as authFlow from '../src/lib/auth-flow.mjs';
 import { buildRecoveryCallbackUrl, completeBriAuth, resolveMfaRoute } from '../src/lib/auth-flow.mjs';
 import * as backendProxy from '../src/lib/backend-proxy.mjs';
 
+test('provider password and MFA throttling have safe distinct feedback', () => {
+  for (const operation of ['password', 'mfa']) {
+    assert.equal(authFlow.providerFailureReason({ status: 429, message: 'PRIVATE' }, operation), 'rate-limited');
+    assert.equal(authFlow.providerFailureReason({ code: 'over_request_rate_limit' }, operation), 'rate-limited');
+  }
+  assert.match(authFlow.authNotice('rate-limited'), /wait/i);
+  assert.match(authFlow.authNotice('account-ineligible'), /assign or restore/i);
+});
+
 const hostedConfig = { BRI_UI_AUTH_MODE: 'supabase', BRI_API_ORIGIN: 'https://bri-api.example.test' };
 
 test('workspace entry sends the exact cookie bearer and admits only the explicit role contract', async () => {

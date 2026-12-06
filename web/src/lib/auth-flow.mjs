@@ -4,7 +4,8 @@ const notices = new Map([
   ['session-inactive', 'Your sign-in session is inactive or expired. Sign in again to continue.'],
   ['auth-unavailable', 'BRI could not verify your sign-in right now. Try again later.'],
   ['sign-in-not-verified', 'BRI could not verify your sign-in. Sign in again to continue.'],
-  ['account-ineligible', 'This account is not eligible for BRI access. Contact authorized BRI support.'],
+  ['account-ineligible', 'Your sign-in was verified, but BRI access is not available. An authorized administrator must assign or restore your access.'],
+  ['rate-limited', 'Too many authentication attempts. Please wait before trying again; do not repeatedly submit your password or code.'],
   ['no-tenant-access', 'No active tenant access could be confirmed for this account. Contact authorized BRI support.'],
   ['access-not-confirmed', 'BRI could not confirm active access for this account. Contact authorized BRI support if this persists.'],
   ['no-active-access', 'BRI could not confirm active access for this account. Contact authorized BRI support if this persists.'],
@@ -29,6 +30,7 @@ export function loginRoute(reason) {
 }
 
 export function providerFailureReason(error, operation) {
+  if (error?.status === 429 || error?.code === 'over_request_rate_limit') return 'rate-limited';
   if (operation === 'password' && error?.code === 'invalid_credentials') return 'invalid-credentials';
   if (operation === 'mfa' && ['mfa_verification_failed', 'mfa_challenge_expired', 'insufficient_aal'].includes(error?.code)) return 'mfa-required';
   if (['session_not_found', 'session_expired', 'refresh_token_not_found', 'refresh_token_already_used'].includes(error?.code)) return 'session-inactive';
