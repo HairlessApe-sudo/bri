@@ -1,4 +1,18 @@
-http://localhost:3103/login — running local application; real platform access awaits separately approved installation/bootstrap.
+http://localhost:3103/login — LIVE bootstrap committed; ordinary password/TOTP login is ready for the Owner to attempt.
+
+# Live execution update — 2026-12-06
+
+The approved two-fragment extension is installed. Exact platform bootstrap committed at 2026-12-06T16:25:29.360703Z and was independently verified at 16:25:31.727044Z. Target Auth UUID `0b7ebbdb-dadd-4ede-91df-4cc5243aac80` / `ray@blackravenstudios.nl` maps to active native principal `be9bf18b-34a9-4e20-8347-e715f4310341`, with the existing platform role. Installation `33dba40f-e4f6-407e-9a2d-b9aa1eb015bd` is consumed; immutable infrastructure audit `a7a98675-49e0-4d6f-8a82-81eb92b56b23` records actual actor postgres. Bootstrap EXECUTE and reader delegation are revoked; old temporary executor remains retired. No target-user authentication/token/session was used to assign the role.
+
+Owner's direct daily-backup/recovery-access attestation and explicit narrow development recovery-risk acceptance were recorded. Continuous PITR, exact retention and comprehensive provider coverage remain unverified. The existing restored BRI-only backup was reused after verifying source, archive/recovery binding and unchanged ledger. Ownership/ACL/role recovery contingency was documented before execution. No reviews or backup rehearsals repeated; no Auth/Storage write, password/MFA change, unrelated migration, customer operation, provider restore, new project, upgrade, deployment or spending.
+
+Independent catalog readback confirms unchanged existing owners/ACLs/RLS/policies/functions, role flags/memberships and historical33-ledger. Private in-memory comparisons confirm unchanged password verifier and factor metadata. The unmodified restricted bri_app connector resolves platform-only management permissions, no customer tenants or knowledge grants. Backend live/ready and frontend login return200; no restart was necessary. Actual browser password/TOTP login and platform dashboard access await Owner confirmation. Milestones2/3 are NOT started. Authentication-abuse production gate remains OPEN and explicitly deferred, not waived or accepted as full M1.
+
+Operational receipt: `/home/black/.hermes/evidence/BRI/DEMO-07/live-bootstrap-result.json`. Full before/after catalogs, phase outputs and receipt: `/home/black/.hermes/evidence/BRI/DEMO-07/live-execution-mc75ewov`. Recovery procedure and attestation are adjacent in the evidence directory. Evidence is not committed with private operational material.
+
+## Historical implementation checkpoint — retained below
+
+The following sections describe the pre-execution checkpoint and its then-pending approval gates. The live update above supersedes those status/approval statements; source/review provenance and remaining unrelated gates remain applicable.
 
 # DEMO-07 Milestone 1 checkpoint — 2026-12-06
 
