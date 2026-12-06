@@ -92,7 +92,8 @@ END $consumed$;
 END $unused$;
 """
     disable=f"""ALTER ROLE {old.EXECUTOR} NOLOGIN;
-SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename='{old.EXECUTOR}' AND pid<>pg_backend_pid();
+SELECT pg_terminate_backend(pid,5000) FROM pg_stat_activity WHERE usename='{old.EXECUTOR}' AND pid<>pg_backend_pid();
+SELECT pg_stat_clear_snapshot();
 DO $disabled$ BEGIN
  IF EXISTS (SELECT FROM pg_roles WHERE rolname='{old.EXECUTOR}' AND rolcanlogin)
  OR EXISTS (SELECT FROM pg_stat_activity WHERE usename='{old.EXECUTOR}')

@@ -81,7 +81,7 @@ class RestrictedCustodyPostgres(unittest.TestCase):
             db.execute('CREATE ROLE test_owner LOGIN SUPERUSER')
             for role in ('bri_migrator',old.EXECUTOR):
                 db.execute(f'GRANT {role} TO postgres WITH ADMIN TRUE, INHERIT FALSE, SET FALSE GRANTED BY supabase_admin')
-            db.execute('GRANT pg_read_all_data TO postgres')
+            db.execute('GRANT pg_read_all_data,pg_signal_backend TO postgres')
             db.execute('ALTER ROLE postgres NOSUPERUSER BYPASSRLS CREATEROLE INHERIT')
     def run_sql(self,role,sql):
         with self.local(role,autocommit=True) as db:db.execute(sql,prepare=False)
@@ -92,6 +92,16 @@ class RestrictedCustodyPostgres(unittest.TestCase):
             self.assertEqual(db.execute("SELECT rolsuper,has_function_privilege(current_user,'bri.lock_user_provisioning_governance()','EXECUTE'),has_table_privilege(current_user,'bri.client_governance_fence','UPDATE'),has_table_privilege(current_user,'bri.am7_permit','INSERT') FROM pg_roles WHERE rolname=current_user").fetchone(),(False,False,False,False))
         with self.assertRaises(psycopg.errors.InsufficientPrivilege):self.run_sql('postgres',legacy['owner-permit.sql'])
         with self.local('postgres') as db:self.assertEqual(db.execute('SELECT count(*) FROM bri.am7_permit').fetchone(),(0,))
+    def test_05_owner_closes_real_active_session_without_cached_activity_false_failure(self):
+        _,f=make();holder=self.local(old.EXECUTOR,autocommit=True)
+        try:
+            holder.execute('SELECT 1')
+            self.run_sql('postgres',f['owner-disable.sql'])
+        finally:
+            holder.close()
+        with self.local('postgres') as db:
+            self.assertEqual(db.execute("SELECT rolcanlogin,(SELECT count(*) FROM pg_stat_activity WHERE usename=r.rolname) FROM pg_roles r WHERE rolname=%s",(old.EXECUTOR,)).fetchone(),(False,0))
+        with self.local('test_owner') as db:db.execute(f'ALTER ROLE {old.EXECUTOR} LOGIN')
     def test_10_exact_custodian_drift_and_wrong_login_deny_before_permit(self):
         import psycopg
         _,f=make()
