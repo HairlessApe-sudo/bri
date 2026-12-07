@@ -28,6 +28,7 @@ test('operational modules require explicit own usable-customer permissions; futu
  const list=availableWorkspaces(parseWorkspaceContext(value));
  assert.deepEqual(list.map(x=>x.id),['platform']);
  assert.deepEqual(list[0].navigation.map(x=>x.id),['overview','organisation','knowledge','decision-support']);
+ assert.equal(list[0].navigation.find(x=>x.id==='knowledge').label,'Knowledge Base');
  assert.equal(list.flatMap(x=>x.navigation).some(x=>['process-mining','software-requests','strategic-planning','billing'].includes(x.id)),false);
  assert.throws(()=>parseWorkspaceContext({...value,authorization:{...value.authorization,platform_administrator:'true'}}));
  assert.throws(()=>parseWorkspaceContext({...value,unexpected:'data'}));

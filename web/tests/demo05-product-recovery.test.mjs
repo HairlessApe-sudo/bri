@@ -9,7 +9,8 @@ import {renderToStaticMarkup} from 'react-dom/server';
 // exercise recovery controls, not browser/native/auth acceptance.
 let states=[];
 globalThis.demo05State=()=>[states.shift(),()=>{}];
-globalThis.demo05Create=createElement;
+const linkHrefs=[];
+globalThis.demo05Create=(type,props,...children)=>{if(type==='a')linkHrefs.push(props.href);return createElement(type,props,...children);};
 const structure={nodes:[{node_id:'unit',display_name:'Exact unit'}],relationships:[]};
 let baseDenied=false;
 globalThis.demo05Remote=path=>({loading:false,error:baseDenied?new Error('Base authorization denied'):path?.includes('/search?')?new Error('Search temporarily unavailable'):null,data:baseDenied?null:path?.endsWith('/structure')?structure:path?.endsWith('/knowledge')?[]:null});
@@ -36,10 +37,22 @@ const {ProtectedIntelligenceWorkspace}=await import('../src/components/protected
 test('failed brief does not remove question and exact-scope controls needed for correction',()=>{
  states=['decision-support','correctable question','unit',0,null,false,new Error('Evidence changed during follow-through')];
  const html=renderToStaticMarkup(createElement(ProtectedIntelligenceWorkspace));
+ assert.match(html,/<h1>Decision Support<\/h1>/);
  assert.match(html,/Evidence changed during follow-through/);
  assert.match(html,/id="intelligence-question"/);
  assert.match(html,/>correctable question<\/textarea>/);
  assert.match(html,/<button type="submit">Compose evidence brief/);
+});
+test('decision evidence uses framework navigation to retain the application shell',async()=>{
+ const {createBrief}=await import('../src/lib/protected-intelligence.mjs');
+ const record={record_id:'fixture-record',scope_id:'unit',validation_state:'approved',source_id:'fixture-source',source_version_id:'fixture-version',source_version:'v1',extraction_id:'fixture-extraction',content_sha256:'a'.repeat(64),source_location:'line 1',content:'risk',title:'Fixture evidence'};
+ const brief=createBrief({profileId:'decision-support',question:'risk',scopeId:'unit',structure,records:[record],citations:[{...record,excerpt:'risk'}]});
+ states=['decision-support','risk','unit',0,brief,false,null];linkHrefs.length=0;
+ const html=renderToStaticMarkup(createElement(ProtectedIntelligenceWorkspace));
+ assert.match(html,/Fixture evidence/);
+ assert.deepEqual(linkHrefs,['/knowledge/fixture-record','/sources/fixture-record']);
+ assert.match(html,/Revalidate and export structured brief/);
+ assert.match(html,/Revalidate and export readable brief/);
 });
 test('base read denial still disables search and hides intelligence inputs',()=>{
  baseDenied=true;

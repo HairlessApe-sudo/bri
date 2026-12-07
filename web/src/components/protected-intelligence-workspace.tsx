@@ -1,5 +1,7 @@
 'use client';
 
+import Link from 'next/link';
+
 import {useEffect, useRef, useState, type FormEvent} from 'react';
 import {PageHeading, StateMessage, useRemote} from '@/components/data-state';
 import {fetchApi, type OrganizationStructure} from '@/lib/api';
@@ -45,7 +47,7 @@ export function ProtectedIntelligenceWorkspace() {
  }
  function submit(event:FormEvent){event.preventDefault();void run();}
  return <>
-  <PageHeading eyebrow="WORKSPACE / INTELLIGENCE" title="Intelligence" description="Reusable analytical profiles, grounded in authorized approved evidence." />
+  <PageHeading eyebrow="WORKSPACE / DECISION SUPPORT" title="Decision Support" description="Reusable analytical profiles, grounded in authorized approved evidence." />
   <section className="content-panel">
    <p className="section-kicker">DETERMINISTIC EVIDENCE BRIEFS · not AI</p>
    <h2>Choose an Intelligence Profile</h2>
@@ -67,7 +69,7 @@ export function ProtectedIntelligenceWorkspace() {
    {brief&&!structure.error&&!structure.loading&&<section className="content-panel" aria-live="polite">
     <p className="section-kicker">{brief.method}</p><h2>{brief.profile.name}</h2><p>{brief.question}</p><p>Exact scope: {brief.scopeId} · Profile version {brief.profile.version}</p>
     {!brief.evidence.length&&<p>No matching verified citations for this exact scope. This is a context gap, not evidence that no relevant knowledge exists.</p>}
-    {brief.evidence.map(item=><article className="citation-row" key={item.record_id}><h3><a href={item.recordLink}>{item.title}</a></h3><blockquote>{item.excerpt}</blockquote><p>Source version {item.source_version} · {item.source_location}</p><details><summary>Captured evidence identifiers</summary><dl>{['record_id','scope_id','validation_state','source_id','source_version_id','extraction_id','content_sha256'].map(key=><span key={key}><dt>{key}</dt><dd>{String(item[key as keyof typeof item])}</dd></span>)}</dl></details><a href={item.sourceLink}>Inspect protected source provenance →</a></article>)}
+    {brief.evidence.map(item=><article className="citation-row" key={item.record_id}><h3><Link href={item.recordLink}>{item.title}</Link></h3><blockquote>{item.excerpt}</blockquote><p>Source version {item.source_version} · {item.source_location}</p><details><summary>Captured evidence identifiers</summary><dl>{['record_id','scope_id','validation_state','source_id','source_version_id','extraction_id','content_sha256'].map(key=><span key={key}><dt>{key}</dt><dd>{String(item[key as keyof typeof item])}</dd></span>)}</dl></details><Link href={item.sourceLink}>Inspect protected source provenance →</Link></article>)}
     <h3>Structured evidence brief</h3>{brief.sections.map(section=><section key={section.title}><h4>{section.title}</h4><ul>{section.items.map((item,index)=><li key={index}>{section.title==='Human judgment checklist'?'☐ ':''}{item}</li>)}</ul></section>)}
     <h3>Limitations and context gaps</h3><ul>{brief.limitations.map(item=><li key={item}>{item}</li>)}</ul>
     <button type="button" onClick={()=>void run('json')}>Revalidate and export structured brief (JSON)</button>

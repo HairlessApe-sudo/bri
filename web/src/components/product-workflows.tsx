@@ -24,9 +24,9 @@ export type WorkflowSelection = { format?: string; job?: string };
 export function WorkflowUnavailable({ view }: { view: WorkflowView }) {
   return <section className="content-panel" role="status">
     <h2>{view === 'submit' ? 'Source submission' : view === 'reviews' ? 'Independent review' : 'Classification catalogue'} is not enabled</h2>
-    <p>The protected workflow is unavailable until its native API, database dependencies and permissions have been qualified. Existing knowledge remains readable where authorised.</p>
+    <p>This action is not available in this environment. You can still search and inspect knowledge you are authorised to read.</p>
     <button type="button" disabled>{view === 'submit' ? 'Submit source' : view === 'reviews' ? 'Record review decision' : 'Maintain classification'}</button>
-    <details><summary>Technical availability</summary><p>Governed intake and classification use the existing A19.1/A19.2 contracts. Dependencies include migrations 0030–0040 and native runtime services; their qualification is separate from this UI. A19.3 publication and withdrawal remain held; no publication writes are exposed here.</p></details>
+    <Link href="/knowledge">Return to Knowledge Base</Link>
   </section>;
 }
 

@@ -43,6 +43,7 @@ test('approved record detail exposes its legacy content digest for provenance fo
 const { ProtectedKnowledgeWorkspace } = await import('../src/components/protected-knowledge-workspace.tsx');
 test('real workspace offers exact server nodes and truthful held workflow availability, without probing proposals or unified routes', () => {
   const html = renderToStaticMarkup(createElement(ProtectedKnowledgeWorkspace, {apiBase:'/api/bri/v1'}));
+  assert.match(html,/<h1>Knowledge Base<\/h1>/);
   assert.match(html,/Authorized team/);
   assert.match(html,/Real approved title/);
   assert.match(html,/not enabled in this environment/);
@@ -57,7 +58,8 @@ test('canonical submission and review deep links render truthful disabled panels
     const html = renderToStaticMarkup(createElement(ProtectedKnowledgeWorkspace, {apiBase:'/api/bri/v1', view}));
     assert.match(html, new RegExp(label));
     assert.match(html, /disabled/);
-    assert.match(html, /Technical availability/);
+    assert.match(html, /Return to Knowledge Base/);
+    assert.doesNotMatch(html, /Technical availability|migrations|A19\.\d|0030|0040/i);
     assert.doesNotMatch(html, /Real approved title|type="file"|name="title"/);
     assert.deepEqual(requests.filter(Boolean), []);
     assert.doesNotMatch(html, /href="\/knowledge\?view=(submit|reviews|classification)"/);

@@ -4,7 +4,7 @@ export const workspaceRegistry = Object.freeze([
     navigation:[
       {id:'overview',label:'Overview',href:'/',requiredPermissions:[]},
       {id:'organisation',label:'Organisation',href:'/organization',requiredPermissions:['organisation:read']},
-      {id:'knowledge',label:'Knowledge Library',href:'/knowledge',requiredPermissions:['knowledge:read']},
+      {id:'knowledge',label:'Knowledge Base',href:'/knowledge',requiredPermissions:['knowledge:read']},
       {id:'decision-support',label:'Decision Support',href:'/intelligence',requiredPermissions:['knowledge:read','ai_question:ask']},
       {id:'process-mining',label:'Process Mining',href:null,implemented:false,requiredPermissions:[]},
       {id:'software-requests',label:'Software Requests',href:null,implemented:false,requiredPermissions:[]},
