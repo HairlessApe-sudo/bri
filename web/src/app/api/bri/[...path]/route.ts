@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+import { sessionDiagnostic } from '@/lib/session-diagnostics.mjs';
 import { governedResponse } from '@/lib/governed-workflows.mjs';
 import { explicitBriAuthOutcome } from '@/lib/auth-flow.mjs';
 import { NextResponse } from 'next/server';
@@ -9,9 +11,21 @@ import { parseGrants } from '@/lib/user-grants';
 type RouteContext = { params: Promise<{ path: string[] }> };
 
 async function proxyRequest(request: Request, context: RouteContext) {
+  const trace = randomUUID();
+  let isSessionStart = false;
+  const diagnostic = (event: Record<string, unknown>) => {
+    if (!isSessionStart) return;
+    const origin = new URL(request.url).origin;
+    console.info('[BRI_SESSION_ADMISSION]', JSON.stringify(sessionDiagnostic({ ...event, trace,
+      originMatches: request.headers.get('origin') === origin,
+      canonical: origin === 'http://localhost:3103',
+      backendPinned: process.env.BRI_API_ORIGIN === 'http://127.0.0.1:8000',
+    })));
+  };
   try {
     const { path } = await context.params;
     const method = request.method.toUpperCase();
+    isSessionStart = method === 'POST' && path.join('/') === 'v1/auth/session';
     const { url, headers, accessToken, directory, grants, governed, body: requestBody, input } = await prepareProxyRequest(request, `/${path.join('/')}`, process.env, async (directory: boolean) => {
       const supabase = await createSupabaseServerClient();
       // BRI independently verifies the application session, client Admin role and grant.
@@ -25,6 +39,7 @@ async function proxyRequest(request: Request, context: RouteContext) {
       redirect: 'manual',
       signal: AbortSignal.timeout(8000),
     });
+    diagnostic({ stage: 'upstream', status: upstream.status, reason: explicitBriAuthOutcome(upstream), backendRequestId: upstream.headers.get('x-request-id') });
     if (governed) return await governedResponse(upstream, governed, input);
     if (directory && !upstream.ok) {
       await upstream.body?.cancel();
@@ -60,6 +75,10 @@ async function proxyRequest(request: Request, context: RouteContext) {
       },
     });
   } catch (error) {
+    diagnostic({ stage: error instanceof BackendRequestError ? 'guard' : 'transport',
+      status: error instanceof BackendRequestError ? error.status : 503,
+      reason: error instanceof BackendRequestError && error.message === 'Cross-origin request denied' ? 'cross-origin'
+        : error instanceof BackendRequestError ? 'request-rejected' : 'unclassified' });
     if (error instanceof Error && error.name === 'GovernedRequestError') {
       return NextResponse.json({ detail: 'The governed workflow response could not be confirmed.' }, { status: 502, headers: { 'cache-control': 'no-store' } });
     }
