@@ -1,0 +1,56 @@
+import 'server-only';
+import { cache } from 'react';
+import { redirect } from 'next/navigation';
+import { readWorkspaceContext, resolveUiAuthMode } from '@/lib/backend-proxy.mjs';
+import { loginRoute, readWorkspaceAuth } from '@/lib/auth-flow.mjs';
+import { createSupabaseServerClient, supabaseEnvironmentReady } from '@/lib/supabase/server';
+
+// React request-scoped memoization: never a cross-request/user/tenant cache.
+// This resolves current authorization; it never creates or renews a BRI session.
+const acquire = cache(async () => {
+  const start = performance.now();
+  let mode: string;
+  try { mode = resolveUiAuthMode(process.env); }
+  catch { redirect('/login?reason=auth-not-configured'); }
+  if (mode === 'synthetic') return { mode: 'synthetic' as const };
+  if (!supabaseEnvironmentReady()) redirect('/login?reason=auth-not-configured');
+  let client: Awaited<ReturnType<typeof createSupabaseServerClient>>;
+  try { client = await createSupabaseServerClient(); }
+  catch { redirect('/login?reason=auth-unavailable'); }
+  const auth = await (async () => {
+    try { return await readWorkspaceAuth(client.auth); }
+    catch { return { reason: 'auth-unavailable' }; }
+  })();
+  if (auth.reason || !('accessToken' in auth) || !auth.accessToken) redirect(loginRoute(auth.reason));
+  if (auth.destination !== '/') redirect(auth.destination ?? '/login?reason=auth-unavailable');
+  const proofMs = performance.now() - start;
+  const context = await readWorkspaceContext(auth.accessToken);
+  if (!('authorization' in context)) redirect(loginRoute(context.reason));
+  console.info('[BRI_WORKSPACE_TIMING]', JSON.stringify({ build:'workspace-context-v1',proof_ms:Math.round(proofMs),native_context_ms:Math.round(performance.now()-start-proofMs),total_ms:Math.round(performance.now()-start) }));
+  return { mode: 'supabase' as const, context, client, accessToken: auth.accessToken };
+});
+
+// Deliberately excludes the private SDK client and bearer from Client Component props.
+export const readNavigationSession = cache(async () => {
+  const session = await acquire();
+  if (session.mode === 'synthetic') return { mode: 'synthetic' as const };
+  return { mode: 'supabase' as const, context: session.context };
+});
+
+export async function requireNavigationContext(requirement?: 'platform' | 'customer') {
+  const session = await readNavigationSession();
+  if (session.mode === 'synthetic') return session;
+  if (requirement === 'platform' && !session.context.authorization.platform_administrator) redirect('/?reason=access-denied');
+  if (requirement === 'customer' && session.context.authorization.customers.length !== 1) redirect('/?reason=no-customer-access');
+  return session;
+}
+
+export async function readOwnAccountIdentity() {
+  try {
+    const session = await acquire();
+    if (session.mode === 'synthetic') return null;
+    const { data, error } = await session.client.auth.getUser(session.accessToken);
+    if (error || !data.user) return null;
+    return { id:data.user.id,email:data.user.email ?? null,emailConfirmed:Boolean(data.user.email_confirmed_at) };
+  } catch { return null; }
+}

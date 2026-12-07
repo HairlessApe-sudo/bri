@@ -13,7 +13,7 @@ type NoordlichtStatus = {
 export function PlatformWorkspace({ status }: { status: NoordlichtStatus }) {
   return <>
     <header className="page-heading"><div><p className="eyebrow">PLATFORM / OVERVIEW</p>
-      <h1>Platform workspace</h1><p className="lede">Read-only status for Noordlicht. This workspace does not grant access to customer records or administration.</p>
+      <h1>Platform Administration</h1><p className="lede">Current authorized development status. Platform authority does not grant customer knowledge access.</p>
     </div></header>
     <section className="content-panel" aria-labelledby="noordlicht-status">
       <div className="panel-toolbar"><h2 id="noordlicht-status">Noordlicht</h2></div>
@@ -25,9 +25,9 @@ export function PlatformWorkspace({ status }: { status: NoordlichtStatus }) {
       <p className="panel-copy">Noordlicht requires two eligible customer administrator accounts. Both accounts may belong to the same person; platform authority does not count towards this customer minimum.</p>
     </section>
     <section className="content-panel" aria-labelledby="platform-operations">
-      <div className="panel-toolbar"><h2 id="platform-operations">Owner-controlled setup</h2></div>
-      <p className="lede">Platform appointment and customer onboarding use the separately authorised Owner procedure. No appointment, activation or permission change runs from this page.</p>
-      <p className="lede">Administrator suspension or replacement and governed MFA reset are not available here. An observation refresh does not restore access after quorum loss.</p>
+      <div className="panel-toolbar"><h2 id="platform-operations">Administrative capabilities</h2></div>
+      <p className="lede">Initial platform bootstrap is complete and retired. Ordinary administration authenticates the acting administrator, not the target user.</p>
+      <p className="lede">This checkpoint supplies the workspace shell and current protected status. Platform user management, customer creation and activation are not enabled here yet. Unsupported operations are not presented as working controls.</p>
     </section>
   </>;
 }

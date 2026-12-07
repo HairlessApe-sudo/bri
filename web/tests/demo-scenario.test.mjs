@@ -34,7 +34,7 @@ test('preview components never fetch protected APIs or initialise Auth clients',
 });
 
 test('real organisation selection uses independent exact-node API and record provenance remains accessible', () => {
-  const org=readFileSync(new URL('../src/app/(workspace)/organization/page.tsx',import.meta.url),'utf8');
+  const org=readFileSync(new URL('../src/app/(authenticated)/(workspace)/(customer)/organization/page.tsx',import.meta.url),'utf8');
   assert.match(org,/organizations\/nodes\/\$\{encodeURIComponent\(selectedId\)\}/);
   const detail=readFileSync(new URL('../src/components/knowledge-detail-view.tsx',import.meta.url),'utf8');
   assert.match(detail,/<details/);

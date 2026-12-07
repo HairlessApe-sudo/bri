@@ -148,6 +148,9 @@ class BootstrapPostgres(unittest.TestCase):
             workspace=client.get('/v1/me/workspace',headers=headers)
             self.assertEqual(workspace.status_code,200,workspace.text)
             self.assertEqual(workspace.json()['workspace'],'platform')
+            context=client.get('/v1/me/workspaces',headers=headers)
+            self.assertEqual(context.status_code,200,context.text)
+            self.assertEqual(context.json()['authorization'],{'platform_administrator':True,'customers':[]})
             self.assertEqual(client.get('/v1/me/tenants',headers=headers).json(),{'tenant_ids':[]})
             principal=db.resolve_authenticated_principal(USER,'https://'+PROJECT+'.supabase.co/auth/v1',USER)
             assert principal is not None

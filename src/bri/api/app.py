@@ -635,7 +635,7 @@ def create_app(
             response = await audit_denial(request, response, active_database)
         elapsed_ms = (time.perf_counter() - started) * 1000
         response.headers["X-Request-ID"] = request_id
-        if private_account_read or path == "/v1/me/workspace":
+        if private_account_read or path in {"/v1/me/workspace", "/v1/me/workspaces"}:
             response.headers["Cache-Control"] = "no-store"
         if path == "/v1/knowledge" or path.startswith(("/v1/knowledge/", "/v1/sources/")):
             response.headers["Cache-Control"] = "private, no-store"
@@ -876,9 +876,9 @@ def create_app(
             raise HTTPException(status_code=403, detail="Session revocation was not confirmed")
         return Response(status_code=204)
 
-    @app.get("/v1/me/workspace", tags=["identity"], summary="Resolve the signed-in caller's ordinary workspace")
-    async def my_workspace(
+    async def _workspace_response(
         request: Request,
+        navigation: bool = False,
         authorization: str | None = Header(default=None, alias="Authorization"),
         x_dev_identity: str | None = Header(default=None, alias="X-Dev-Identity"),
     ) -> dict[str, Any]:
@@ -894,6 +894,24 @@ def create_app(
         if not active_database.auth_session_is_active(identity.auth_user_id, identity.session_id):
             raise HTTPException(status_code=401, detail="BRI session is inactive or expired",
                                 headers=auth_outcome("session-inactive"))
+        def context_response(base: dict[str, Any]) -> dict[str, Any]:
+            if not navigation:
+                return base
+            customers = []
+            for tenant in sorted(principal.tenant_ids):
+                # Platform authority never makes a customer scope usable.
+                if principal.platform_superadmin:
+                    try:
+                        with active_database.protected_tenant_context(tenant, auth_user_id=identity.auth_user_id,
+                                session_id=identity.session_id, principal_id=principal.subject_id, issuer=identity.issuer):
+                            pass
+                    except ProtectedAccessDenied:
+                        continue
+                customers.append({"tenant_id": tenant,
+                    "administrator": dict(principal.role_bindings).get(tenant) == "admin",
+                    "permissions": sorted({g.action for g in principal.grants if g.tenant_id == tenant})})
+            return {**base, "authorization": {"platform_administrator": principal.platform_superadmin,
+                                              "customers": customers}}
         request.state.audit_phase = "authority"
         if principal.platform_superadmin:
             status = active_database.read_noordlicht_status(
@@ -902,18 +920,30 @@ def create_app(
             if status is None:
                 raise HTTPException(status_code=403, detail="Platform access could not be confirmed")
             activation, eligibility = status
-            return {"workspace": "platform", "noordlicht": {"activation": activation, "eligibility": eligibility}}
+            return context_response({"workspace": "platform", "noordlicht": {"activation": activation, "eligibility": eligibility}})
         if len(principal.tenant_ids) == 1:
             try:
                 with active_database.protected_tenant_context(
                     next(iter(principal.tenant_ids)), auth_user_id=identity.auth_user_id,
                     session_id=identity.session_id, principal_id=principal.subject_id, issuer=identity.issuer,
                 ):
-                    return {"workspace": "customer"}
+                    return context_response({"workspace": "customer"})
             except ProtectedAccessDenied:
                 pass
         raise HTTPException(status_code=403, detail="No usable client context could be confirmed",
                             headers=auth_outcome("no-tenant-access"))
+
+    @app.get("/v1/me/workspace", tags=["identity"], summary="Resolve the signed-in caller's ordinary workspace")
+    async def my_workspace(request: Request,
+            authorization: str | None = Header(default=None, alias="Authorization"),
+            x_dev_identity: str | None = Header(default=None, alias="X-Dev-Identity")) -> dict[str, Any]:
+        return await _workspace_response(request, authorization=authorization, x_dev_identity=x_dev_identity)
+
+    @app.get("/v1/me/workspaces", tags=["identity"], summary="Current caller's permission-driven workspace context; UI metadata, not operation authority")
+    async def my_workspaces(request: Request,
+            authorization: str | None = Header(default=None, alias="Authorization"),
+            x_dev_identity: str | None = Header(default=None, alias="X-Dev-Identity")) -> dict[str, Any]:
+        return await _workspace_response(request, navigation=True, authorization=authorization, x_dev_identity=x_dev_identity)
 
     @app.get("/v1/me/tenants", tags=["identity"], summary="List the caller's explicitly active BRI tenant memberships")
     def my_tenants(principal: Principal = Depends(current_principal)) -> dict[str, list[str]]:

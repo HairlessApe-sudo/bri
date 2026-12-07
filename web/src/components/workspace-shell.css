@@ -1,0 +1,5 @@
+.workspace-selector-container label{display:grid;gap:6px;width:100%;font-size:11px}
+.workspace-selector-container select{width:100%;max-width:210px;border:1px solid #79988c;border-radius:6px;padding:8px;background:#1e3834;color:#fff;font:inherit}
+.workspace-selector-container select:focus-visible{outline:2px solid #a8d0bd;outline-offset:3px}
+.workspace-selector-container option{color:#202c2b;background:#fff}
+@media(max-width:650px){.sidebar .workspace-selector-container{display:block;margin:0;max-width:160px}.workspace-selector-container select{max-width:160px;padding:5px}}

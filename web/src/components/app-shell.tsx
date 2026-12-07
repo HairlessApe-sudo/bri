@@ -1,8 +1,10 @@
 'use client';
 
+import './workspace-shell.css';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
+import { availableWorkspaces, workspaceForPath, parseWorkspaceContext } from '@/lib/workspace-registry.mjs';
 import { WorkspaceNavigation } from '@/components/workspace-navigation';
 import { createSupabaseBrowserClient } from '@/lib/supabase/browser';
 
@@ -16,11 +18,29 @@ const accountLink = { href: '/account', label: 'Account', short: '06' };
 
 type AuthMode = 'synthetic' | 'supabase';
 
-export function AppShell({ children, authMode, workspace = 'customer' }: { children: React.ReactNode; authMode: AuthMode; workspace?: 'customer' | 'platform' }) {
+export function AppShell({ children, authMode, workspace = 'customer', navigationContext }: { children: React.ReactNode; authMode: AuthMode; workspace?: 'customer' | 'platform'; navigationContext?: ReturnType<typeof parseWorkspaceContext> }) {
   const pathname = usePathname();
   const router = useRouter();
   const [loggingOut, setLoggingOut] = useState(false);
   const [logoutError, setLogoutError] = useState('');
+  const [lastWorkspace, setLastWorkspace] = useState('platform');
+  const workspaces = navigationContext ? availableWorkspaces(navigationContext) : [];
+  const activeWorkspace = workspaceForPath(pathname, workspaces, lastWorkspace);
+  const selectedWorkspace = workspaces.find(item => item.id === activeWorkspace);
+  const modular = Boolean(navigationContext);
+  useEffect(() => {
+    if (activeWorkspace && pathname !== '/account' && !pathname.startsWith('/account/')) setLastWorkspace(activeWorkspace);
+  }, [activeWorkspace, pathname]);
+  useEffect(() => {
+    if (!modular || authMode !== 'supabase') return;
+    // UI metadata only. Every protected operation still checks current native
+    // authorization; no response data or backend authority is cached here.
+    const refresh = () => { if (document.visibilityState === 'visible') router.refresh(); };
+    window.addEventListener('focus', refresh);
+    document.addEventListener('visibilitychange', refresh);
+    const timer = window.setInterval(refresh, 60_000);
+    return () => { window.removeEventListener('focus', refresh); document.removeEventListener('visibilitychange', refresh); window.clearInterval(timer); };
+  }, [authMode, modular, router]);
 
   async function logout() {
     if (authMode !== 'supabase' || loggingOut) return;
@@ -50,13 +70,20 @@ export function AppShell({ children, authMode, workspace = 'customer' }: { child
 
   const hosted = authMode === 'supabase';
   const platform = hosted && workspace === 'platform';
-  const workspaceLabel = platform ? 'Platform workspace' : 'Authenticated workspace';
+  const workspaceLabel = selectedWorkspace?.name ?? (platform ? 'Platform workspace' : 'Authenticated workspace');
   return <div className="app-frame">
     <aside className="sidebar">
       <Link href="/" className="brand" aria-label="BRI home"><span className="brand-mark">b</span><span><strong>BRI</strong><small>Knowledge infrastructure</small></span></Link>
-      <div className="environment"><span className="environment-dot" />{hosted ? workspaceLabel : 'Synthetic development'}</div>
+      {navigationContext ? <div className="environment workspace-selector-container"><label htmlFor="workspace-selector">Workspace<select id="workspace-selector" aria-label="Workspace" value={activeWorkspace ?? ''} disabled={loggingOut} onChange={event => {
+        const next=workspaces.find(item=>item.id===event.target.value);
+        if(!next) return;
+        setLastWorkspace(next.id);router.push(next.navigation[0]?.href ?? '/');
+      }}>{workspaces.map(item=><option key={item.id} value={item.id}>{item.name}</option>)}</select></label></div> : <div className="environment"><span className="environment-dot" />{hosted ? workspaceLabel : 'Synthetic development'}</div>}
       <p className="nav-label">WORKSPACE</p>
-      {!platform ? <WorkspaceNavigation /> : <nav aria-label="Main navigation" className="main-nav">
+      {navigationContext ? <nav aria-label="Main navigation" className="main-nav">
+        {selectedWorkspace?.navigation.map((item,index)=><Link key={item.id} href={item.href!} aria-current={pathname===item.href?'page':undefined} className={pathname===item.href?'nav-link active':'nav-link'}><span className="nav-index">{String(index+1).padStart(2,'0')}</span>{item.label}<span className="nav-arrow">↗</span></Link>)}
+        <Link href="/account" className={pathname.startsWith('/account')?'nav-link active':'nav-link'} aria-current={pathname==='/account'?'page':undefined}><span className="nav-index">↳</span>My Account</Link>
+      </nav> : !platform ? <WorkspaceNavigation /> : <nav aria-label="Main navigation" className="main-nav">
         {(platform ? [links[0], accountLink] : hosted ? [...links, directoryLink] : links).map((item) => <Link key={item.href} href={item.href} aria-current={pathname === item.href ? 'page' : undefined} className={pathname === item.href || (item.href !== '/' && pathname.startsWith(`${item.href}/`)) ? 'nav-link active' : 'nav-link'}>
           <span className="nav-index">{item.short}</span>{item.label}<span className="nav-arrow">↗</span>
         </Link>)}
@@ -64,7 +91,7 @@ export function AppShell({ children, authMode, workspace = 'customer' }: { child
       <div className="sidebar-bottom"><span className="small-label">{hosted ? 'ACCESS MODEL' : 'LOCAL INSTANCE'}</span><span className="instance-address">{hosted ? 'Server-resolved' : '127.0.0.1'}</span><span className="sidebar-footnote">{hosted ? (platform ? 'This platform view does not grant tenant access.' : 'Tenant membership and permissions are resolved by the BRI API.') : 'Development identity and permissions are selected by the local server configuration.'}</span></div>
     </aside>
     <main className="main-area">
-      <header className="topbar"><span className="breadcrumb">BRI <span>/</span> {platform ? 'Platform' : 'Workspace'}</span><span className="topbar-status"><i /> {hosted ? 'Authenticated' : 'Local environment'}</span>{hosted && <button className="logout-button" type="button" onClick={logout} disabled={loggingOut}>{loggingOut ? 'Signing out…' : 'Sign out'}</button>}</header>
+      <header className="topbar"><span className="breadcrumb">BRI <span>/</span> {selectedWorkspace?.name ?? (platform ? 'Platform' : 'Workspace')}</span><span className="topbar-status"><i /> {hosted ? 'Authenticated' : 'Local environment'}</span>{hosted && <button className="logout-button" type="button" onClick={logout} disabled={loggingOut}>{loggingOut ? 'Signing out…' : 'Sign out'}</button>}</header>
       {logoutError && <p className="logout-error" role="alert">{logoutError}</p>}
       <div className="page-content">{children}</div>
       <footer className="page-footer"><span>BRI · {hosted ? workspaceLabel : 'Synthetic development environment'}</span><span>{hosted ? 'Authorization is enforced by FastAPI and PostgreSQL' : 'All records served by the local FastAPI backend'}</span></footer>

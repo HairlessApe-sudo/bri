@@ -1,3 +1,4 @@
+import { parseWorkspaceContext } from './workspace-registry.mjs';
 import { governedTarget, prepareGovernedBody } from './governed-workflows.mjs';
 import { briAuthFailureReason } from './auth-flow.mjs';
 import { DIRECTORY_FILTERS, DIRECTORY_MAX_OFFSET, DIRECTORY_MAX_QUERY, isDirectoryUserId, isHistoryCursor } from './user-directory.mjs';
@@ -310,6 +311,21 @@ export async function prepareProxyRequest(request, path, env, readSessionToken) 
   for (const [name, value] of governedBody?.headers ?? []) result.headers.set(name, value);
   return {...result, accessToken, directory: target.directory, grants: target.grants,
     governed: target.governed, body: governedBody?.body, input: governedBody?.input};
+}
+
+export async function readWorkspaceContext(accessToken, env = process.env, fetcher = fetch) {
+  try {
+    if (!accessToken || resolveUiAuthMode(env) !== 'supabase') return { reason: 'auth-unavailable' };
+    const base = backendOrigin(env, 'supabase');
+    const response = await fetcher(new URL('/v1/me/workspaces', base).toString(), {
+      method: 'GET', headers: { authorization: `Bearer ${accessToken}` },
+      cache: 'no-store', redirect: 'manual', signal: AbortSignal.timeout(8000),
+    });
+    if (!response.ok) return { reason: briAuthFailureReason(response) };
+    const raw = await response.text();
+    if (new TextEncoder().encode(raw).byteLength > 65536) return { reason: 'auth-unavailable' };
+    return parseWorkspaceContext(JSON.parse(raw));
+  } catch { return { reason: 'auth-unavailable' }; }
 }
 
 export async function readProxySessionToken(auth, directory) {

@@ -54,8 +54,8 @@ test('published record pages send canonical encoded IDs through the proxy', asyn
     globalThis.publishedRecordParams = matchPage(section)(`/${section}/${encodedId}`);
     assert.deepEqual({ ...globalThis.publishedRecordParams }, { recordId });
     const { default: Page } = section === 'knowledge'
-      ? await import('../src/app/(workspace)/knowledge/%5BrecordId%5D/page.tsx')
-      : await import('../src/app/(workspace)/sources/%5BrecordId%5D/page.tsx');
+      ? await import('../src/app/(authenticated)/(workspace)/(customer)/knowledge/%5BrecordId%5D/page.tsx')
+      : await import('../src/app/(authenticated)/(workspace)/(customer)/sources/%5BrecordId%5D/page.tsx');
     Page();
     const [url] = capture.mock.calls.at(-1).arguments;
     assert.equal(url, `/api/bri/v1/${section}/${encodedId}`);

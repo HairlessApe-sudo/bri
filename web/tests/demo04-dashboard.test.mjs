@@ -9,7 +9,7 @@ const React = require('react');
 const { renderToStaticMarkup } = require('react-dom/server');
 
 function renderDashboard({ failed = false } = {}) {
-  const source = readFileSync(new URL('../src/app/(workspace)/page.tsx', import.meta.url), 'utf8');
+  const source = readFileSync(new URL('../src/components/operational-dashboard.tsx', import.meta.url), 'utf8');
   const paths = [];
   const imports = {
     'next/link': ({ children, ...props }) => React.createElement('a', props, children),
