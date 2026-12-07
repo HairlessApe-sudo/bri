@@ -45,10 +45,10 @@ test('real workspace offers exact server nodes and truthful held workflow availa
   const html = renderToStaticMarkup(createElement(ProtectedKnowledgeWorkspace, {apiBase:'/api/bri/v1'}));
   assert.match(html,/Authorized team/);
   assert.match(html,/Real approved title/);
-  assert.match(html,/Submission/);
-  assert.match(html,/0035/);
-  assert.match(html,/A19.3/);
-  assert.match(html,/proposals/);
+  assert.match(html,/not enabled in this environment/);
+  assert.doesNotMatch(html,/0035|0036|A19\.3|unified migrations/i);
+  assert.doesNotMatch(html,/href="\/knowledge\?view=(submit|reviews|classification)"/);
+  assert.match(html,/Submission[^<]* · unavailable/);
   assert.deepEqual(requests.filter(Boolean).sort(), ['/api/bri/v1/knowledge','/api/bri/v1/organizations/structure']);
 });
 test('canonical submission and review deep links render truthful disabled panels without protected reads', () => {
@@ -60,9 +60,16 @@ test('canonical submission and review deep links render truthful disabled panels
     assert.match(html, /Technical availability/);
     assert.doesNotMatch(html, /Real approved title|type="file"|name="title"/);
     assert.deepEqual(requests.filter(Boolean), []);
-    assert.match(html, /href="\/knowledge\?view=submit"/);
-    assert.match(html, /href="\/knowledge\?view=reviews"/);
+    assert.doesNotMatch(html, /href="\/knowledge\?view=(submit|reviews|classification)"/);
+    assert.match(html, /aria-disabled="true"/);
   }
+});
+test('qualified local workflow navigation remains available without changing endpoint qualification', () => {
+  requests.length = 0;
+  const html = renderToStaticMarkup(createElement(ProtectedKnowledgeWorkspace, {apiBase:'/api/bri/v1', workflowsEnabled:true}));
+  for (const view of ['submit','reviews','classification']) assert.ok(html.includes(`href="/knowledge?view=${view}"`));
+  assert.doesNotMatch(html, /aria-disabled="true"|not enabled in this environment/);
+  assert.deepEqual(requests.filter(Boolean).sort(), ['/api/bri/v1/knowledge','/api/bri/v1/organizations/structure']);
 });
 test('a denied dependency hides protected records rather than supplying preview data', () => {
   denied = true;

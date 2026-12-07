@@ -40,12 +40,18 @@ export function ProtectedKnowledgeWorkspace({ apiBase, view = 'knowledge', workf
   }
   return <>
     <PageHeading eyebrow="WORKSPACE / KNOWLEDGE" title={tab === 'submit' ? 'Source submission' : tab === 'reviews' ? 'Independent review' : tab === 'classification' ? 'Classification catalogue' : 'Validated knowledge'} description={tab === 'knowledge' ? 'Read approved records and follow search evidence to its protected record and source provenance.' : 'Use protected source workflows with exact permissions; no operation grants publication or additional access.'} />
-    {!workflowsEnabled && <details><summary>Workflow availability</summary><p>Submission, classification and review require separately qualified native endpoints. A19.3 publication remains held. Unified migrations 0035/0036 and related dependencies are not qualified here; unavailable proposals are not requested.</p></details>}
+    {!workflowsEnabled && <p role="status">Document submission, classification and review are not enabled in this environment. Authorized knowledge search, records and source information remain available.</p>}
     <nav className="panel-toolbar" aria-label="Knowledge sections">
       <Link href="/knowledge" aria-current={tab === 'knowledge' ? 'page' : undefined}>Knowledge</Link>
-      <Link href="/knowledge?view=submit" aria-current={tab === 'submit' ? 'page' : undefined}>Submission</Link>
-      <Link href="/knowledge?view=reviews" aria-current={tab === 'reviews' ? 'page' : undefined}>Review</Link>
-      <Link href="/knowledge?view=classification" aria-current={tab === 'classification' ? 'page' : undefined}>Classification</Link>
+      {workflowsEnabled ? <>
+        <Link href="/knowledge?view=submit" aria-current={tab === 'submit' ? 'page' : undefined}>Submission</Link>
+        <Link href="/knowledge?view=reviews" aria-current={tab === 'reviews' ? 'page' : undefined}>Review</Link>
+        <Link href="/knowledge?view=classification" aria-current={tab === 'classification' ? 'page' : undefined}>Classification</Link>
+      </> : <>
+        <span aria-disabled="true">Submission · unavailable</span>
+        <span aria-disabled="true">Review · unavailable</span>
+        <span aria-disabled="true">Classification · unavailable</span>
+      </>}
     </nav>
     {tab !== 'knowledge' ? <ProductWorkflows key={tab} view={tab} enabled={workflowsEnabled} selection={selection} /> : <>
       <section className="search-hero">
