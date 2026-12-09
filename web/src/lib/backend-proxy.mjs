@@ -319,9 +319,12 @@ export async function readWorkspaceContext(accessToken, env = process.env, fetch
     const base = backendOrigin(env, 'supabase');
     const response = await fetcher(new URL('/v1/me/workspaces', base).toString(), {
       method: 'GET', headers: { authorization: `Bearer ${accessToken}` },
-      cache: 'no-store', redirect: 'manual', signal: AbortSignal.timeout(8000),
+      cache: 'no-store', redirect: 'manual', signal: AbortSignal.timeout(15000),
     });
-    if (!response.ok) return { reason: briAuthFailureReason(response) };
+    if (!response.ok) {
+      void response.body?.cancel().catch(() => {});
+      return { reason: briAuthFailureReason(response) };
+    }
     const raw = await response.text();
     if (new TextEncoder().encode(raw).byteLength > 65536) return { reason: 'auth-unavailable' };
     return parseWorkspaceContext(JSON.parse(raw));

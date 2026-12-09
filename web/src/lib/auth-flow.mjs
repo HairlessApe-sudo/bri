@@ -26,6 +26,7 @@ export class SafeAuthError extends Error {
 }
 
 export function loginRoute(reason) {
+  if (reason === 'auth-unavailable') return '/auth/session-unavailable';
   return notices.has(reason) ? `/login?reason=${reason}` : '/login';
 }
 

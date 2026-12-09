@@ -16,16 +16,22 @@ const acquire = cache(async () => {
   if (!supabaseEnvironmentReady()) redirect('/login?reason=auth-not-configured');
   let client: Awaited<ReturnType<typeof createSupabaseServerClient>>;
   try { client = await createSupabaseServerClient(); }
-  catch { redirect('/login?reason=auth-unavailable'); }
+  catch { redirect(loginRoute('auth-unavailable')); }
   const auth = await (async () => {
     try { return await readWorkspaceAuth(client.auth); }
     catch { return { reason: 'auth-unavailable' }; }
   })();
-  if (auth.reason || !('accessToken' in auth) || !auth.accessToken) redirect(loginRoute(auth.reason));
-  if (auth.destination !== '/') redirect(auth.destination ?? '/login?reason=auth-unavailable');
+  if (auth.reason || !('accessToken' in auth) || !auth.accessToken) {
+    if (auth.reason === 'auth-unavailable') console.warn('[BRI_WORKSPACE_UNAVAILABLE] provider-proof');
+    redirect(loginRoute(auth.reason));
+  }
+  if (auth.destination !== '/') redirect(auth.destination ?? loginRoute('auth-unavailable'));
   const proofMs = performance.now() - start;
   const context = await readWorkspaceContext(auth.accessToken);
-  if (!('authorization' in context)) redirect(loginRoute(context.reason));
+  if (!('authorization' in context)) {
+    if (context.reason === 'auth-unavailable') console.warn('[BRI_WORKSPACE_UNAVAILABLE] native-context', Math.round(performance.now() - start - proofMs));
+    redirect(loginRoute(context.reason));
+  }
   console.info('[BRI_WORKSPACE_TIMING]', JSON.stringify({ build:'workspace-context-v1',proof_ms:Math.round(proofMs),native_context_ms:Math.round(performance.now()-start-proofMs),total_ms:Math.round(performance.now()-start) }));
   return { mode: 'supabase' as const, context, client, accessToken: auth.accessToken };
 });
