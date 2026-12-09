@@ -25,4 +25,11 @@ BEGIN
       WHERE n.nspname NOT IN ('pg_catalog','information_schema') AND p.oid<>expected
         AND has_schema_privilege(admin_role,n.oid,'USAGE') AND has_function_privilege(admin_role,p.oid,'EXECUTE'))
  THEN RAISE EXCEPTION 'Customer administration effective ACL verification failed'; END IF;
+ IF current_setting('server_version_num')::int >= 170000 THEN
+   IF EXISTS (SELECT FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+     WHERE n.nspname NOT IN ('pg_catalog','information_schema') AND c.relkind IN ('r','p','v','m','f')
+       AND has_table_privilege(admin_role,c.oid,'MAINTAIN')) THEN
+     RAISE EXCEPTION 'Customer administration effective ACL verification failed: MAINTAIN';
+   END IF;
+ END IF;
 END $$;

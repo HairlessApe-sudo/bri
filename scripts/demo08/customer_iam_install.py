@@ -67,6 +67,10 @@ def verify_predecessor(owner, migrator):
     if owner.execute("SELECT to_regprocedure('bri.bootstrap_platform_admin(uuid,text,text,uuid,text)') IS NULL OR "
                      "NOT has_function_privilege('bri_app',to_regprocedure('bri.bootstrap_platform_admin(uuid,text,text,uuid,text)'), 'EXECUTE')").fetchone() != (True,):
         raise RuntimeError('Bootstrap must not be callable by the application')
+    if owner.execute("SELECT NOT EXISTS(SELECT FROM pg_proc p CROSS JOIN LATERAL aclexplode(p.proacl) a "
+                     "WHERE p.oid=to_regprocedure('bri.bootstrap_platform_admin(uuid,text,text,uuid,text)') "
+                     "AND a.grantee='postgres'::regrole AND a.privilege_type='EXECUTE')").fetchone() != (True,):
+        raise RuntimeError('Bootstrap explicit Owner execute grant has not been retired')
 
 
 def main():

@@ -64,7 +64,17 @@ def replay(owner, migration):
     owner.execute("SELECT bri.bootstrap_platform_admin(%s,%s,'development',%s,'platform@example.invalid')",(installation,package()['project'],uid))
     assert owner.execute('SELECT consumed_at IS NOT NULL FROM bri.iam_installation').fetchone()==(True,)
     assert owner.execute("SELECT NOT EXISTS(SELECT FROM pg_proc p CROSS JOIN LATERAL aclexplode(p.proacl) a WHERE p.oid='bri.bootstrap_platform_admin(uuid,text,text,uuid,text)'::regprocedure AND a.grantee='postgres'::regrole AND a.privilege_type='EXECUTE')").fetchone()==(True,)
-    install(owner,migration,artifacts())
+    files = artifacts()
+    owner.execute('GRANT MAINTAIN ON bri.tenants TO bri_customer_admin_api')
+    try:
+        install(owner,migration,files)
+    except psycopg.errors.RaiseException as exc:
+        assert 'MAINTAIN' in str(exc), str(exc)
+    else:
+        raise AssertionError('MAINTAIN grant passed readback')
+    assert owner.execute("SELECT to_regprocedure('bri.prepare_initial_customer_admins(text,uuid,uuid,text,timestamptz,uuid,text,uuid,text,uuid)') IS NULL").fetchone()==(True,)
+    owner.execute('DROP FUNCTION bri_iam_owner.customer_identity_matches(uuid,text); REVOKE MAINTAIN ON bri.tenants FROM bri_customer_admin_api')
+    install(owner,migration,files)
     print('PostgreSQL 17 AM7 / DEMO-07 / preparation installation passed')
 
 
