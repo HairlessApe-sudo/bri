@@ -47,7 +47,7 @@ export function ProtectedIntelligenceWorkspace() {
  }
  function submit(event:FormEvent){event.preventDefault();void run();}
  return <>
-  <PageHeading eyebrow="WORKSPACE / DECISION SUPPORT" title="Decision Support" description="Reusable analytical profiles, grounded in authorized approved evidence." />
+  <PageHeading eyebrow="WORKSPACE / DECISION SUPPORT" title="Decision Support" description="Submit a question and receive an evidence brief grounded in authorized, approved knowledge with source references." />
   <section className="content-panel">
    <p className="section-kicker">DETERMINISTIC EVIDENCE BRIEFS · not AI</p>
    <h2>Choose an Intelligence Profile</h2>

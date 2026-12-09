@@ -5,7 +5,7 @@ import { ProductWorkflows, type WorkflowView, type WorkflowSelection } from '@/c
 import { useState, type FormEvent } from 'react';
 import { PageHeading, StateMessage, useRemote } from '@/components/data-state';
 import { SourceProvenance } from '@/components/source-provenance';
-import { selectKnowledgeScope } from '@/lib/protected-knowledge.mjs';
+import { formatSearchEvidenceMarkdown, selectKnowledgeScope } from '@/lib/protected-knowledge.mjs';
 import type { KnowledgeRecord, OrganizationStructure, SearchResult } from '@/lib/api';
 
 export function ProtectedKnowledgeWorkspace({ apiBase, view = 'knowledge', workflowsEnabled = false, selection }: { apiBase: string; view?: WorkflowView; workflowsEnabled?: boolean; selection?: WorkflowSelection }) {
@@ -31,6 +31,13 @@ export function ProtectedKnowledgeWorkspace({ apiBase, view = 'knowledge', workf
   if (!structure.loading && !records.loading && !structure.error && !records.error && structure.data && records.data) {
     try { selectKnowledgeScope(structure.data, records.data, null, scope); canSearch = true; }
     catch { /* Refresh an unavailable exact scope before searching. */ }
+  }
+  function exportSearch(result: SearchResult) {
+    const markdown = formatSearchEvidenceMarkdown({ query, search: result, scope });
+    const url = URL.createObjectURL(new Blob([markdown], { type: 'text/markdown;charset=utf-8' }));
+    const link = document.createElement('a');
+    link.href = url; link.download = 'bri-search-evidence.md'; link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 0);
   }
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -78,6 +85,7 @@ export function ProtectedKnowledgeWorkspace({ apiBase, view = 'knowledge', workf
             {scope && <p>Exact-scope citation view. The cross-scope generated answer is hidden; status above describes the full server search.</p>}
             {selected.search.answer && <p className="search-answer">{selected.search.answer}</p>}
             {!selected.search.citations.length && <p>No matching citations in this view. No answer is inferred.</p>}
+            <div className="export-row"><button type="button" onClick={() => exportSearch(selected!.search!)}>Export search evidence (Markdown)</button></div>
             {selected.search.citations.map((citation, index) => <article className="citation-row" key={`${citation.record_id}:${index}`}>
               <Link href={`/knowledge/${encodeURIComponent(citation.record_id)}`}>{citation.title}</Link>
               <p className="citation-excerpt">{citation.excerpt}</p>

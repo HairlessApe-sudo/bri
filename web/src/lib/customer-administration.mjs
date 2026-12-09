@@ -1,0 +1,140 @@
+// Platform Administration: customer administration presentation logic.
+//
+// Only one backend contract supports customers today: GET /v1/me/workspaces,
+// which reports the current Noordlicht activation and administrator
+// eligibility to a verified platform administrator. Everything else below is a
+// clearly labelled integration boundary for the customer IAM work owned by
+// Hermes. Nothing here performs, simulates or reports a customer operation.
+
+export const ADMINISTRATOR_FLOOR = 2;
+
+// Customers whose status the current supported contract reports. The tenant
+// identifier matches the existing Noordlicht operator procedure.
+export const CONTRACT_CUSTOMERS = Object.freeze([
+  Object.freeze({
+    id: 'noordlicht',
+    name: 'Noordlicht',
+    tenantId: 'tenant-synth-noordlicht',
+    kind: 'Demonstration customer · fictional municipality',
+    statusKey: 'noordlicht',
+  }),
+]);
+
+export const activationLabels = Object.freeze({ activated: 'Activated', 'not-activated': 'Not activated' });
+export const eligibilityLabels = Object.freeze({
+  'meets-floor': 'At least two eligible administrators',
+  'below-floor': 'Fewer than two eligible administrators',
+  unavailable: 'Eligibility could not be confirmed',
+});
+
+// Proposed endpoints. Paths are proposals for Hermes to confirm or replace;
+// the browser proxy deliberately does not forward any of them yet.
+export const customerAdministrationContract = Object.freeze([
+  { id: 'customer-directory', capability: 'Customer listing', method: 'GET', path: '/v1/platform/customers', state: 'awaiting-backend' },
+  { id: 'customer-detail', capability: 'Customer details', method: 'GET', path: '/v1/platform/customers/{customer_id}', state: 'awaiting-backend' },
+  { id: 'customer-create', capability: 'Customer creation', method: 'POST', path: '/v1/platform/customers', state: 'awaiting-backend' },
+  { id: 'administrator-preparation', capability: 'Initial administrator preparation', method: 'POST', path: '/v1/platform/customers/{customer_id}/administrators', state: 'awaiting-backend' },
+  { id: 'administrator-eligibility', capability: 'Administrator eligibility status', method: 'GET', path: '/v1/me/workspaces', state: 'available', note: 'Noordlicht only, via the platform workspace context.' },
+  { id: 'customer-activation', capability: 'Customer activation', method: 'POST', path: '/v1/platform/customers/{customer_id}/activation', state: 'awaiting-backend' },
+].map(Object.freeze));
+
+export function contractEntry(id) {
+  const entry = customerAdministrationContract.find(item => item.id === id);
+  if (!entry) throw new Error(`Unknown customer administration capability: ${id}`);
+  return entry;
+}
+
+// Build the listing strictly from the verified platform context.
+export function customerDirectory(context) {
+  if (!context || context.authorization?.platform_administrator !== true) return [];
+  return CONTRACT_CUSTOMERS.flatMap(customer => {
+    const status = context[customer.statusKey];
+    if (!status) return [];
+    return [{
+      id: customer.id, name: customer.name, tenantId: customer.tenantId, kind: customer.kind,
+      activation: status.activation, eligibility: status.eligibility,
+      activationLabel: activationLabels[status.activation] ?? 'Unknown',
+      eligibilityLabel: eligibilityLabels[status.eligibility] ?? 'Unknown',
+      source: 'Live platform status',
+    }];
+  });
+}
+
+export function findCustomer(context, id) {
+  return customerDirectory(context).find(customer => customer.id === id) ?? null;
+}
+
+// Readiness is presentation only: it never authorizes or performs activation.
+export function activationReadiness(customer) {
+  if (!customer) return { state: 'unknown', summary: 'Customer status is unavailable.', checks: [] };
+  const floor = customer.eligibility === 'meets-floor' ? 'met' : customer.eligibility === 'below-floor' ? 'unmet' : 'unknown';
+  const checks = [
+    { id: 'registered', label: 'Customer tenant exists in BRI', state: 'met', detail: `Tenant ${customer.tenantId} is reported by the platform status contract.` },
+    { id: 'administrator-floor', label: `At least ${ADMINISTRATOR_FLOOR} eligible customer administrator accounts`, state: floor,
+      detail: floor === 'met' ? 'Reported as meeting the floor at this check.' : floor === 'unmet' ? 'Prepare and onboard the remaining administrator accounts first.' : 'Eligibility could not be confirmed; activation must not proceed.' },
+    { id: 'activation-endpoint', label: 'Supported activation operation', state: 'pending-integration', detail: 'Awaiting the supported customer activation operation.' },
+  ];
+  if (customer.activation === 'activated') {
+    return { state: 'activated', summary: 'This customer is already activated.', checks };
+  }
+  const state = floor === 'met' ? 'awaiting-integration' : floor === 'unmet' ? 'blocked' : 'unknown';
+  const summary = state === 'awaiting-integration'
+    ? 'Prerequisites reported met. Activation stays unavailable until the backend operation is integrated.'
+    : state === 'blocked' ? 'Activation is blocked: the administrator floor is not met.'
+      : 'Activation readiness cannot be determined.';
+  return { state, summary, checks };
+}
+
+const EMAIL = /^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+$/i;
+const CONTROL = /[\x00-\x1f\x7f-\x9f]/;
+const SLUG = /^[a-z][a-z0-9-]{2,38}[a-z0-9]$/;
+export const customerKinds = Object.freeze({ customer: 'Commercial customer', 'internal-development': 'Internal development customer' });
+
+function text(value) { return typeof value === 'string' ? value.trim() : ''; }
+
+export function validateCustomerDraft(input) {
+  const draft = {
+    displayName: text(input?.displayName), slug: text(input?.slug).toLowerCase(),
+    kind: text(input?.kind), primaryContactEmail: text(input?.primaryContactEmail).toLowerCase(),
+  };
+  const errors = {};
+  if (draft.displayName.length < 2 || draft.displayName.length > 120 || CONTROL.test(draft.displayName)) errors.displayName = 'Enter a name of 2 to 120 characters.';
+  if (!SLUG.test(draft.slug) || draft.slug.includes('--')) errors.slug = 'Use 4 to 40 lowercase letters, digits or single hyphens, starting with a letter.';
+  if (!Object.hasOwn(customerKinds, draft.kind)) errors.kind = 'Choose a customer type.';
+  if (!EMAIL.test(draft.primaryContactEmail) || draft.primaryContactEmail.length > 254) errors.primaryContactEmail = 'Enter a valid contact email address.';
+  if (CONTRACT_CUSTOMERS.some(c => c.id === draft.slug || c.tenantId === `tenant-${draft.slug}`)) errors.slug = 'This identifier is already used by an existing customer.';
+  return { ok: Object.keys(errors).length === 0, errors, draft: { ...draft, proposedTenantId: draft.slug ? `tenant-${draft.slug}` : '' } };
+}
+
+export function validateAdministratorNominations(list) {
+  const nominations = (Array.isArray(list) ? list : []).map(item => ({ displayName: text(item?.displayName), email: text(item?.email).toLowerCase() }));
+  const errors = nominations.map(() => ({}));
+  if (nominations.length < ADMINISTRATOR_FLOOR) return { ok: false, errors, form: `Prepare at least ${ADMINISTRATOR_FLOOR} administrator accounts.`, nominations };
+  nominations.forEach((n, i) => {
+    if (n.displayName.length < 2 || n.displayName.length > 120 || CONTROL.test(n.displayName)) errors[i].displayName = 'Enter a name of 2 to 120 characters.';
+    if (!EMAIL.test(n.email) || n.email.length > 254) errors[i].email = 'Enter a valid email address.';
+  });
+  const seen = new Map();
+  nominations.forEach((n, i) => {
+    if (!n.email) return;
+    if (seen.has(n.email)) errors[i].email = 'Each administrator needs a separate account (distinct email address).';
+    else seen.set(n.email, i);
+  });
+  const ok = errors.every(e => Object.keys(e).length === 0);
+  return { ok, errors, form: ok ? '' : 'Correct the highlighted fields.', nominations };
+}
+
+// A reviewable, explicitly unsubmitted document for the supported operator procedure.
+export function onboardingDraftDocument({ customer, administrators = [], preparedAt = new Date().toISOString() }) {
+  return {
+    document: 'bri-customer-onboarding-draft',
+    version: 1,
+    status: 'draft-not-submitted',
+    submitted: false,
+    notice: 'Prepared in the BRI interface for review only. It does not create a customer, account, invitation, grant or activation.',
+    prepared_at: preparedAt,
+    customer: customer ?? null,
+    administrators,
+    requires: ['Owner approval', 'Supported customer IAM operation', `At least ${ADMINISTRATOR_FLOOR} eligible administrator accounts before activation`],
+  };
+}
