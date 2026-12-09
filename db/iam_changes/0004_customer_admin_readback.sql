@@ -1,10 +1,10 @@
--- Read-only post-install gate. Run as the authenticated infrastructure Owner.
+-- Run before committing the dedicated runtime grant. Also supports Owner readback.
 DO $$
 DECLARE admin_role name := 'bri_customer_admin_api';
  expected oid := 'bri.prepare_initial_customer_admins(text,uuid,uuid,text,timestamptz,uuid,text,uuid,text,uuid)'::regprocedure;
  reader oid := 'bri_iam_owner.customer_identity_matches(uuid,text)'::regprocedure;
 BEGIN
- IF session_user <> 'postgres' OR current_user <> 'postgres' OR current_database() <> 'postgres' THEN
+ IF session_user NOT IN ('postgres','bri_migrator') OR current_user <> session_user OR current_database() <> 'postgres' THEN
    RAISE EXCEPTION 'Actual installation owner required';
  END IF;
  IF pg_has_role('bri_app',admin_role,'MEMBER') OR has_function_privilege('bri_app',expected,'EXECUTE')

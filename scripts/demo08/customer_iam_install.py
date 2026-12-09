@@ -40,7 +40,7 @@ def install(owner, migrator, files):
         migrator.execute('SET TRANSACTION READ WRITE')
         migrator.execute("SET LOCAL statement_timeout='15s'")
         migrator.execute(files[FILES[1]].decode(), prepare=False)
-    owner.execute(files[FILES[2]].decode(), prepare=False)
+        migrator.execute(files[FILES[2]].decode(), prepare=False)
 
 
 def main():
