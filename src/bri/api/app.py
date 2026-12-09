@@ -15,6 +15,9 @@ from uuid import uuid4
 from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, Response
+from starlette.concurrency import run_in_threadpool
+from uuid import UUID
+from bri.api.customer_administration import CustomerPreparationDenied, InitialAdminPreparation, prepare_initial_admins
 from pydantic import BaseModel, ConfigDict, Field
 
 from bri.access.policy import Principal, Resource, is_authorized
@@ -944,6 +947,24 @@ def create_app(
             authorization: str | None = Header(default=None, alias="Authorization"),
             x_dev_identity: str | None = Header(default=None, alias="X-Dev-Identity")) -> dict[str, Any]:
         return await _workspace_response(request, navigation=True, authorization=authorization, x_dev_identity=x_dev_identity)
+
+    @app.post('/v1/platform/customers/{customer}/initial-administrators', status_code=201, tags=['identity'])
+    async def prepare_customer_administrators(
+        request: Request, customer: str, payload: InitialAdminPreparation,
+        authorization: str | None = Header(default=None),
+        x_dev_identity: str | None = Header(default=None, alias='X-Dev-Identity'),
+    ) -> JSONResponse:
+        dsn = os.environ.get('BRI_CUSTOMER_ADMIN_DATABASE_URL')
+        if not dsn:
+            raise HTTPException(status_code=404, detail='Customer administration is not enabled')
+        identity = await verify_remote_identity(request, authorization, x_dev_identity, typed=True)
+        try:
+            principals = await run_in_threadpool(prepare_initial_admins, active_settings.supabase_url,
+                dsn, identity, customer, payload, UUID(str(request.state.request_id)))
+        except CustomerPreparationDenied as exc:
+            raise HTTPException(status_code=403, detail='Customer administrator preparation denied') from exc
+        return JSONResponse(status_code=201, headers={'Cache-Control': 'no-store'},
+                            content={'status': 'pending', 'principal_ids': [str(p) for p in principals]})
 
     @app.get("/v1/me/tenants", tags=["identity"], summary="List the caller's explicitly active BRI tenant memberships")
     def my_tenants(principal: Principal = Depends(current_principal)) -> dict[str, list[str]]:
