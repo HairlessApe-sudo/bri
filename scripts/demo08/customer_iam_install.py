@@ -57,6 +57,13 @@ def verify_predecessor(owner, migrator):
         raise RuntimeError('Expected completed platform installation')
     if migrator.execute('SELECT bri.am7_prefix_matches(true)').fetchone() != (True,):
         raise RuntimeError('Expected exact accepted AM7 prefix')
+    reference = json.loads((ROOT / 'architecture/demo04-migration-manifest.json').read_text())
+    expected = {item['version']: item['sha256'] for values in reference.values() if isinstance(values, list)
+                for item in values if isinstance(item, dict) and item.get('source') == 'supplemental-reference'
+                and item.get('version', '').startswith(('0044_', '0045_', '0046_', '0047_'))}
+    installed = dict(migrator.execute("SELECT version,checksum FROM bri.schema_migrations WHERE version >= '0044'").fetchall())
+    if len(expected) != 4 or installed != expected:
+        raise RuntimeError('Expected all four reviewed AM7 ledger checksums')
     if owner.execute("SELECT to_regprocedure('bri.bootstrap_platform_admin(uuid,text,text,uuid,text)') IS NULL OR "
                      "NOT has_function_privilege('bri_app',to_regprocedure('bri.bootstrap_platform_admin(uuid,text,text,uuid,text)'), 'EXECUTE')").fetchone() != (True,):
         raise RuntimeError('Bootstrap must not be callable by the application')
