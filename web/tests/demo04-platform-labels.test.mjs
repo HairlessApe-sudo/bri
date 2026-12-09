@@ -19,13 +19,13 @@ test('platform setup describes account-level quorum and no customer knowledge au
   const html = render({ activation: 'not-activated', eligibility: 'below-floor' });
   assert.match(html, /administrator accounts/);
   assert.match(html, /same person/);
-  assert.match(html, /does not grant access to customer records/);
+  assert.match(html, /does not grant customer knowledge access/);
   assert.doesNotMatch(html, /two independent people|verified humans|activate-tenant|<form/);
 });
 
 test('platform meeting the account floor is never reported as customer operation approval', () => {
   const html = render({ activation: 'activated', eligibility: 'meets-floor' });
   assert.match(html, /Meeting the eligibility floor does not grant tenant permissions or approve an operation/);
-  assert.match(html, /Owner-controlled setup/);
+  assert.match(html, /customer creation and activation are not enabled/);
   assert.doesNotMatch(html, /href="\/(?:knowledge|users)|<button/);
 });

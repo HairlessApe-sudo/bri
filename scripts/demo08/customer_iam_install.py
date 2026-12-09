@@ -46,6 +46,10 @@ def install(owner, migrator, files):
 def verify_predecessor(owner, migrator):
     if not (owner.pgconn.ssl_in_use and migrator.pgconn.ssl_in_use):
         raise RuntimeError('TLS required')
+    verify_predecessor_catalog(owner, migrator)
+
+
+def verify_predecessor_catalog(owner, migrator):
     if owner.execute("SELECT current_setting('server_version_num')::int / 10000").fetchone() != (17,):
         raise RuntimeError('Expected PostgreSQL 17 development baseline')
     if migrator.execute("SELECT rolcanlogin AND rolconnlimit=2 AND NOT "

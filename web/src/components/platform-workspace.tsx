@@ -21,7 +21,7 @@ export function PlatformWorkspace({ status, view = 'overview' }: { status: Noord
       <Link href="/platform-administration" aria-current={view === 'overview' ? 'page' : undefined}>Overview</Link>{' · '}
       <Link href="/platform-administration/customers" aria-current={view === 'customers' ? 'page' : undefined}>Customers</Link>
     </nav>
-    {view === 'customers' && <section className="content-panel" aria-labelledby="noordlicht-status">
+    <section className="content-panel" aria-labelledby="noordlicht-status">
       <div className="panel-toolbar"><h2 id="noordlicht-status">Noordlicht</h2></div>
       <dl className="provenance-grid">
         <div><dt>Activation</dt><dd>{activationLabels[status.activation]}</dd></div>
@@ -29,7 +29,7 @@ export function PlatformWorkspace({ status, view = 'overview' }: { status: Noord
       </dl>
       <p className="lede">Meeting the eligibility floor does not grant tenant permissions or approve an operation.</p>
       <p className="panel-copy">Noordlicht requires two eligible customer administrator accounts. Both accounts may belong to the same person; platform authority does not count towards this customer minimum.</p>
-    </section>}
+    </section>
     {view === 'overview' && <section className="content-panel" aria-labelledby="platform-operations">
       <div className="panel-toolbar"><h2 id="platform-operations">Administrative capabilities</h2></div>
       <p className="lede">Initial platform bootstrap is complete and retired. Ordinary administration authenticates the acting administrator, not the target user.</p>

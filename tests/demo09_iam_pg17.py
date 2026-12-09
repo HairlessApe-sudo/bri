@@ -4,13 +4,15 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import socket
 import tempfile
+from unittest import TestCase
 from uuid import uuid4
 
 import psycopg
 
 from scripts.demo07.bootstrap import package
-from scripts.demo08.customer_iam_install import artifacts, install
+from scripts.demo08.customer_iam_install import artifacts, install, verify_predecessor, verify_predecessor_catalog
 
 ROOT = Path(__file__).resolve().parents[1]
 BINROOT = Path.home()/'.local/share/bri-tools/postgresql17/root/usr'
@@ -26,10 +28,19 @@ def run():
             return subprocess.run([str(BINROOT/'lib/postgresql/17/bin'/name),*args], env=env,
                                   check=True, timeout=30, capture_output=True, text=True)
         cli('initdb','-D',data,'-L',str(BINROOT/'share/postgresql/17'),'--no-locale','--encoding=UTF8','-U','postgres','-A','trust')
-        cli('pg_ctl','-D',data,'-l',str(Path(tmp)/'log'),'-o',f"-k {tmp} -c listen_addresses=''",'-w','start')
+        cert, key = str(Path(tmp)/'server.crt'), str(Path(tmp)/'server.key')
+        subprocess.run(['/usr/bin/openssl','req','-x509','-newkey','rsa:2048','-nodes','-days','1',
+                        '-subj','/CN=localhost','-addext','subjectAltName=DNS:localhost','-keyout',key,'-out',cert],
+                       check=True, timeout=15, capture_output=True)
+        os.chmod(key,0o600)
+        with socket.socket() as sock:
+            sock.bind(('127.0.0.1',0))
+            port = sock.getsockname()[1]
+        cli('pg_ctl','-D',data,'-l',str(Path(tmp)/'log'),'-o',
+            f'-k {tmp} -h 127.0.0.1 -p {port} -c ssl=on -c ssl_cert_file={cert} -c ssl_key_file={key}', '-w','start')
         try:
             def conn(role):
-                return psycopg.connect(host=tmp, dbname='postgres', user=role, sslmode='disable', autocommit=True)
+                return psycopg.connect(host='localhost', hostaddr='127.0.0.1',port=port, dbname='postgres', user=role, sslmode='verify-full', sslrootcert=cert, gssencmode='disable',autocommit=True)
             with conn('postgres') as owner, conn('postgres') as setup:
                 setup.execute('CREATE ROLE supabase_admin NOLOGIN; CREATE ROLE anon NOLOGIN; CREATE ROLE authenticated NOLOGIN; CREATE ROLE service_role NOLOGIN; CREATE ROLE bri_app LOGIN NOINHERIT; CREATE ROLE bri_migrator LOGIN NOINHERIT CONNECTION LIMIT 2; CREATE ROLE bri_customer_admin_api LOGIN NOINHERIT; CREATE SCHEMA bri AUTHORIZATION bri_migrator; CREATE SCHEMA auth AUTHORIZATION supabase_admin; GRANT USAGE ON SCHEMA bri TO bri_app')
                 setup.execute('CREATE TABLE auth.users(id uuid PRIMARY KEY,email text,email_confirmed_at timestamptz,raw_app_meta_data jsonb,is_anonymous boolean,deleted_at timestamptz,banned_until timestamptz); REVOKE ALL ON SCHEMA auth FROM PUBLIC; REVOKE ALL ON TABLE auth.users FROM PUBLIC; GRANT USAGE ON SCHEMA public TO anon,authenticated,service_role')
@@ -58,12 +69,27 @@ def replay(owner, migration):
     with migration.transaction():
         migration.execute("SELECT set_config('bri.iam_package_digest',%s,true)",(package()['sha256'],))
         migration.execute((folder/'0002_platform_bootstrap.sql').read_text(),prepare=False)
+    check = TestCase()
+    with check.assertRaisesRegex(RuntimeError,'completed platform installation'):
+        verify_predecessor(owner,migration)
     uid = uuid4()
     owner.execute("INSERT INTO auth.users VALUES (%s,'platform@example.invalid',clock_timestamp(),'{\"provider\":\"email\"}',false,NULL,NULL)",(uid,))
     installation = owner.execute('SELECT installation_id FROM bri.iam_installation').fetchone()[0]
     owner.execute("SELECT bri.bootstrap_platform_admin(%s,%s,'development',%s,'platform@example.invalid')",(installation,package()['project'],uid))
     assert owner.execute('SELECT consumed_at IS NOT NULL FROM bri.iam_installation').fetchone()==(True,)
     assert owner.execute("SELECT NOT EXISTS(SELECT FROM pg_proc p CROSS JOIN LATERAL aclexplode(p.proacl) a WHERE p.oid='bri.bootstrap_platform_admin(uuid,text,text,uuid,text)'::regprocedure AND a.grantee='postgres'::regrole AND a.privilege_type='EXECUTE')").fetchone()==(True,)
+    verify_predecessor(owner,migration)
+    with owner.transaction(force_rollback=True):
+        owner.execute('GRANT EXECUTE ON FUNCTION bri.bootstrap_platform_admin(uuid,text,text,uuid,text) TO postgres')
+        with check.assertRaisesRegex(RuntimeError,'has not been retired'):
+            verify_predecessor(owner,migration)
+    for change in ("DELETE FROM bri.schema_migrations WHERE version LIKE '0047_%'",
+                   "UPDATE bri.schema_migrations SET checksum=repeat('0',64) WHERE version LIKE '0047_%'",
+                   "INSERT INTO bri.schema_migrations(version,checksum) VALUES ('9999_unexpected',repeat('0',64))"):
+        with migration.transaction(force_rollback=True):
+            migration.execute(change)
+            with check.assertRaisesRegex(RuntimeError,'AM7'):
+                verify_predecessor(owner,migration)
     files = artifacts()
     owner.execute('GRANT MAINTAIN ON bri.tenants TO bri_customer_admin_api')
     try:
