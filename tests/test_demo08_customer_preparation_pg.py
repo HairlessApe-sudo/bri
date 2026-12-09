@@ -27,8 +27,19 @@ class CustomerPreparation(unittest.TestCase):
             db.execute('INSERT INTO bri.provider_event_source(issuer) VALUES (%s)', (ISSUER,))
         from scripts.demo08.customer_iam_install import artifacts, install
         with cls.connect('postgres', autocommit=True) as owner, cls.connect('bri_migrator', autocommit=True) as migrator:
+            # Force an effective ACL failure in the real installer transaction.
+            owner.execute('GRANT SELECT ON bri.tenants TO bri_customer_admin_api')
+            with unittest.TestCase().assertRaisesRegex(psycopg.errors.RaiseException, 'effective ACL'):
+                install(owner, migrator, artifacts())
+            self_test = unittest.TestCase()
+            self_test.assertEqual(owner.execute("SELECT to_regprocedure('bri.prepare_initial_customer_admins(text,uuid,uuid,text,timestamptz,uuid,text,uuid,text,uuid)') IS NULL").fetchone(), (True,))
+            self_test.assertEqual(owner.execute("SELECT to_regprocedure('bri_iam_owner.customer_identity_matches(uuid,text)') IS NOT NULL").fetchone(), (True,))
+            with self_test.assertRaisesRegex(RuntimeError, 'Existing or partial'):
+                install(owner, migrator, artifacts())
+            # Fixture reconciliation only: remove the isolated reader and injected privilege.
+            owner.execute('DROP FUNCTION bri_iam_owner.customer_identity_matches(uuid,text); REVOKE SELECT ON bri.tenants FROM bri_customer_admin_api')
             install(owner, migrator, artifacts())
-            with unittest.TestCase().assertRaisesRegex(RuntimeError, 'Existing or partial'):
+            with self_test.assertRaisesRegex(RuntimeError, 'Existing or partial'):
                 install(owner, migrator, artifacts())
         signature = 'bri.prepare_initial_customer_admins(text,uuid,uuid,text,timestamptz,uuid,text,uuid,text,uuid)'
         with cls.connect('bri_app') as db:

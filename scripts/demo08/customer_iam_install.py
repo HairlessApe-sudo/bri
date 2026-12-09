@@ -43,6 +43,25 @@ def install(owner, migrator, files):
         migrator.execute(files[FILES[2]].decode(), prepare=False)
 
 
+def verify_predecessor(owner, migrator):
+    if not (owner.pgconn.ssl_in_use and migrator.pgconn.ssl_in_use):
+        raise RuntimeError('TLS required')
+    if owner.execute("SELECT current_setting('server_version_num')::int / 10000").fetchone() != (17,):
+        raise RuntimeError('Expected PostgreSQL 17 development baseline')
+    if migrator.execute("SELECT rolcanlogin AND rolconnlimit=2 AND NOT "
+                        "(rolsuper OR rolbypassrls OR rolcreatedb OR rolcreaterole OR rolinherit OR rolreplication) "
+                        "FROM pg_roles WHERE rolname=current_user").fetchone() != (True,):
+        raise RuntimeError('Unexpected migration login privileges')
+    state = inspect_bootstrap(owner)
+    if not state.get('installed') or not state.get('consumed_at'):
+        raise RuntimeError('Expected completed platform installation')
+    if migrator.execute('SELECT bri.am7_prefix_matches(true)').fetchone() != (True,):
+        raise RuntimeError('Expected exact accepted AM7 prefix')
+    if owner.execute("SELECT to_regprocedure('bri.bootstrap_platform_admin(uuid,text,text,uuid,text)') IS NULL OR "
+                     "NOT has_function_privilege('bri_app',to_regprocedure('bri.bootstrap_platform_admin(uuid,text,text,uuid,text)'), 'EXECUTE')").fetchone() != (True,):
+        raise RuntimeError('Bootstrap must not be callable by the application')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_subparsers(dest='mode', required=True)
@@ -62,13 +81,7 @@ def main():
         values = environment()
         with connect(values, 'MIGRATION_DATABASE_URL', 'postgres') as owner, \
              connect(values, 'BRI_MIGRATION_ROLE_DATABASE_URL', 'bri_migrator') as migrator:
-            if not (owner.pgconn.ssl_in_use and migrator.pgconn.ssl_in_use):
-                raise RuntimeError('TLS required')
-            state = inspect_bootstrap(owner)
-            if not state.get('installed') or not state.get('consumed_at'):
-                raise RuntimeError('Expected completed platform installation')
-            if migrator.execute('SELECT bri.am7_prefix_matches(true)').fetchone() != (True,):
-                raise RuntimeError('Expected exact accepted AM7 prefix')
+            verify_predecessor(owner, migrator)
             install(owner, migrator, files)
     except Exception as exc:
         print(f'STOP ({type(exc).__name__}): keep runtime disabled; reconcile exact database state without automatic retry.')
