@@ -2,7 +2,9 @@
 
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { type FormEvent, useEffect, useState } from 'react';
+import { type FormEvent, useCallback, useEffect, useState } from 'react';
+import { Turnstile } from '@/components/turnstile';
+import { captchaSiteKey, nextCooldownSeconds } from '@/lib/login-throttle.mjs';
 import { authNotice, briAuthFailureReason, completeBriAuth, providerFailureReason, SafeAuthError, verifyTotpChallenge } from '@/lib/auth-flow.mjs';
 import { createSupabaseBrowserClient } from '@/lib/supabase/browser';
 
@@ -45,18 +47,41 @@ export function LoginForm({ notice = '' }: { notice?: string }) {
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [failures, setFailures] = useState(0);
+  const [cooldownUntil, setCooldownUntil] = useState(0);
+  const [now, setNow] = useState(() => Date.now());
+  const [captchaToken, setCaptchaToken] = useState('');
+  const [captchaReset, setCaptchaReset] = useState(0);
+  const siteKey = captchaSiteKey(process.env.NEXT_PUBLIC_BRI_TURNSTILE_SITE_KEY);
+  const onToken = useCallback((token: string) => setCaptchaToken(token), []);
+  const waiting = Math.max(0, Math.ceil((cooldownUntil - now) / 1000));
+  useEffect(() => {
+    if (!cooldownUntil) return;
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [cooldownUntil]);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (waiting || (siteKey && !captchaToken)) return;
     setBusy(true);
     setError('');
     try {
-      const { error: signInError } = await createSupabaseBrowserClient().auth.signInWithPassword({ email: email.trim(), password });
-      if (signInError) throw new SafeAuthError(providerFailureReason(signInError, 'password'));
+      const { error: signInError } = await createSupabaseBrowserClient().auth.signInWithPassword({
+        email: email.trim(), password, ...(siteKey ? { options: { captchaToken } } : {}) });
+      if (signInError) {
+        const reason = providerFailureReason(signInError, 'password');
+        const count = reason === 'invalid-credentials' ? failures + 1 : failures;
+        setFailures(count);
+        const seconds = nextCooldownSeconds(count, reason);
+        if (seconds) { setCooldownUntil(Date.now() + seconds * 1000); setNow(Date.now()); }
+        throw new SafeAuthError(reason);
+      }
       await routeAfterAuth(router);
     } catch (caught) {
       setError(caught instanceof SafeAuthError ? caught.message : authNotice('auth-unavailable'));
       setBusy(false);
+      if (siteKey) setCaptchaReset(value => value + 1); // tokens are single-use
     }
   }
 
@@ -64,8 +89,10 @@ export function LoginForm({ notice = '' }: { notice?: string }) {
     <form className="auth-form" onSubmit={submit}>
       <label>Email<input type="email" name="email" autoComplete="username" required value={email} onChange={(event) => setEmail(event.target.value)} /></label>
       <label>Password<input type="password" name="password" autoComplete="current-password" required value={password} onChange={(event) => setPassword(event.target.value)} /></label>
+      {siteKey && <Turnstile siteKey={siteKey} onToken={onToken} resetSignal={captchaReset} />}
       <FormFeedback error={error} notice={notice} />
-      <button className="auth-submit" type="submit" disabled={busy}>{busy ? 'Verifying…' : 'Continue securely'}</button>
+      {waiting > 0 && <p className="auth-notice" role="status">Please wait {waiting} s before trying again.</p>}
+      <button className="auth-submit" type="submit" disabled={busy || waiting > 0 || Boolean(siteKey && !captchaToken)}>{busy ? 'Verifying…' : waiting ? `Wait ${waiting} s` : 'Continue securely'}</button>
     </form>
     <div className="auth-links"><Link href="/auth/recover">Forgot your password?</Link><span>Account access is provisioned by BRI; public sign-up is disabled.</span></div>
   </>;
