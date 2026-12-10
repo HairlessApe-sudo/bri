@@ -11,7 +11,7 @@ import { createSupabaseBrowserClient } from '@/lib/supabase/browser';
 const links = [
   { href: '/', label: 'Dashboard', short: '01' },
   { href: '/organization', label: 'Organisation', short: '02' },
-  { href: '/knowledge', label: 'Knowledge', short: '03' },
+  { href: '/knowledge', label: 'Knowledge Base', short: '03' },
 ];
 const directoryLink = { href: '/users', label: 'Users', short: '04' };
 const accountLink = { href: '/account', label: 'Account', short: '06' };

@@ -6,8 +6,8 @@ import { usePathname } from 'next/navigation';
 export const workspaceSections = [
   { key: 'dashboard', href: '/', label: 'Dashboard', short: '01' },
   { key: 'organization', href: '/organization', label: 'Organisation', short: '02' },
-  { key: 'knowledge', href: '/knowledge', label: 'Knowledge', short: '03' },
-  { key: 'intelligence', href: '/intelligence', label: 'Intelligence', short: '04' },
+  { key: 'knowledge', href: '/knowledge', label: 'Knowledge Base', short: '03' },
+  { key: 'intelligence', href: '/intelligence', label: 'Decision Support', short: '04' },
   { key: 'administration', href: '/administration', label: 'Administration', short: '05' },
   { key: 'account', href: '/account', label: 'Account', short: '06' },
 ];

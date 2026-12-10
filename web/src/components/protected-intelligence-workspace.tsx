@@ -49,22 +49,22 @@ export function ProtectedIntelligenceWorkspace() {
  function submit(event:FormEvent){event.preventDefault();void run();}
  return <>
   <PageHeading eyebrow="WORKSPACE / DECISION SUPPORT" title="Decision Support" description="Submit a question and receive an evidence brief grounded in authorized, approved knowledge with source references." />
-  <section className="content-panel">
+  <section className="content-panel intelligence-form">
    <p className="section-kicker">DETERMINISTIC EVIDENCE BRIEFS · not AI</p>
    <h2>Choose an Intelligence Profile</h2>
    <p>These versioned configurations define a framework, evidence requirements, report structure and human governance. They are not prompts or an automated decision engine.</p>
-   <label>Analytical profile <select value={profileId} onChange={event=>{retire();setProfileId(event.target.value);}}>{profiles.map(item=><option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
-   <h3>{profile.name} · v{profile.version}</h3><p>{profile.framework}</p>
+   <label className="form-row">Intelligence Profile <select value={profileId} onChange={event=>{retire();setProfileId(event.target.value);}}>{profiles.map(item=><option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
+   <p className="profile-line"><strong>{profile.name} · v{profile.version}</strong> — {profile.framework}</p>
    <details><summary>Profile configuration and governance</summary><dl><dt>Identity</dt><dd>{profile.id} · {profile.version}</dd><dt>Scope contract</dt><dd>{profile.scope}</dd><dt>Question</dt><dd>{profile.question}</dd><dt>Evidence requirements</dt><dd>{profile.evidence.join(' · ')}</dd><dt>Report structure</dt><dd>{profile.reportStructure.join(' → ')}</dd><dt>Governance</dt><dd>{profile.governance.join(' ')}</dd></dl></details>
    <StateMessage loading={structure.loading} error={structure.error}>
     {structure.data&&<form onSubmit={submit}>
-     <label>Organisational scope <select required value={scopeId} onChange={event=>{retire();setScopeId(event.target.value);}}><option value="">Select a scope</option>{structure.data.nodes.map(node=><option key={node.node_id} value={node.node_id}>{node.display_name}</option>)}</select></label>
+     <label className="form-row">Organisational scope <select required value={scopeId} onChange={event=>{retire();setScopeId(event.target.value);}}><option value="">Select a scope</option>{structure.data.nodes.map(node=><option key={node.node_id} value={node.node_id}>{node.display_name}</option>)}</select></label>
      <p className="field-hint">Evidence is limited to approved records you may read. The scope selects which of those passages are used; it does not include parent or child units.</p>
      <label htmlFor="intelligence-question">Business question or decision problem</label><textarea id="intelligence-question" required maxLength={512} value={question} placeholder={profile.question} onChange={event=>{retire();setQuestion(event.target.value);}} />
      <button type="submit" className="admin-button" disabled={busy||!scopeId||!question.trim()}>{busy?'Composing…':'Compose evidence brief →'}</button>
     </form>}
    </StateMessage>
-   <button type="button" onClick={()=>{retire();setRevision(value=>value+1);}}>Refresh authorized scopes and clear brief</button>
+   <button type="button" className="text-button" onClick={()=>{retire();setRevision(value=>value+1);}}>Refresh scopes and clear brief</button>
   </section>
   {busy&&<div className="state-message" role="status"><span className="spinner" />Verifying approved evidence and composing the brief…</div>}
   {!busy&&error&&<div className="state-message state-error" role="alert"><strong>The brief could not be composed</strong><span>{error.message}</span><button type="button" className="text-button" onClick={()=>{setError(null);setRevision(value=>value+1);}}>Refresh scopes</button></div>}

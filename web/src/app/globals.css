@@ -69,3 +69,19 @@ blockquote.search-answer .section-kicker{font-family:'DM Sans',Arial,sans-serif;
 .intelligence-form textarea,.content-panel textarea{width:100%;min-height:84px;border:1px solid #d9e0da;background:#fbfcfa;padding:10px;font:inherit;font-size:12px;margin:6px 0 10px}
 .admin-button{height:36px;padding:0 15px;border:1px solid var(--forest);background:var(--forest);color:white;font-size:11px;font-weight:600;cursor:pointer;border-radius:4px}
 .admin-button:disabled{opacity:.45;cursor:not-allowed}
+.intelligence-form h2{font-family:'Newsreader',Georgia,serif;font-weight:400;font-size:22px;margin:0 0 6px;color:#263b35}
+.intelligence-form>p{font-size:12px;color:#60716a;line-height:1.6;max-width:720px}
+.intelligence-form .form-row{display:flex;flex-direction:column;gap:6px;font-size:11px;font-weight:600;color:#45534b;margin:14px 0 4px;max-width:420px}
+.intelligence-form select{height:36px;border:1px solid #d9e0da;background:#fbfcfa;padding:0 10px;font-size:12px;color:var(--ink)}
+.intelligence-form label[for=intelligence-question]{display:block;font-size:11px;font-weight:600;color:#45534b;margin-top:14px}
+.intelligence-form details{font-size:11px;color:#5f6e67;margin:8px 0}
+.intelligence-form details dl{display:grid;grid-template-columns:150px 1fr;gap:6px 14px}
+.intelligence-form details dt{color:#86928b}
+.intelligence-form details dd{margin:0}
+.profile-line{font-size:12px;color:#55645c}
+.intelligence-form .text-button{display:block;margin-top:12px}
+nav[aria-label="Knowledge sections"]{justify-content:flex-start;gap:22px;font-size:12px}
+nav[aria-label="Knowledge sections"] a[aria-current=page]{color:var(--forest);font-weight:700;border-bottom:2px solid var(--forest);padding-bottom:4px}
+nav[aria-label="Knowledge sections"] [aria-disabled=true]{color:#a3aea8}
+@media(max-width:650px){.intelligence-form details dl{grid-template-columns:1fr}nav[aria-label="Knowledge sections"]{flex-wrap:wrap;gap:12px}}
+.availability-note{font-size:11px;color:#6f7d76;background:#f6f7f3;border:1px solid #e6e9e3;padding:9px 12px;margin:0 0 14px;max-width:760px;line-height:1.55}

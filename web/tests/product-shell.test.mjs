@@ -12,7 +12,7 @@ test('public preview is explicit, data-free and independent of authenticated she
 });
 test('persistent product navigation includes all six destinations and login preview entry', () => {
   const nav = read('components/workspace-navigation.tsx');
-  for (const label of ['Dashboard', 'Organisation', 'Knowledge', 'Intelligence', 'Administration', 'Account']) assert.ok(nav.includes(label), label);
+  for (const label of ['Dashboard', 'Organisation', 'Knowledge Base', 'Decision Support', 'Administration', 'Account']) assert.ok(nav.includes(label), label);
   assert.match(nav, /aria-current/);
   assert.match(read('app/login/page.tsx'), /href="\/preview"/);
   for (const route of ['intelligence', 'administration']) assert.ok(existsSync(new URL(`../src/app/(authenticated)/(workspace)/(customer)/${route}/page.tsx`, import.meta.url)), route);

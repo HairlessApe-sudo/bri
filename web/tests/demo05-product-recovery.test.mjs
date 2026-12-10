@@ -41,7 +41,7 @@ test('failed brief does not remove question and exact-scope controls needed for 
  assert.match(html,/Evidence changed during follow-through/);
  assert.match(html,/id="intelligence-question"/);
  assert.match(html,/>correctable question<\/textarea>/);
- assert.match(html,/<button type="submit">Compose evidence brief/);
+ assert.match(html,/<button type="submit"[^>]*>Compose evidence brief/);
 });
 test('decision evidence uses framework navigation to retain the application shell',async()=>{
  const {createBrief}=await import('../src/lib/protected-intelligence.mjs');
@@ -51,8 +51,8 @@ test('decision evidence uses framework navigation to retain the application shel
  const html=renderToStaticMarkup(createElement(ProtectedIntelligenceWorkspace));
  assert.match(html,/Fixture evidence/);
  assert.deepEqual(linkHrefs,['/knowledge/fixture-record','/sources/fixture-record']);
- assert.match(html,/Revalidate and export structured brief/);
- assert.match(html,/Revalidate and export readable brief/);
+ assert.match(html,/Revalidate and export \(JSON\)/);
+ assert.match(html,/Revalidate and export report \(Markdown\)/);
 });
 test('base read denial still disables search and hides intelligence inputs',()=>{
  baseDenied=true;

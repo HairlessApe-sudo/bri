@@ -54,7 +54,7 @@ export function ProtectedKnowledgeWorkspace({ apiBase, view = 'knowledge', workf
   function clearSearch() { setDraft(''); setQuery(''); }
   return <>
     <PageHeading eyebrow="WORKSPACE / KNOWLEDGE" title={tab === 'submit' ? 'Source submission' : tab === 'reviews' ? 'Independent review' : tab === 'classification' ? 'Classification catalogue' : 'Knowledge Base'} description={tab === 'knowledge' ? 'Read approved records and follow search evidence to its protected record and source provenance.' : 'Use protected source workflows with exact permissions; no operation grants publication or additional access.'} />
-    {!workflowsEnabled && <p role="status">Document submission, classification and review are not enabled in this environment. Authorized knowledge search, records and source information remain available.</p>}
+    {!workflowsEnabled && <p role="status" className="availability-note">Document submission, classification and review are not enabled in this environment. Authorized knowledge search, records and source information remain available.</p>}
     <nav className="panel-toolbar" aria-label="Knowledge sections">
       <Link href="/knowledge" aria-current={tab === 'knowledge' ? 'page' : undefined}>Knowledge</Link>
       {workflowsEnabled ? <>
