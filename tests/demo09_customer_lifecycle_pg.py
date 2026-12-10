@@ -196,9 +196,74 @@ def qualify():
         # Revocation: a revoked platform session cannot create.
         owner.execute('UPDATE bri.auth_sessions SET revoked_at=clock_timestamp() WHERE session_id=%s', (sid,))
         expect_error(dedicated, create, args('tenant-after-revoke', s=sid), '42501'); checks.append('revoked platform session denied')
+        checks += qualify_api(cluster, owner, platform_uid, actor)
         for line in checks:
             print('PASS', line)
         print(f'Customer lifecycle qualification passed ({len(checks)} checks)')
+
+
+def qualify_api(cluster, owner, platform_uid, actor):
+    """Drive the real HTTP endpoints against the disposable database."""
+    import time
+    from unittest.mock import patch
+    from bri.api.authentication import AuthenticatedIdentity
+    from test_remote_auth_api import make_app
+    checks = []
+    client, verifier, _ = make_app()
+    sid = uuid4()
+    owner.execute('INSERT INTO bri.auth_sessions(auth_user_id,principal_id,session_id) VALUES (%s,%s,%s)', (platform_uid, actor, sid))
+    def as_user(uid, session):
+        identity = AuthenticatedIdentity(str(uid), str(session), ISSUER, 'aal2', ('password', 'totp'))
+        object.__setattr__(identity, 'totp_authenticated_at', int(time.time()) - 1)
+        verifier.identity = identity
+    real_connect = psycopg.connect
+    connect = lambda *a, **k: real_connect(host=cluster.tmp, dbname='postgres', user='bri_customer_admin_api')
+    url = 'postgresql://bri_customer_admin_api@db.bwqdyibvuecgthtatrtv.supabase.co:5432/postgres?sslmode=verify-full'
+    auth = {'Authorization': 'Bearer valid-supabase-token'}
+    body = {'tenant_id': 'tenant-api-demo', 'display_name': 'API Demo', 'sector': 'municipality', 'root_name': 'API Demo'}
+    with patch.dict(os.environ, {'BRI_CUSTOMER_ADMIN_DATABASE_URL': url}):
+        assert client.post('/v1/platform/customers', json=body, headers=auth).status_code == 404
+    checks.append('API: lifecycle held (404) until BRI_CUSTOMER_LIFECYCLE=qualified')
+    with patch.dict(os.environ, {'BRI_CUSTOMER_LIFECYCLE': 'qualified', 'BRI_CUSTOMER_ADMIN_DATABASE_URL': url}), \
+         patch('bri.api.customer_administration.psycopg.connect', side_effect=connect):
+        as_user(platform_uid, sid)
+        assert client.post('/v1/platform/customers', json={**body, 'actor': 'x'}, headers=auth).status_code == 422
+        r = client.post('/v1/platform/customers', json=body, headers=auth)
+        assert r.status_code == 201 and r.json() == {'tenant_id': 'tenant-api-demo', 'status': 'created', 'reauthentication_required': True}, r.text
+        assert r.headers['cache-control'] == 'no-store'
+        assert client.post('/v1/platform/customers', json=body, headers=auth).status_code == 403
+        sid = uuid4()
+        owner.execute('INSERT INTO bri.auth_sessions(auth_user_id,principal_id,session_id) VALUES (%s,%s,%s)', (platform_uid, actor, sid))
+        as_user(platform_uid, sid)
+        assert client.post('/v1/platform/customers', json=body, headers=auth).status_code == 409
+        checks.append('API: create 201, unknown field 422, ended session 403, duplicate 409')
+        first, second = uuid4(), uuid4()
+        for uid, mail in ((first, 'api1@example.invalid'), (second, 'api2@example.invalid')):
+            owner.execute("INSERT INTO auth.users VALUES (%s,%s,clock_timestamp(),'{\"provider\":\"email\"}',false,NULL,NULL)", (uid, mail))
+        prep = client.post('/v1/platform/customers/tenant-api-demo/initial-administrators', headers=auth,
+                           json={'first': {'provider_user_id': str(first), 'mailbox': 'api1@example.invalid'},
+                                 'second': {'provider_user_id': str(second), 'mailbox': 'api2@example.invalid'}})
+        assert prep.status_code == 201, prep.text
+        r = client.post('/v1/platform/customers/tenant-api-demo/activation', headers=auth)
+        assert r.status_code == 409, r.text
+        checks.append('API: activation 409 before two eligible administrators')
+        for uid in (first, second):
+            as_user(uid, uuid4())
+            r = client.post('/v1/customer-administrator/confirmation', headers=auth)
+            assert r.status_code == 200 and r.json() == {'tenant_id': 'tenant-api-demo', 'first_confirmation': True, 'eligible_for_minutes': 15}, r.text
+        as_user(uuid4(), uuid4())
+        assert client.post('/v1/customer-administrator/confirmation', headers=auth).status_code == 403
+        checks.append('API: prepared targets self-confirm (200); unknown account 403')
+        as_user(platform_uid, sid)
+        assert client.post('/v1/platform/customers/tenant-api-demo/activation', headers=auth).status_code == 200
+        assert client.post('/v1/platform/customers/tenant-api-demo/activation', headers=auth).status_code == 403
+        assert client.post('/v1/platform/customers/Tenant-Bad/activation', headers=auth).status_code == 404
+        checks.append('API: activation 200 once, then 403; malformed customer 404')
+        identity = AuthenticatedIdentity(str(platform_uid), str(sid), ISSUER, 'aal1', ('password',))
+        verifier.identity = identity
+        assert client.post('/v1/platform/customers/tenant-api-demo/activation', headers=auth).status_code in (401, 403)
+        checks.append('API: aal1 session cannot operate')
+    return checks
 
 
 if __name__ == '__main__':

@@ -66,3 +66,88 @@ def prepare_initial_admins(supabase_url: str, dsn: str, identity: AuthenticatedI
         raise CustomerPreparationDenied from exc
     except psycopg.Error as exc:
         raise DatabaseUnavailable('customer preparation unavailable') from exc
+
+
+# --- DEMO-09 customer lifecycle (db/iam_changes/0006_customer_lifecycle.sql) ---
+# Separate runtime gate: BRI_CUSTOMER_LIFECYCLE=qualified plus the dedicated DSN.
+
+class CustomerConflict(Exception):
+    """The operation is valid but the current state does not allow it."""
+
+
+class CustomerCreation(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    tenant_id: str = Field(pattern=r'^tenant-[a-z0-9][a-z0-9-]{1,58}[a-z0-9]$')
+    display_name: str = Field(min_length=2, max_length=120)
+    sector: str = Field(min_length=2, max_length=60)
+    root_name: str = Field(min_length=2, max_length=120)
+
+
+def _dedicated(supabase_url: str, dsn: str):
+    if not approved_customer_admin_target(supabase_url, dsn):
+        raise DatabaseUnavailable('customer administration database is not configured')
+    conn = psycopg.connect(dsn, connect_timeout=5)
+    if conn.execute('SELECT session_user,current_user').fetchone() != (ROLE, ROLE):
+        conn.close()
+        raise DatabaseUnavailable('unexpected customer administration database role')
+    conn.execute("SET LOCAL statement_timeout = '8s'; SET LOCAL lock_timeout = '5s'")
+    return conn
+
+
+def _totp(identity: AuthenticatedIdentity) -> datetime:
+    if not has_recent_mfa(identity) or identity.totp_authenticated_at is None:
+        raise CustomerPreparationDenied
+    return datetime.fromtimestamp(identity.totp_authenticated_at, UTC)
+
+
+def create_customer(supabase_url: str, dsn: str, identity: AuthenticatedIdentity,
+                    payload: CustomerCreation, request_id: UUID) -> str:
+    totp = _totp(identity)
+    if any(ch in value for value in (payload.display_name, payload.sector, payload.root_name) for ch in '\r\n\t\x00'):
+        raise CustomerPreparationDenied
+    try:
+        with _dedicated(supabase_url, dsn) as conn:
+            row = conn.execute('SELECT bri.create_platform_customer(%s,%s,%s,%s,%s,%s,%s,%s,%s)',
+                (payload.tenant_id, payload.display_name.strip(), payload.sector.strip(), payload.root_name.strip(),
+                 UUID(identity.auth_user_id), UUID(identity.session_id), identity.issuer, totp, request_id)).fetchone()
+            if row is None or row[0] != payload.tenant_id:
+                raise DatabaseUnavailable('customer creation returned no receipt')
+            return row[0]
+    except psycopg.errors.UniqueViolation as exc:
+        raise CustomerConflict from exc
+    except psycopg.errors.InsufficientPrivilege as exc:
+        raise CustomerPreparationDenied from exc
+    except psycopg.Error as exc:
+        raise DatabaseUnavailable('customer creation unavailable') from exc
+
+
+def confirm_administrator(supabase_url: str, dsn: str, identity: AuthenticatedIdentity,
+                          request_id: UUID) -> dict:
+    """The target account confirms its own prepared administrator assignment."""
+    totp = _totp(identity)
+    try:
+        with _dedicated(supabase_url, dsn) as conn:
+            row = conn.execute('SELECT * FROM bri.confirm_customer_administrator(%s,%s,%s,%s)',
+                (UUID(identity.auth_user_id), identity.issuer, totp, request_id)).fetchone()
+            if row is None:
+                raise DatabaseUnavailable('administrator confirmation returned no receipt')
+            return {'tenant_id': row[0], 'first_confirmation': bool(row[2]), 'eligible_for_minutes': 15}
+    except psycopg.errors.InsufficientPrivilege as exc:
+        raise CustomerPreparationDenied from exc
+    except psycopg.Error as exc:
+        raise DatabaseUnavailable('administrator confirmation unavailable') from exc
+
+
+def activate_customer(supabase_url: str, dsn: str, identity: AuthenticatedIdentity,
+                      customer: str, request_id: UUID) -> None:
+    totp = _totp(identity)
+    try:
+        with _dedicated(supabase_url, dsn) as conn:
+            conn.execute('SELECT bri.activate_platform_customer(%s,%s,%s,%s,%s,%s)',
+                (customer, UUID(identity.auth_user_id), UUID(identity.session_id), identity.issuer, totp, request_id))
+    except psycopg.errors.CheckViolation as exc:
+        raise CustomerConflict from exc
+    except psycopg.errors.InsufficientPrivilege as exc:
+        raise CustomerPreparationDenied from exc
+    except psycopg.Error as exc:
+        raise DatabaseUnavailable('customer activation unavailable') from exc

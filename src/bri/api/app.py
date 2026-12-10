@@ -6,6 +6,7 @@ import json
 import ipaddress
 import logging
 import os
+import re
 import time
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -18,7 +19,8 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 from uuid import UUID
-from bri.api.customer_administration import CustomerPreparationDenied, InitialAdminPreparation, prepare_initial_admins
+from bri.api.customer_administration import (CustomerConflict, CustomerCreation, CustomerPreparationDenied,
+    InitialAdminPreparation, activate_customer, confirm_administrator, create_customer, prepare_initial_admins)
 from pydantic import BaseModel, ConfigDict, Field
 
 from bri.access.policy import Principal, Resource, is_authorized
@@ -1012,6 +1014,59 @@ def create_app(
             raise HTTPException(status_code=403, detail='Customer administrator preparation denied') from exc
         return JSONResponse(status_code=201, headers={'Cache-Control': 'no-store'},
                             content={'status': 'pending', 'principal_ids': [str(p) for p in principals]})
+
+    def lifecycle_dsn() -> str:
+        dsn = os.environ.get('BRI_CUSTOMER_ADMIN_DATABASE_URL')
+        if os.environ.get('BRI_CUSTOMER_LIFECYCLE') != 'qualified' or not dsn:
+            raise HTTPException(status_code=404, detail='Customer lifecycle is not enabled')
+        return dsn
+
+    @app.post('/v1/platform/customers', status_code=201, tags=['identity'])
+    async def create_platform_customer(request: Request, payload: CustomerCreation,
+                                       authorization: str | None = Header(default=None),
+                                       x_dev_identity: str | None = Header(default=None, alias='X-Dev-Identity')) -> JSONResponse:
+        dsn = lifecycle_dsn()
+        identity = await verify_remote_identity(request, authorization, x_dev_identity, typed=True)
+        try:
+            tenant = await run_in_threadpool(create_customer, active_settings.supabase_url, dsn, identity,
+                                             payload, UUID(str(request.state.request_id)))
+        except CustomerConflict as exc:
+            raise HTTPException(status_code=409, detail='Customer already exists') from exc
+        except CustomerPreparationDenied as exc:
+            raise HTTPException(status_code=403, detail='Customer creation denied') from exc
+        # The creator's new customer-root authority ends their current sessions by design.
+        return JSONResponse(status_code=201, headers={'Cache-Control': 'no-store'},
+                            content={'tenant_id': tenant, 'status': 'created', 'reauthentication_required': True})
+
+    @app.post('/v1/platform/customers/{customer}/activation', tags=['identity'])
+    async def activate_platform_customer(request: Request, customer: str,
+                                         authorization: str | None = Header(default=None),
+                                         x_dev_identity: str | None = Header(default=None, alias='X-Dev-Identity')) -> JSONResponse:
+        dsn = lifecycle_dsn()
+        if not re.fullmatch(r'tenant-[a-z0-9][a-z0-9-]{1,58}[a-z0-9]', customer):
+            raise HTTPException(status_code=404, detail='Customer not found')
+        identity = await verify_remote_identity(request, authorization, x_dev_identity, typed=True)
+        try:
+            await run_in_threadpool(activate_customer, active_settings.supabase_url, dsn, identity,
+                                    customer, UUID(str(request.state.request_id)))
+        except CustomerConflict as exc:
+            raise HTTPException(status_code=409, detail='At least two eligible customer administrators are required') from exc
+        except CustomerPreparationDenied as exc:
+            raise HTTPException(status_code=403, detail='Customer activation denied') from exc
+        return JSONResponse(headers={'Cache-Control': 'no-store'}, content={'tenant_id': customer, 'status': 'activated'})
+
+    @app.post('/v1/customer-administrator/confirmation', tags=['identity'])
+    async def confirm_customer_administrator(request: Request,
+                                             authorization: str | None = Header(default=None),
+                                             x_dev_identity: str | None = Header(default=None, alias='X-Dev-Identity')) -> JSONResponse:
+        dsn = lifecycle_dsn()
+        identity = await verify_remote_identity(request, authorization, x_dev_identity, typed=True)
+        try:
+            receipt = await run_in_threadpool(confirm_administrator, active_settings.supabase_url, dsn, identity,
+                                              UUID(str(request.state.request_id)))
+        except CustomerPreparationDenied as exc:
+            raise HTTPException(status_code=403, detail='Administrator confirmation denied') from exc
+        return JSONResponse(headers={'Cache-Control': 'no-store'}, content=receipt)
 
     @app.get("/v1/me/tenants", tags=["identity"], summary="List the caller's explicitly active BRI tenant memberships")
     def my_tenants(principal: Principal = Depends(current_principal)) -> dict[str, list[str]]:
