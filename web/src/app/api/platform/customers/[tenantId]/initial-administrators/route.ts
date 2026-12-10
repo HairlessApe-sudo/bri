@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { BackendRequestError, assertNoSpoofedIdentityHeaders, assertSameOriginMutation, customerAdministrationUrl, readProxySessionToken } from '@/lib/backend-proxy.mjs';
+import { BackendRequestError, assertNoSpoofedIdentityHeaders, assertSameOriginMutation, customerAdministrationUrl, edgeHeaders, readProxySessionToken } from '@/lib/backend-proxy.mjs';
 import { MAX_PREPARATION_BODY, PreparationInputError, isPreparationTenant, parsePreparationPayload, parsePreparationReceipt, preparationEnabled, preparationOutcomeForStatus, preparationOutcomes } from '@/lib/customer-admin-client.mjs';
 import { createSupabaseServerClient } from '@/lib/supabase/server';
 
@@ -31,7 +31,7 @@ export async function POST(request: Request, context: Context) {
     if (!token) return reply('session', 401);
     const upstream = await fetch(customerAdministrationUrl(tenantId), {
       method: 'POST', cache: 'no-store', redirect: 'manual', signal: AbortSignal.timeout(15000),
-      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      headers: { ...edgeHeaders(), authorization: `Bearer ${token}`, 'content-type': 'application/json' },
       body: JSON.stringify(payload),
     });
     if (upstream.status === 201) {

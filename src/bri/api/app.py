@@ -5,6 +5,7 @@ import hashlib
 import json
 import ipaddress
 import logging
+import hmac
 import os
 import re
 import time
@@ -656,6 +657,22 @@ def create_app(
             elapsed_ms,
         )
         return response
+
+    # Hosted edge gate: the API answers only the BRI web server (shared secret
+    # header), except liveness/readiness for the platform health check. Fails
+    # closed at startup in the hosted environment if the secret is absent.
+    edge_token = os.environ.get("BRI_API_EDGE_TOKEN", "")
+    if (os.environ.get("BRI_ENVIRONMENT") == "hosted-development" and active_settings.auth_mode == "supabase"
+            and len(edge_token) < 32):
+        raise RuntimeError("BRI_API_EDGE_TOKEN (>= 32 characters) is required in the hosted environment")
+
+    @app.middleware("http")
+    async def edge_gate(request: Request, call_next):
+        if edge_token and request.url.path not in {"/live", "/ready"}:
+            supplied = request.headers.get("x-bri-edge-token", "")
+            if not hmac.compare_digest(supplied.encode(), edge_token.encode()):
+                return JSONResponse({"detail": "Not Found"}, status_code=404, headers={"Cache-Control": "no-store"})
+        return await call_next(request)
 
     @app.exception_handler(DatabaseUnavailable)
     async def database_unavailable_handler(request: Request, exc: DatabaseUnavailable) -> JSONResponse:

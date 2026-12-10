@@ -11,3 +11,6 @@
 **/__pycache__/
 **/*.pyc
 **/.env*
+!scripts/
+!scripts/demo05/
+!scripts/demo05/worker.py

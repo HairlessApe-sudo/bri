@@ -39,6 +39,27 @@ if os.environ.get('BRI_DEMO05_HOSTED_INGESTION_ENABLED') == 'true':
     app = HostedAssembly()
 
 
+# The edge gate is also enforced inside the native app; repeat it at the outermost
+# layer so assembled routes (held ingestion) can never bypass it.
+_EDGE_TOKEN = os.environ.get('BRI_API_EDGE_TOKEN', '')
+if _EDGE_TOKEN:
+    import hmac
+    _inner = app
+
+    class EdgeGate:
+        async def __call__(self, scope, receive, send):
+            if scope['type'] == 'http' and scope.get('path') not in ('/live', '/ready'):
+                supplied = dict(scope.get('headers') or []).get(b'x-bri-edge-token', b'')
+                if not hmac.compare_digest(supplied, _EDGE_TOKEN.encode()):
+                    await send({'type': 'http.response.start', 'status': 404,
+                                'headers': [(b'content-type', b'application/json'), (b'cache-control', b'no-store')]})
+                    await send({'type': 'http.response.body', 'body': b'{"detail":"Not Found"}'})
+                    return
+            await _inner(scope, receive, send)
+
+    app = EdgeGate()
+
+
 def main() -> None:
     host, port = resolve_server_bind(os.environ)
     if (os.environ.get('BRI_DEMO05_HOSTED_INGESTION_ENABLED') == 'true'

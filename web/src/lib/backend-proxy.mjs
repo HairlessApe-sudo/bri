@@ -41,6 +41,17 @@ function isCanonicalCsvRead(path, pathname) {
   return LEGACY_CSV_SOURCE.test(path) && (pathname === undefined || pathname === `/api/bri${path}`);
 }
 
+// Shared secret proving to the hosted API that the request comes from this web
+// server. Server-only (never NEXT_PUBLIC_); the API refuses everything except
+// /live and /ready without it.
+/** @returns {Record<string, string>} */
+export function edgeHeaders(env = process.env) {
+  const token = env.BRI_API_EDGE_TOKEN;
+  if (!token) return {};
+  if (typeof token !== 'string' || !/^[A-Za-z0-9_-]{32,256}$/.test(token)) throw new Error('BRI_API_EDGE_TOKEN is malformed');
+  return { 'x-bri-edge-token': token };
+}
+
 function backendOrigin(env, mode) {
   const fallback = mode === 'synthetic' ? 'http://127.0.0.1:8000' : '';
   const origin = env.BRI_API_ORIGIN || fallback;
@@ -178,7 +189,7 @@ function makeBackendRequest({ normalized, params }, env, mode, accessToken) {
   if (!normalized.startsWith('/health') && (!accessToken || typeof accessToken !== 'string' || accessToken.length > 16_384 || !/^[A-Za-z0-9._-]+$/.test(accessToken))) {
     throw new BackendRequestError('Authentication required', 401);
   }
-  const headers = new Map();
+  const headers = new Map(Object.entries(edgeHeaders(env)));
   if (accessToken) headers.set('authorization', `Bearer ${accessToken}`);
   return { url: target.toString(), headers };
 }

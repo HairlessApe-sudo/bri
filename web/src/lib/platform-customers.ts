@@ -1,5 +1,6 @@
 import 'server-only';
 import { customerDirectory, findCustomer } from './customer-administration.mjs';
+import { edgeHeaders } from './backend-proxy.mjs';
 
 export const directoryEnabled = () => process.env.BRI_UI_CUSTOMER_DIRECTORY === 'qualified';
 type Context = Parameters<typeof customerDirectory>[0];
@@ -18,7 +19,7 @@ export async function platformCustomers(context: Context, token: string, id?: st
   const tenant = id === 'noordlicht' ? 'tenant-synth-noordlicht' : id;
   if (tenant && !/^tenant-[a-z0-9][a-z0-9-]{1,60}$/.test(tenant)) return [];
   const res = await fetch(new URL('/v1/platform/customers' + (tenant ? '/' + tenant : ''), base), {
-    headers: { authorization: `Bearer ${token}` }, redirect: 'manual', cache: 'no-store', signal: AbortSignal.timeout(8000),
+    headers: { ...edgeHeaders(), authorization: `Bearer ${token}` }, redirect: 'manual', cache: 'no-store', signal: AbortSignal.timeout(8000),
   });
   if (tenant && res.status === 404) return [];
   if (!res.ok) throw new Error('Customer directory unavailable');
