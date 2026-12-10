@@ -77,10 +77,10 @@ test('initial administrator preparation requires the floor and separate accounts
 test('pending integration endpoints are not forwarded by the browser proxy', async () => {
   const env = { BRI_UI_AUTH_MODE: 'supabase', BRI_API_ORIGIN: 'https://api.example.test' };
   const origin = 'https://ui.example.test';
-  const pending = customerAdministrationContract.filter(entry => entry.state === 'awaiting-backend');
-  assert.ok(pending.length >= 4);
+  const pending = customerAdministrationContract.filter(entry => entry.state !== 'available');
+  assert.ok(pending.length >= 5);
   for (const entry of pending) {
-    const path = entry.path.replace('{customer_id}', 'noordlicht');
+    const path = entry.path.replace('{customer_id}', 'noordlicht').replace('{tenant_id}', 'tenant-synth-noordlicht');
     const request = new Request(`${origin}/api/bri${path}`, { method: entry.method, headers: { origin }, ...(entry.method === 'POST' ? { body: '{}', duplex: 'half' } : {}) });
     await assert.rejects(prepareProxyRequest(request, path, env, async () => 'signed.token'), error => error.status >= 400, `${entry.method} ${path}`);
   }

@@ -33,3 +33,11 @@
 .outcome-success{border:1px solid #cfe3d6;background:#eef6f1;color:#2f5f45}
 .outcome-error{border:1px solid #ecc9c0;background:#fcf3f0;color:#7d3d33}
 .outcome-panel p{margin:0 0 4px}
+.lifecycle-steps{list-style:none;counter-reset:step;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:0;margin:0 0 16px;padding:0;border:1px solid #e6ebe6;background:white}
+.lifecycle-steps li{counter-increment:step;padding:11px 12px;font-size:10px;color:#7c8982;border-right:1px solid #e6ebe6;line-height:1.4}
+.lifecycle-steps li:last-child{border-right:0}
+.lifecycle-steps li::before{content:counter(step);display:inline-grid;place-items:center;width:18px;height:18px;border-radius:50%;border:1px solid #cfd8d2;margin-right:7px;font-size:9px;font-weight:700}
+.lifecycle-steps li.done{color:#2f5f45;background:#f2f8f4}
+.lifecycle-steps li.done::before{content:'✓';background:#3d7656;border-color:#3d7656;color:white}
+.activation-control{margin-top:14px}
+@media(max-width:650px){.lifecycle-steps{grid-template-columns:1fr 1fr}.lifecycle-steps li:nth-child(2){border-right:0}.lifecycle-steps li:nth-child(-n+2){border-bottom:1px solid #e6ebe6}}

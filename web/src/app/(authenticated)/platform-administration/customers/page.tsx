@@ -12,7 +12,7 @@ export default async function CustomersPage() {
   return <>
     <header className="page-heading"><div><p className="eyebrow">PLATFORM ADMINISTRATION / CUSTOMERS</p>
       <h1>Customers</h1><p className="lede">Customers whose status BRI reports to your verified platform session. Platform authority does not grant access to customer records.</p></div>
-      <div className="page-actions"><a className="solid-link" href="/platform-administration/customers/new">Prepare new customer →</a></div></header>
+      <div className="page-actions"><a className="solid-link" href="/platform-administration/customers/new">Create customer →</a></div></header>
     <section className="content-panel" aria-labelledby="customer-list-title">
       <div className="panel-toolbar"><div><p className="section-kicker">LIVE · READ FRESH ON EACH VISIT</p><h2 id="customer-list-title">Customer directory</h2></div><span className="count-pill">{customers.length} reported</span></div>
       <CustomerDirectoryTable customers={customers} />

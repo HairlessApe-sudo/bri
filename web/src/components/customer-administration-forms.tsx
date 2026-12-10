@@ -4,16 +4,9 @@ import { useState, type FormEvent } from 'react';
 import { useRouter } from 'next/navigation';
 import './customer-administration.css';
 import {
-  contractEntry, customerKinds, onboardingDraftDocument, validateCustomerDraft,
+  contractEntry,
 } from '@/lib/customer-administration.mjs';
-import { parsePreparationPayload, preparationOutcomes, type PreparationOutcome, type PreparationPayload } from '@/lib/customer-admin-client.mjs';
-
-function downloadJson(name: string, value: unknown) {
-  const url = URL.createObjectURL(new Blob([JSON.stringify(value, null, 2)], { type: 'application/json' }));
-  const link = document.createElement('a');
-  link.href = url; link.download = name; link.click();
-  setTimeout(() => URL.revokeObjectURL(url), 0);
-}
+import { lifecycleOutcomes, parseCreationPayload, parsePreparationPayload, preparationOutcomes, type CreationPayload, type LifecycleOutcome, type PreparationOutcome, type PreparationPayload } from '@/lib/customer-admin-client.mjs';
 
 function Field({ id, label, error, hint, children }: { id: string; label: string; error?: string; hint?: string; children: React.ReactNode }) {
   return <label className="admin-field" htmlFor={id}>{label}{children}
@@ -29,40 +22,137 @@ function Unavailable({ capability }: { capability: string }) {
   </div>;
 }
 
-export function CustomerCreationForm() {
-  const [values, setValues] = useState({ displayName: '', slug: '', kind: 'customer', primaryContactEmail: '' });
-  const [errors, setErrors] = useState<Record<string, string>>({});
-  const [draft, setDraft] = useState<ReturnType<typeof onboardingDraftDocument> | null>(null);
+type LifecycleResponse = { outcome: LifecycleOutcome; detail: string; field?: string; message?: string; receipt?: Record<string, unknown> };
+
+async function postLifecycle(url: string, body?: unknown): Promise<{ status: number; body: LifecycleResponse | null }> {
+  const response = await fetch(url, { method: 'POST', credentials: 'same-origin',
+    ...(body === undefined ? {} : { headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }) });
+  let parsed: LifecycleResponse | null = null;
+  try { parsed = await response.json(); } catch { parsed = null; }
+  return { status: response.status, body: parsed };
+}
+
+function Outcome({ result, success }: { result: LifecycleResponse; success: LifecycleOutcome }) {
+  const ok = result.outcome === success;
+  return <div className={ok ? 'outcome-panel outcome-success' : 'outcome-panel outcome-error'} role={ok ? 'status' : 'alert'}>
+    <p><strong>{ok ? 'Done (server confirmed).' : 'Not completed.'}</strong> {result.message ?? result.detail}</p>
+  </div>;
+}
+
+const SECTORS = [['municipality', 'Municipality'], ['internal-development', 'Internal development'], ['public-sector', 'Other public sector']] as const;
+
+export function CustomerCreationForm({ enabled }: { enabled: boolean }) {
+  const [values, setValues] = useState({ displayName: '', slug: '', sector: 'municipality', rootName: '' });
+  const [fieldError, setFieldError] = useState<{ field?: string; message: string } | null>(null);
+  const [confirming, setConfirming] = useState<CreationPayload | null>(null);
+  const [pending, setPending] = useState(false);
+  const [result, setResult] = useState<LifecycleResponse | null>(null);
+  const entry = contractEntry('customer-create');
   const set = (key: keyof typeof values) => (event: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => {
-    setValues(previous => ({ ...previous, [key]: event.target.value })); setDraft(null);
+    setValues(previous => ({ ...previous, [key]: event.target.value })); setConfirming(null); setResult(null); setFieldError(null);
   };
-  function prepare(event: FormEvent) {
+  const payload = () => ({ tenant_id: `tenant-${values.slug.trim().toLowerCase()}`, display_name: values.displayName,
+    sector: values.sector, root_name: values.rootName.trim() || values.displayName });
+  function review(event: FormEvent) {
     event.preventDefault();
-    const result = validateCustomerDraft(values);
-    setErrors(result.errors);
-    setDraft(result.ok ? onboardingDraftDocument({ customer: result.draft }) : null);
+    try { setConfirming(parseCreationPayload(payload())); }
+    catch (error) { setFieldError({ field: (error as { field?: string }).field, message: (error as Error).message }); }
   }
-  const invalid = (key: string) => (errors[key] ? true : undefined);
+  async function submit() {
+    if (!confirming || pending) return;
+    setPending(true); setResult(null);
+    try {
+      const { status, body } = await postLifecycle('/api/platform/customers', confirming);
+      const verified = status === 201 && body?.outcome === 'created' && (body.receipt as { tenantId?: string } | undefined)?.tenantId === confirming.tenant_id;
+      setResult(verified ? body! : { outcome: body?.outcome && body.outcome !== 'created' ? body.outcome : 'unavailable', detail: lifecycleOutcomes[body?.outcome && body.outcome !== 'created' ? body.outcome : 'unavailable'], field: body?.field, message: body?.message });
+      if (verified) setConfirming(null);
+    } catch { setResult({ outcome: 'unavailable', detail: lifecycleOutcomes.unavailable }); }
+    finally { setPending(false); }
+  }
+  const err = (field: string) => fieldError?.field === field ? fieldError.message : undefined;
+  const created = result?.outcome === 'created' ? (result.receipt as { tenantId: string }).tenantId : null;
   return <>
-    <Unavailable capability="customer-create" />
-    <form className="admin-form" onSubmit={prepare} noValidate>
-      <fieldset><legend>Customer</legend>
-        <Field id="customer-name" label="Customer name" error={errors.displayName}><input id="customer-name" value={values.displayName} onChange={set('displayName')} maxLength={120} aria-invalid={invalid('displayName')} placeholder="Gemeente Noordlicht" /></Field>
-        <Field id="customer-slug" label="Customer identifier" error={errors.slug} hint={values.slug ? `Proposed tenant: tenant-${values.slug.trim().toLowerCase()}` : 'Lowercase, used for the proposed tenant identifier.'}><input id="customer-slug" value={values.slug} onChange={set('slug')} maxLength={40} aria-invalid={invalid('slug')} placeholder="black-raven-studios" /></Field>
-        <Field id="customer-kind" label="Customer type" error={errors.kind}><select id="customer-kind" value={values.kind} onChange={set('kind')} aria-invalid={invalid('kind')}>{Object.entries(customerKinds).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></Field>
-        <Field id="customer-contact" label="Primary contact email" error={errors.primaryContactEmail} hint="Contact for onboarding coordination. Not an invitation and not an administrator account."><input id="customer-contact" type="email" value={values.primaryContactEmail} onChange={set('primaryContactEmail')} maxLength={254} aria-invalid={invalid('primaryContactEmail')} /></Field>
+    {!enabled && <div className="integration-note" role="note">
+      <p><strong>Held in this environment.</strong> {lifecycleOutcomes.held} The form validates input but does not send it.</p>
+      <p className="mono">{entry.method} {entry.path}</p></div>}
+    {created ? <div className="outcome-panel outcome-success" role="status">
+        <p><strong>Customer created (server confirmed): <span className="mono">{created}</span>.</strong> {lifecycleOutcomes.created}</p>
+        <p>Next: invite the two administrator accounts, then prepare them on the customer’s page.</p>
+        <p><a className="text-link" href={`/platform-administration/customers/${encodeURIComponent(created)}`}>Open the customer (sign in again if asked) →</a></p></div>
+    : <form className="admin-form" onSubmit={review} noValidate aria-busy={pending}>
+      <fieldset disabled={pending}><legend>Customer</legend>
+        <Field id="customer-name" label="Customer name" error={err('display_name')}><input id="customer-name" value={values.displayName} onChange={set('displayName')} maxLength={120} aria-invalid={err('display_name') ? true : undefined} placeholder="Gemeente Noordlicht" /></Field>
+        <Field id="customer-slug" label="Customer identifier" error={err('tenant_id')} hint={`Tenant: tenant-${values.slug.trim().toLowerCase() || '…'} · cannot be changed later`}><input id="customer-slug" className="mono" value={values.slug} onChange={set('slug')} maxLength={50} aria-invalid={err('tenant_id') ? true : undefined} placeholder="black-raven-studios" autoComplete="off" spellCheck={false} /></Field>
+        <Field id="customer-sector" label="Sector" error={err('sector')}><select id="customer-sector" value={values.sector} onChange={set('sector')}>{SECTORS.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></Field>
+        <Field id="customer-root" label="Organisation root name" error={err('root_name')} hint="Top of the customer’s organisational structure. Defaults to the customer name."><input id="customer-root" value={values.rootName} onChange={set('rootName')} maxLength={120} placeholder={values.displayName || 'Gemeente Noordlicht'} /></Field>
       </fieldset>
+      {fieldError && !fieldError.field && <p className="field-error" role="alert">{fieldError.message}</p>}
+      <p className="field-hint">Creates the customer with exactly one organisational root and a minimum of two customer administrators. Your platform authority covers administration of this customer only; it does not grant access to its knowledge. Requires authenticator verification within the last 15 minutes.</p>
+      <div className="admin-form-actions"><button className="admin-button" type="submit" disabled={!enabled || pending}>Review customer</button></div>
+    </form>}
+    {confirming && enabled && !created && <div className="confirm-panel" role="alertdialog" aria-modal="false" aria-labelledby="confirm-create-title">
+      <h3 id="confirm-create-title">Create {confirming.display_name}?</h3>
+      <p>Tenant <span className="mono">{confirming.tenant_id}</span> · sector {confirming.sector} · root “{confirming.root_name}”. This is audited and cannot be undone from the interface. Your current session will end because your platform authority changes; you will sign in again.</p>
       <div className="admin-form-actions">
-        <button className="admin-button" type="submit">Validate and prepare draft</button>
-        <button className="admin-button secondary" type="button" disabled title="Awaiting backend integration">Create customer</button>
-      </div>
-    </form>
-    {draft && <div className="draft-result" role="status">
-      <p><strong>Draft prepared, not submitted.</strong> No customer exists until a supported backend operation creates it.</p>
-      <div className="export-row"><button type="button" onClick={() => downloadJson(`bri-customer-draft-${draft.customer?.slug}.json`, draft)}>Download review draft (JSON)</button></div>
-      <pre>{JSON.stringify(draft, null, 2)}</pre>
+        <button className="admin-button" type="button" onClick={() => void submit()} disabled={pending} autoFocus>{pending ? 'Creating…' : 'Create customer'}</button>
+        <button className="admin-button secondary" type="button" onClick={() => setConfirming(null)} disabled={pending}>Cancel</button></div>
     </div>}
+    {result && result.outcome !== 'created' && <Outcome result={result} success="created" />}
   </>;
+}
+
+export function ActivationControl({ customer }: { customer: { name: string; tenantId: string } }) {
+  const router = useRouter();
+  const [confirming, setConfirming] = useState(false);
+  const [pending, setPending] = useState(false);
+  const [result, setResult] = useState<LifecycleResponse | null>(null);
+  async function submit() {
+    setPending(true); setResult(null);
+    try {
+      const { status, body } = await postLifecycle(`/api/platform/customers/${encodeURIComponent(customer.tenantId)}/activation`);
+      const verified = status === 200 && body?.outcome === 'activated' && (body.receipt as { tenantId?: string } | undefined)?.tenantId === customer.tenantId;
+      const outcome: LifecycleOutcome = verified ? 'activated' : body?.outcome && body.outcome !== 'activated' ? body.outcome : 'unavailable';
+      setResult({ outcome, detail: lifecycleOutcomes[outcome] });
+      setConfirming(false);
+      if (verified) router.refresh();
+    } catch { setResult({ outcome: 'unavailable', detail: lifecycleOutcomes.unavailable }); }
+    finally { setPending(false); }
+  }
+  return <div className="activation-control">
+    {!confirming && <button className="admin-button" type="button" onClick={() => { setConfirming(true); setResult(null); }}>Activate {customer.name}…</button>}
+    {confirming && <div className="confirm-panel" role="alertdialog" aria-modal="false" aria-labelledby="confirm-activate-title">
+      <h3 id="confirm-activate-title">Activate {customer.name}?</h3>
+      <p>Activation is one-way and audited. BRI checks again, at this moment, that at least two customer administrators confirmed their access within the last 15 minutes. Activation does not grant you or anyone knowledge access.</p>
+      <div className="admin-form-actions">
+        <button className="admin-button" type="button" onClick={() => void submit()} disabled={pending} autoFocus>{pending ? 'Activating…' : 'Activate customer'}</button>
+        <button className="admin-button secondary" type="button" onClick={() => setConfirming(false)} disabled={pending}>Cancel</button></div>
+    </div>}
+    {result && <Outcome result={result} success="activated" />}
+  </div>;
+}
+
+export function AdministratorConfirmation({ enabled }: { enabled: boolean }) {
+  const [pending, setPending] = useState(false);
+  const [result, setResult] = useState<(LifecycleResponse & { tenantId?: string; first?: boolean }) | null>(null);
+  async function submit() {
+    setPending(true); setResult(null);
+    try {
+      const { status, body } = await postLifecycle('/api/customer-administrator/confirmation');
+      const receipt = body?.receipt as { tenantId?: string; firstConfirmation?: boolean } | undefined;
+      const verified = status === 200 && body?.outcome === 'confirmed' && typeof receipt?.tenantId === 'string';
+      const outcome: LifecycleOutcome = verified ? 'confirmed' : body?.outcome && body.outcome !== 'confirmed' ? body.outcome : 'unavailable';
+      setResult({ outcome, detail: lifecycleOutcomes[outcome], tenantId: receipt?.tenantId, first: receipt?.firstConfirmation });
+    } catch { setResult({ outcome: 'unavailable', detail: lifecycleOutcomes.unavailable }); }
+    finally { setPending(false); }
+  }
+  if (!enabled) return <p className="field-hint" role="note">{lifecycleOutcomes.held}</p>;
+  return <div>
+    <button className="admin-button" type="button" onClick={() => void submit()} disabled={pending}>{pending ? 'Confirming…' : 'Confirm my administrator access'}</button>
+    {result && <div className={result.outcome === 'confirmed' ? 'outcome-panel outcome-success' : 'outcome-panel outcome-error'} role={result.outcome === 'confirmed' ? 'status' : 'alert'}>
+      <p><strong>{result.outcome === 'confirmed' ? (result.first ? 'Administrator access confirmed.' : 'Eligibility refreshed.') : 'Not confirmed.'}</strong> {result.detail}</p>
+      {result.outcome === 'confirmed' && <p>Customer <span className="mono">{result.tenantId}</span>. If the customer is already active, continue to <a href="/">your workspace</a>.</p>}
+    </div>}
+  </div>;
 }
 
 type PreparationResponse = { outcome: PreparationOutcome; detail: string; field?: string; message?: string; receipt?: { status: 'pending'; principalIds: string[] } };

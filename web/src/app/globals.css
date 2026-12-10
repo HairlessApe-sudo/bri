@@ -85,3 +85,4 @@ nav[aria-label="Knowledge sections"] a[aria-current=page]{color:var(--forest);fo
 nav[aria-label="Knowledge sections"] [aria-disabled=true]{color:#a3aea8}
 @media(max-width:650px){.intelligence-form details dl{grid-template-columns:1fr}nav[aria-label="Knowledge sections"]{flex-wrap:wrap;gap:12px}}
 .availability-note{font-size:11px;color:#6f7d76;background:#f6f7f3;border:1px solid #e6e9e3;padding:9px 12px;margin:0 0 14px;max-width:760px;line-height:1.55}
+.auth-callout{margin:14px 0 0;padding:10px 12px;border:1px solid #cfe3d6;background:#f2f8f4;font-size:12px}.auth-callout a{color:var(--forest);font-weight:600}

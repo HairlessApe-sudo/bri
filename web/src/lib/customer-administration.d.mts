@@ -5,7 +5,7 @@ export type CustomerRow = {
   activation: string; eligibility: string; activationLabel: string; eligibilityLabel: string; source: string;
 };
 export type ReadinessCheck = { id: string; label: string; state: CheckState; detail: string };
-export type Readiness = { state: 'activated' | 'awaiting-integration' | 'blocked' | 'unknown'; summary: string; checks: ReadinessCheck[] };
+export type Readiness = { state: 'activated' | 'ready' | 'awaiting-integration' | 'blocked' | 'unknown'; summary: string; checks: ReadinessCheck[] };
 export type CustomerDraft = { displayName: string; slug: string; kind: string; primaryContactEmail: string; proposedTenantId: string };
 export type FieldErrors = Record<string, string>;
 export type Nomination = { displayName: string; email: string };
@@ -23,7 +23,7 @@ export const customerKinds: Readonly<Record<string, string>>;
 export function contractEntry(id: string): ContractEntry;
 export function customerDirectory(context: unknown): CustomerRow[];
 export function findCustomer(context: unknown, id: string): CustomerRow | null;
-export function activationReadiness(customer: CustomerRow | null): Readiness;
+export function activationReadiness(customer: CustomerRow | null, options?: { operationAvailable?: boolean }): Readiness;
 export function validateCustomerDraft(input: unknown): { ok: boolean; errors: FieldErrors; draft: CustomerDraft };
 export function validateAdministratorNominations(list: unknown): { ok: boolean; errors: FieldErrors[]; form: string; nominations: Nomination[] };
 export function onboardingDraftDocument(input: { customer?: Record<string, unknown> | null; administrators?: Nomination[]; preparedAt?: string }): OnboardingDraft;

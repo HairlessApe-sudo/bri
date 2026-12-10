@@ -71,3 +71,63 @@ export function preparationOutcomeForStatus(status) {
   if (status === 400 || status === 422) return 'invalid';
   return 'unavailable';
 }
+
+// --- Customer lifecycle (create, activate, administrator self-confirmation) ---
+// Held unless BRI_UI_CUSTOMER_LIFECYCLE=qualified; the API has its own gate.
+export const LIFECYCLE_FLAG = 'BRI_UI_CUSTOMER_LIFECYCLE';
+export function lifecycleEnabled(env = process.env) { return env[LIFECYCLE_FLAG] === 'qualified'; }
+
+const NAME_TEXT = /^[^\x00-\x1f\x7f]{2,120}$/;
+const SECTOR_TEXT = /^[^\x00-\x1f\x7f]{2,60}$/;
+export function parseCreationPayload(value) {
+  if (!keysExactly(value, ['tenant_id', 'display_name', 'sector', 'root_name'])) throw new PreparationInputError('Unexpected customer fields');
+  const out = {
+    tenant_id: typeof value.tenant_id === 'string' ? value.tenant_id.trim() : '',
+    display_name: typeof value.display_name === 'string' ? value.display_name.trim() : '',
+    sector: typeof value.sector === 'string' ? value.sector.trim() : '',
+    root_name: typeof value.root_name === 'string' ? value.root_name.trim() : '',
+  };
+  if (!isPreparationTenant(out.tenant_id) || out.tenant_id.includes('--')) throw new PreparationInputError('Use 4–60 lowercase letters, digits or single hyphens.', 'tenant_id');
+  if (!NAME_TEXT.test(out.display_name)) throw new PreparationInputError('Enter a name of 2 to 120 characters.', 'display_name');
+  if (!SECTOR_TEXT.test(out.sector)) throw new PreparationInputError('Enter a sector of 2 to 60 characters.', 'sector');
+  if (!NAME_TEXT.test(out.root_name)) throw new PreparationInputError('Enter the organisation root name (2 to 120 characters).', 'root_name');
+  return out;
+}
+
+export function parseCreationReceipt(status, body, tenant) {
+  return status === 201 && keysExactly(body, ['tenant_id', 'status', 'reauthentication_required'])
+    && body.tenant_id === tenant && body.status === 'created' && body.reauthentication_required === true
+    ? { tenantId: tenant, reauthenticationRequired: true } : null;
+}
+export function parseActivationReceipt(status, body, tenant) {
+  return status === 200 && keysExactly(body, ['tenant_id', 'status']) && body.tenant_id === tenant && body.status === 'activated'
+    ? { tenantId: tenant } : null;
+}
+export function parseConfirmationReceipt(status, body) {
+  return status === 200 && keysExactly(body, ['tenant_id', 'first_confirmation', 'eligible_for_minutes'])
+    && isPreparationTenant(body.tenant_id) && typeof body.first_confirmation === 'boolean' && body.eligible_for_minutes === 15
+    ? { tenantId: body.tenant_id, firstConfirmation: body.first_confirmation } : null;
+}
+
+export const lifecycleOutcomes = Object.freeze({
+  created: 'Customer created with its organisational root and a two-administrator policy. For security, your current session ended because your platform authority changed. Sign in again to continue.',
+  activated: 'Customer activated. Its administrators can now enter the customer workspace; knowledge access still requires explicit grants.',
+  confirmed: 'Administrator access confirmed. You count as an eligible administrator for the next 15 minutes; the platform administrator can activate the customer in that window.',
+  conflict: 'Not possible in the current state.',
+  'below-minimum': 'At least two eligible customer administrators are required. Both must have confirmed their access within the last 15 minutes.',
+  held: 'Customer lifecycle operations are held in this environment pending installation approval.',
+  'not-enabled': 'The BRI backend does not have customer lifecycle operations enabled.',
+  denied: 'Denied. Confirm your authority and verify your authenticator (TOTP) within the last 15 minutes, then try again.',
+  session: 'Your session has ended. Sign in again.',
+  invalid: 'The request was rejected as invalid.',
+  unavailable: 'BRI could not complete the request. Nothing is reported as done; check the customer status before retrying.',
+});
+
+export function lifecycleOutcomeForStatus(status, operation) {
+  if (status === 401) return 'session';
+  if (status === 403) return 'denied';
+  if (status === 404) return 'not-enabled';
+  if (status === 409) return operation === 'activate' ? 'below-minimum' : 'conflict';
+  if (status === 400 || status === 422) return 'invalid';
+  return 'unavailable';
+}

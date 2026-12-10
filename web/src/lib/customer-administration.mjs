@@ -33,10 +33,11 @@ export const eligibilityLabels = Object.freeze({
 export const customerAdministrationContract = Object.freeze([
   { id: 'customer-directory', capability: 'Customer listing', method: 'GET', path: '/v1/platform/customers', state: 'awaiting-backend' },
   { id: 'customer-detail', capability: 'Customer details', method: 'GET', path: '/v1/platform/customers/{customer_id}', state: 'awaiting-backend' },
-  { id: 'customer-create', capability: 'Customer creation', method: 'POST', path: '/v1/platform/customers', state: 'awaiting-backend' },
+  { id: 'customer-create', capability: 'Customer creation', method: 'POST', path: '/v1/platform/customers', state: 'implemented-held', note: 'Creates the tenant, organisational root, two-administrator policy and your exact customer-root authority. Held until 0006 installation approval.' },
   { id: 'administrator-preparation', capability: 'Initial administrator preparation', method: 'POST', path: '/v1/platform/customers/{tenant_id}/initial-administrators', state: 'implemented-held', note: 'Backend operation delivered (DEMO-09). Held until the dedicated customer-administration database login is installed and qualified.' },
   { id: 'administrator-eligibility', capability: 'Administrator eligibility status', method: 'GET', path: '/v1/me/workspaces', state: 'available', note: 'Noordlicht only, via the platform workspace context.' },
-  { id: 'customer-activation', capability: 'Customer activation', method: 'POST', path: '/v1/platform/customers/{customer_id}/activation', state: 'awaiting-backend' },
+  { id: 'customer-activation', capability: 'Customer activation', method: 'POST', path: '/v1/platform/customers/{tenant_id}/activation', state: 'implemented-held', note: 'One-way; requires two administrators who confirmed within 15 minutes. Held until 0006 installation approval.' },
+  { id: 'administrator-confirmation', capability: 'Administrator self-confirmation', method: 'POST', path: '/v1/customer-administrator/confirmation', state: 'implemented-held', note: 'Performed by each prepared administrator after their own password and authenticator sign-in.' },
 ].map(Object.freeze));
 
 export function contractEntry(id) {
@@ -66,21 +67,25 @@ export function findCustomer(context, id) {
 }
 
 // Readiness is presentation only: it never authorizes or performs activation.
-export function activationReadiness(customer) {
+export function activationReadiness(customer, { operationAvailable = false } = {}) {
   if (!customer) return { state: 'unknown', summary: 'Customer status is unavailable.', checks: [] };
   const floor = customer.eligibility === 'meets-floor' ? 'met' : customer.eligibility === 'below-floor' ? 'unmet' : 'unknown';
   const checks = [
     { id: 'registered', label: 'Customer tenant exists in BRI', state: 'met', detail: `Tenant ${customer.tenantId} is reported by the platform status contract.` },
     { id: 'administrator-floor', label: `At least ${ADMINISTRATOR_FLOOR} eligible customer administrator accounts`, state: floor,
       detail: floor === 'met' ? 'Reported as meeting the floor at this check.' : floor === 'unmet' ? 'Prepare and onboard the remaining administrator accounts first.' : 'Eligibility could not be confirmed; activation must not proceed.' },
-    { id: 'activation-endpoint', label: 'Supported activation operation', state: 'pending-integration', detail: 'Awaiting the supported customer activation operation.' },
+    operationAvailable
+      ? { id: 'activation-endpoint', label: 'Supported activation operation', state: 'met', detail: 'Available to your verified platform session (requires authenticator verification within 15 minutes).' }
+      : { id: 'activation-endpoint', label: 'Supported activation operation', state: 'pending-integration', detail: 'Implemented; held in this environment until installation approval.' },
   ];
   if (customer.activation === 'activated') {
     return { state: 'activated', summary: 'This customer is already activated.', checks };
   }
-  const state = floor === 'met' ? 'awaiting-integration' : floor === 'unmet' ? 'blocked' : 'unknown';
-  const summary = state === 'awaiting-integration'
-    ? 'Prerequisites reported met. Activation stays unavailable until the backend operation is integrated.'
+  const state = floor === 'met' ? (operationAvailable ? 'ready' : 'awaiting-integration') : floor === 'unmet' ? 'blocked' : 'unknown';
+  const summary = state === 'ready'
+    ? 'Two eligible administrators are reported. Activation is available; eligibility lapses 15 minutes after each administrator confirmed.'
+    : state === 'awaiting-integration'
+    ? 'Prerequisites reported met. Activation stays unavailable until the operation is enabled in this environment.'
     : state === 'blocked' ? 'Activation is blocked: the administrator floor is not met.'
       : 'Activation readiness cannot be determined.';
   return { state, summary, checks };

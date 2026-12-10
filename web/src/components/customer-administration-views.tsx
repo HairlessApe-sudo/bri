@@ -52,16 +52,17 @@ export function EligibilityPanel({ customer, floor }: { customer: Customer; floo
   </section>;
 }
 
-export function ActivationPanel({ readiness, contract }: { readiness: Readiness; contract: ContractEntry }) {
+export function ActivationPanel({ readiness, contract, control }: { readiness: Readiness; contract: ContractEntry; control?: React.ReactNode }) {
   const tone = readiness.state === 'activated' ? 'positive' : readiness.state === 'blocked' ? 'warning' : 'pending';
-  const label = readiness.state === 'activated' ? 'Activated' : readiness.state === 'blocked' ? 'Blocked' : readiness.state === 'awaiting-integration' ? 'Awaiting integration' : 'Unknown';
+  const label = readiness.state === 'activated' ? 'Activated' : readiness.state === 'ready' ? 'Ready' : readiness.state === 'blocked' ? 'Blocked' : readiness.state === 'awaiting-integration' ? 'Held' : 'Unknown';
   return <section className="content-panel" aria-labelledby="activation-title">
     <div className="panel-toolbar"><div><p className="section-kicker">CUSTOMER ACTIVATION</p><h2 id="activation-title">Activation</h2></div><StatusPill tone={tone}>{label}</StatusPill></div>
     <p className="panel-copy" role="status">{readiness.summary}</p>
     <ol className="readiness-list">{readiness.checks.map(check => <li key={check.id} className={`readiness-${check.state}`}>
       <span className="readiness-state">{checkLabels[check.state]}</span><strong>{check.label}</strong><small>{check.detail}</small></li>)}</ol>
-    {readiness.state !== 'activated' && <div className="integration-note">
-      <p><strong>Activation control unavailable.</strong> BRI does not yet expose a supported activation operation to this interface, so no control is presented that would appear to succeed.</p>
+    {readiness.state === 'ready' && control}
+    {readiness.state !== 'activated' && readiness.state !== 'ready' && <div className="integration-note">
+      <p><strong>Activation control unavailable.</strong> {readiness.state === 'blocked' ? 'Two customer administrators must confirm their own access first.' : 'Activation is not enabled in this environment, so no control is presented that would appear to succeed.'}</p>
       <p className="mono">Integration boundary: {contract.method} {contract.path}</p>
     </div>}
   </section>;
