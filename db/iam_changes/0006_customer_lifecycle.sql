@@ -93,9 +93,9 @@ DECLARE actor uuid;
 BEGIN
  IF session_user <> 'bri_customer_admin_api' OR current_setting('transaction_isolation') <> 'read committed'
  OR correlation IS NULL OR t IS NULL OR t !~ '^tenant-[a-z0-9][a-z0-9-]{1,58}[a-z0-9]$' OR t ~ '--'
- OR name IS NULL OR length(btrim(name)) NOT BETWEEN 2 AND 120 OR name ~ '[[:cntrl:]\u00ad\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]'
- OR sector IS NULL OR length(btrim(sector)) NOT BETWEEN 2 AND 60 OR sector ~ '[[:cntrl:]\u00ad\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]'
- OR root_name IS NULL OR length(btrim(root_name)) NOT BETWEEN 2 AND 120 OR root_name ~ '[[:cntrl:]\u00ad\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]' THEN
+ OR name IS NULL OR length(btrim(name)) NOT BETWEEN 2 AND 120 OR name ~ '[[:cntrl:]\u00ad\u061c\u180e\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff\ufff9-\ufffb\U000e0000-\U000e007f]'
+ OR sector IS NULL OR length(btrim(sector)) NOT BETWEEN 2 AND 60 OR sector ~ '[[:cntrl:]\u00ad\u061c\u180e\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff\ufff9-\ufffb\U000e0000-\U000e007f]'
+ OR root_name IS NULL OR length(btrim(root_name)) NOT BETWEEN 2 AND 120 OR root_name ~ '[[:cntrl:]\u00ad\u061c\u180e\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff\ufff9-\ufffb\U000e0000-\U000e007f]' THEN
    RAISE EXCEPTION 'Customer creation denied' USING ERRCODE='42501';
  END IF;
  -- Attribution for on_security_binding_change comes only from this call.
@@ -215,9 +215,11 @@ GRANT EXECUTE ON FUNCTION bri.create_platform_customer(text,text,text,text,uuid,
  bri.confirm_customer_administrator(uuid,text,timestamptz,uuid),
  bri.activate_platform_customer(text,uuid,uuid,text,timestamptz,uuid) TO bri_customer_admin_api;
 
--- Future bri_migrator functions in schema bri are not executable by PUBLIC
--- unless granted explicitly (the dedicated login must never inherit new ones).
-ALTER DEFAULT PRIVILEGES FOR ROLE bri_migrator IN SCHEMA bri REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC;
+-- Future bri_migrator functions are not executable by PUBLIC unless granted
+-- explicitly (the dedicated login must never inherit new ones). PostgreSQL can
+-- only remove the global PUBLIC default globally, not per schema. Later
+-- migrations must GRANT EXECUTE to bri_app where needed (fails closed otherwise).
+ALTER DEFAULT PRIVILEGES FOR ROLE bri_migrator REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC;
 
 -- Effective ACL readback for the whole dedicated login after this extension.
 -- The same check is db/iam_changes/0006_customer_lifecycle_readback.sql: run it

@@ -118,7 +118,9 @@ def _reset_pooled(connection: psycopg.Connection) -> None:
         with connection.pipeline():  # two statements, one round trip
             connection.execute("DISCARD ALL")
             cursor = connection.execute(
-                "SELECT coalesce(current_setting('bri.auth_user_id', true), ''),"
+                "SELECT coalesce(current_setting('bri.auth_user_id', true), '')"
+                " || coalesce(current_setting('bri.correlation_id', true), '')"
+                " || coalesce(current_setting('bri.synthetic_principal_id', true), ''),"
                 " coalesce(current_setting('bri.tenant_id', true), ''), session_user, current_user")
         leftover = cursor.fetchone()
     finally:

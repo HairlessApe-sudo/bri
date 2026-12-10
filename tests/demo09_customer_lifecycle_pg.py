@@ -128,6 +128,13 @@ def qualify():
         expect_error(dedicated, create, args('tenant-brs', totp=now.replace(year=now.year - 1)), '42501'); checks.append('stale TOTP denied')
         expect_error(dedicated, create, args('tenant-brs', s=uuid4()), '42501'); checks.append('unknown session denied')
         expect_error(dedicated, create, args('Tenant-Bad'), '42501'); checks.append('invalid identifier denied')
+        migration.execute("CREATE FUNCTION bri.later_definer() RETURNS int LANGUAGE sql SECURITY DEFINER AS 'SELECT 1'")
+        assert dedicated.execute("SELECT has_function_privilege('bri.later_definer()','EXECUTE')").fetchone() == (False,)
+        assert app.execute("SELECT has_function_privilege('bri.later_definer()','EXECUTE')").fetchone() == (False,)
+        migration.execute('DROP FUNCTION bri.later_definer()')
+        checks.append('later bri_migrator functions are not executable by default (explicit grants only)')
+        for spoof in ('Black\u061cRaven', 'Black\U000e0041Raven'):
+            expect_error(dedicated, create, ('tenant-spoof', spoof, 'internal', 'Root', platform_uid, sid, ISSUER, now, uuid4()), '42501')
         bidi = ('tenant-spoof', 'Black\u202eRaven', 'internal', 'Root', platform_uid, sid, ISSUER, now, uuid4())
         expect_error(dedicated, create, bidi, '42501'); checks.append('bidi/zero-width characters in names rejected')
         assert dedicated.execute(create, args('tenant-brs')).fetchone() == ('tenant-brs',)
