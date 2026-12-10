@@ -153,3 +153,55 @@ def activate_customer(supabase_url: str, dsn: str, identity: AuthenticatedIdenti
         raise CustomerPreparationDenied from exc
     except psycopg.Error as exc:
         raise DatabaseUnavailable('customer activation unavailable') from exc
+
+
+class RecoveryNotRequired(Exception):
+    pass
+
+
+class RecoveryAdministrator(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    provider_user_id: UUID
+    mailbox: str = Field(min_length=3, max_length=254, pattern=r'^[^\s@]+@[^\s@]+$')
+
+
+def suspend_administrator(supabase_url: str, dsn: str, identity: AuthenticatedIdentity,
+                          customer: str, target: UUID, request_id: UUID) -> dict:
+    """Immediate suspension of a customer administrator account (0008). Never blocked
+    by the administrator minimum; the database invalidates the target's sessions."""
+    totp = _totp(identity)
+    try:
+        with _dedicated(supabase_url, dsn) as conn:
+            row = conn.execute('SELECT * FROM bri.suspend_customer_administrator(%s,%s,%s,%s,%s,%s,%s)',
+                (customer, target, UUID(identity.auth_user_id), UUID(identity.session_id), identity.issuer,
+                 totp, request_id)).fetchone()
+    except psycopg.errors.InsufficientPrivilege as exc:
+        raise CustomerPreparationDenied from exc
+    except psycopg.Error as exc:
+        raise DatabaseUnavailable('administrator suspension unavailable') from exc
+    return {'tenant_id': row[0], 'principal_id': str(row[1]), 'status': 'suspended',
+            'eligible_administrators': int(row[2]), 'governance_state': row[3]}
+
+
+def prepare_recovery_administrator(supabase_url: str, dsn: str, identity: AuthenticatedIdentity,
+                                   customer: str, payload: RecoveryAdministrator, request_id: UUID) -> UUID:
+    totp = _totp(identity)
+    try:
+        with _dedicated(supabase_url, dsn) as conn:
+            return conn.execute('SELECT bri.prepare_recovery_customer_administrator(%s,%s,%s,%s,%s,%s,%s,%s)',
+                (customer, UUID(identity.auth_user_id), UUID(identity.session_id), identity.issuer, totp,
+                 payload.provider_user_id, payload.mailbox, request_id)).fetchone()[0]
+    except psycopg.errors.ObjectNotInPrerequisiteState as exc:
+        raise RecoveryNotRequired from exc
+    except psycopg.errors.UniqueViolation as exc:
+        raise CustomerConflict from exc
+    except psycopg.errors.InsufficientPrivilege as exc:
+        raise CustomerPreparationDenied from exc
+    except psycopg.Error as exc:
+        raise DatabaseUnavailable('administrator recovery unavailable') from exc
+
+
+def governance_state(activated: bool, eligible: int, required: int) -> str:
+    if not activated:
+        return 'not_activated'
+    return 'normal' if eligible >= required else 'degraded' if eligible > 0 else 'recovery_required'

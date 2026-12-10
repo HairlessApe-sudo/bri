@@ -124,6 +124,9 @@ def replay(cluster):
     with migration.transaction():
         migration.execute((folder / '0007_administrator_governance.sql').read_text(), prepare=False)
     migration.execute((folder / '0006_customer_lifecycle_readback.sql').read_text(), prepare=False)
+    with migration.transaction():
+        migration.execute((folder / '0008_administrator_suspension_recovery.sql').read_text(), prepare=False)
+    migration.execute((folder / '0008_administrator_suspension_recovery_readback.sql').read_text(), prepare=False)
     return owner, migration, platform_uid
 
 
@@ -261,20 +264,6 @@ def qualify():
             assert eligible() == 1
         assert eligible() == 2
         checks.append('credential change after evidence, or pending credential operation, removes eligibility')
-        # Suspension of an eligible admin at the minimum is refused (0009 guard); after a provider
-        # negative (authenticator removed at Supabase) the account is ineligible and can be suspended.
-        with owner.transaction(force_rollback=True):
-            try:
-                with owner.transaction():
-                    owner.execute("UPDATE bri.auth_principals SET status='suspended', status_changed_at=clock_timestamp() WHERE principal_id=%s", (principal_of(first),))
-                raise AssertionError('suspension below minimum accepted')
-            except psycopg.Error as exc:
-                assert exc.sqlstate == '23514', exc.sqlstate
-            owner.execute('SELECT bri.record_client_totp_observation(%s,%s,%s,%s,clock_timestamp(),NULL)',
-                          ('tenant-brs', principal_of(first), first, ISSUER))
-            assert eligible() == 1
-            owner.execute("UPDATE bri.auth_principals SET status='suspended', status_changed_at=clock_timestamp() WHERE principal_id=%s", (principal_of(first),))
-        checks.append('eligible admin at minimum: direct suspension refused (23514); after provider negative, suspension succeeds')
         # Committed credential change, then the administrator confirms again with a newer TOTP.
         owner.execute('UPDATE bri.session_guards SET latest_provider_change=clock_timestamp() WHERE principal_id=%s', (principal_of(first),))
         assert eligible() == 1
@@ -310,6 +299,8 @@ def qualify():
         assert events == [('platform.client.activated', 1), ('platform.client_admin.prepared', 2), ('platform.tenant.created', 1), ('tenant.client_admin.confirmed', 2)], events
         checks.append('audit trail: created, 2 prepared, 2 confirmed, activated')
 
+        checks += suspension_and_recovery(owner, migration, dedicated, app, platform_uid, actor, sid, first, second, admin_sid, fresh, eligible, principal_of)
+
         # bri_app cannot forge lifecycle audit events.
         expect_error(app, "INSERT INTO bri.security_audit_events(tenant_id,actor_principal_id,subject_principal_id,event_type,outcome) VALUES ('tenant-brs',%s,%s,'platform.client.activated','success')", (actor, actor), '42501')
         checks.append('bri_app cannot forge lifecycle audit events')
@@ -321,6 +312,97 @@ def qualify():
         for line in checks:
             print('PASS', line)
         print(f'Customer lifecycle qualification passed ({len(checks)} checks)')
+
+
+def suspension_and_recovery(owner, migration, dedicated, app, platform_uid, actor, sid, first, second, first_sid, fresh, eligible, principal_of):
+    """Owner decision (10 Dec, afternoon): suspension never blocked by the count; degraded/recovery states."""
+    checks = []
+    suspend = 'SELECT * FROM bri.suspend_customer_administrator(%s,%s,%s,%s,%s,%s,%s)'
+    recover = 'SELECT bri.prepare_recovery_customer_administrator(%s,%s,%s,%s,%s,%s,%s,%s)'
+    def session(uid):
+        new = uuid4()
+        owner.execute('INSERT INTO bri.auth_sessions(auth_user_id,principal_id,session_id) VALUES (%s,%s,%s)', (uid, principal_of(uid), new))
+        return new
+    def operational(uid):
+        with owner.transaction():
+            owner.execute("SELECT set_config('bri.tenant_id','tenant-brs',true), set_config('bri.auth_user_id',%s,true)", (str(uid),))
+            return owner.execute("SELECT bri.client_is_operational('tenant-brs')").fetchone()[0]
+    def eligible_in_context(uid, subject):
+        with owner.transaction():
+            owner.execute("SELECT set_config('bri.tenant_id','tenant-brs',true), set_config('bri.auth_user_id',%s,true)", (str(uid),))
+            return owner.execute("SELECT bri.eligible_client_admin('tenant-brs',%s)", (subject,)).fetchone()[0]
+    p_first, p_second = principal_of(first), principal_of(second)
+    second_sid = session(second)
+    assert eligible() == 2
+
+    expect_error(app, suspend, ('tenant-brs', p_first, second, second_sid, ISSUER, fresh(), uuid4()), '42501')
+    checks.append('bri_app cannot suspend administrators')
+    expect_error(dedicated, suspend, ('tenant-brs', p_first, second, second_sid, ISSUER, fresh().replace(year=2000), uuid4()), '42501')
+    checks.append('suspension requires a fresh TOTP of the acting administrator')
+    expect_error(dedicated, suspend, ('tenant-brs', actor, second, second_sid, ISSUER, fresh(), uuid4()), '42501')
+    checks.append('a customer administrator cannot suspend the platform administrator')
+    expect_error(dedicated, suspend, ('tenant-noordlicht-demo', p_first, second, second_sid, ISSUER, fresh(), uuid4()), '42501')
+    checks.append('no suspension authority outside the own customer')
+
+    # Compromised administrator, at the minimum: suspended immediately by the other administrator.
+    row = dedicated.execute(suspend, ('tenant-brs', p_first, second, second_sid, ISSUER, fresh(), uuid4())).fetchone()
+    assert row == ('tenant-brs', p_first, 1, 'degraded'), row
+    assert owner.execute('SELECT status FROM bri.auth_principals WHERE principal_id=%s', (p_first,)).fetchone() == ('suspended',)
+    assert owner.execute('SELECT revoked_at IS NOT NULL FROM bri.auth_sessions WHERE session_id=%s', (first_sid,)).fetchone() == (True,)
+    assert owner.execute("SELECT actor_principal_id FROM bri.security_audit_events WHERE event_type='tenant.client_admin.suspended' AND subject_principal_id=%s", (p_first,)).fetchone() == (p_second,)
+    checks.append('compromised administrator at the minimum suspended immediately (no Supabase step); sessions revoked; audited')
+    assert operational(second) is True
+    checks.append('degraded (1 eligible): ordinary customer operations remain available')
+    assert eligible_in_context(second, p_first) is False and eligible_in_context(second, p_second) is True
+    checks.append('degraded: only one eligible administrator, so four-eyes (two distinct eligible) is blocked')
+    expect_error(dedicated, suspend, ('tenant-brs', p_second, first, session(first), ISSUER, fresh(), uuid4()), '42501')
+    checks.append('the suspended administrator has no authority left')
+
+    # Recovery by the platform authority: replacement administrator, self-confirmed.
+    replacement, extra = uuid4(), uuid4()
+    for uid, mail in ((replacement, 'r1@example.invalid'), (extra, 'r2@example.invalid')):
+        owner.execute("INSERT INTO auth.users VALUES (%s,%s,clock_timestamp(),'{\"provider\":\"email\"}',false,NULL,NULL)", (uid, mail))
+    expect_error(app, recover, ('tenant-brs', platform_uid, sid, ISSUER, fresh(), replacement, 'r1@example.invalid', uuid4()), '42501')
+    expect_error(dedicated, recover, ('tenant-brs', platform_uid, sid, ISSUER, fresh(), platform_uid, 'platform@example.invalid', uuid4()), '42501')
+    expect_error(dedicated, recover, ('tenant-brs', platform_uid, sid, ISSUER, fresh(), first, 'a1@example.invalid', uuid4()), '23505')
+    expect_error(dedicated, recover, ('tenant-brs', platform_uid, sid, ISSUER, fresh(), replacement, 'wrong@example.invalid', uuid4()), '23505')
+    expect_error(dedicated, recover, ('tenant-brs', second, second_sid, ISSUER, fresh(), replacement, 'r1@example.invalid', uuid4()), '42501')
+    checks.append('recovery: platform authority only; never itself, a linked identity or a mismatched mailbox; customer admins cannot add admins this way')
+    pending = dedicated.execute(recover, ('tenant-brs', platform_uid, sid, ISSUER, fresh(), replacement, 'r1@example.invalid', uuid4())).fetchone()[0]
+    expect_error(dedicated, recover, ('tenant-brs', platform_uid, sid, ISSUER, fresh(), extra, 'r2@example.invalid', uuid4()), '55000')
+    checks.append('recovery only restores the minimum (1 eligible + 1 pending: no further preparation)')
+    dedicated.execute('SELECT * FROM bri.confirm_customer_administrator(%s,%s,%s,%s)', (replacement, ISSUER, fresh(), uuid4()))
+    assert eligible() == 2
+    assert owner.execute("SELECT count(*) FROM bri.security_audit_events WHERE event_type='platform.client_admin.recovery_prepared' AND subject_principal_id=%s", (pending,)).fetchone() == (1,)
+    perms = owner.execute("SELECT coalesce(array_agg(r.permission),'{}') FROM bri.auth_role_assignments a JOIN bri.role_permissions r USING(tenant_id,role_id) WHERE a.principal_id=%s", (actor,)).fetchone()[0]
+    assert set(perms) == {'platform:client_admin:manage'}, perms
+    checks.append('replacement confirms with own TOTP: normal governance restored; recovery audited; platform holds no knowledge permission')
+
+    # Platform authority suspends both remaining administrators: zero eligible, recovery required.
+    row = dedicated.execute(suspend, ('tenant-brs', p_second, platform_uid, sid, ISSUER, fresh(), uuid4())).fetchone()
+    assert row[2:] == (1, 'degraded'), row
+    row = dedicated.execute(suspend, ('tenant-brs', pending, platform_uid, sid, ISSUER, fresh(), uuid4())).fetchone()
+    assert row[2:] == (0, 'recovery_required'), row
+    assert owner.execute("SELECT count(*) FROM bri.security_audit_events WHERE event_type='platform.client_admin.suspended' AND tenant_id='tenant-brs'").fetchone() == (2,)
+    assert operational(platform_uid) is True
+    checks.append('platform suspension never blocked: zero eligible = recovery required; customer stays activated')
+    a = dedicated.execute(recover, ('tenant-brs', platform_uid, sid, ISSUER, fresh(), extra, 'r2@example.invalid', uuid4())).fetchone()[0]
+    third = uuid4(); owner.execute("INSERT INTO auth.users VALUES (%s,'r3@example.invalid',clock_timestamp(),'{\"provider\":\"email\"}',false,NULL,NULL)", (third,))
+    b = dedicated.execute(recover, ('tenant-brs', platform_uid, sid, ISSUER, fresh(), third, 'r3@example.invalid', uuid4())).fetchone()[0]
+    assert a and b
+    fourth = uuid4(); owner.execute("INSERT INTO auth.users VALUES (%s,'r4@example.invalid',clock_timestamp(),'{\"provider\":\"email\"}',false,NULL,NULL)", (fourth,))
+    expect_error(dedicated, recover, ('tenant-brs', platform_uid, sid, ISSUER, fresh(), fourth, 'r4@example.invalid', uuid4()), '55000')
+    checks.append('recovery from zero: two replacements prepared, a third refused')
+
+    # Idempotent re-run and readback (also detects re-introduced count gates).
+    with migration.transaction():
+        migration.execute((ROOT / 'db/iam_changes/0008_administrator_suspension_recovery.sql').read_text(), prepare=False)
+    migration.execute((ROOT / 'db/iam_changes/0008_administrator_suspension_recovery_readback.sql').read_text(), prepare=False)
+    gated = owner.execute(r"""SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='bri'
+        AND p.proname IN ('guard_client_activation','guard_client_minimum_change') AND p.prosrc LIKE '%min_emergency_admins%'""").fetchone()
+    assert gated == (2,)
+    checks.append('0008 re-run is idempotent; readback: no count gate on ordinary work, activation/minimum guards kept')
+    return checks
 
 
 def qualify_api(cluster, owner, platform_uid, actor):
@@ -381,6 +463,28 @@ def qualify_api(cluster, owner, platform_uid, actor):
         assert client.post('/v1/platform/customers/tenant-api-demo/activation', headers=auth).status_code == 403
         assert client.post('/v1/platform/customers/Tenant-Bad/activation', headers=auth).status_code == 404
         checks.append('API: activation 200 once, then 403; malformed customer 404')
+        p_first = owner.execute('SELECT principal_id FROM bri.auth_identity_links WHERE auth_user_id=%s', (first,)).fetchone()[0]
+        r = client.post(f'/v1/customers/tenant-api-demo/administrators/{p_first}/suspension', headers=auth)
+        assert r.status_code == 200, r.text
+        assert r.json() == {'tenant_id': 'tenant-api-demo', 'principal_id': str(p_first), 'status': 'suspended',
+                            'eligible_administrators': 1, 'governance_state': 'degraded'}, r.json()
+        assert client.post('/v1/customers/tenant-api-demo/administrators/not-a-uuid/suspension', headers=auth).status_code == 422
+        checks.append('API: platform suspends an administrator at the minimum (200, degraded); malformed id 422')
+        third = uuid4()
+        owner.execute("INSERT INTO auth.users VALUES (%s,'api3@example.invalid',clock_timestamp(),'{\"provider\":\"email\"}',false,NULL,NULL)", (third,))
+        rec = {'provider_user_id': str(third), 'mailbox': 'api3@example.invalid'}
+        assert client.post('/v1/platform/customers/tenant-api-demo/recovery-administrators', headers=auth, json={**rec, 'role': 'x'}).status_code == 422
+        r = client.post('/v1/platform/customers/tenant-api-demo/recovery-administrators', headers=auth, json=rec)
+        assert r.status_code == 201 and r.json()['status'] == 'pending', r.text
+        fourth = uuid4()
+        owner.execute("INSERT INTO auth.users VALUES (%s,'api4@example.invalid',clock_timestamp(),'{\"provider\":\"email\"}',false,NULL,NULL)", (fourth,))
+        r = client.post('/v1/platform/customers/tenant-api-demo/recovery-administrators', headers=auth,
+                        json={'provider_user_id': str(fourth), 'mailbox': 'api4@example.invalid'})
+        assert r.status_code == 409, r.text
+        as_user(uuid4(), uuid4())
+        assert client.post(f'/v1/customers/tenant-api-demo/administrators/{p_first}/suspension', headers=auth).status_code == 403
+        as_user(platform_uid, sid)
+        checks.append('API: recovery administrator 201 (pending), not required 409, unknown field 422; unknown caller 403')
         identity = AuthenticatedIdentity(str(platform_uid), str(sid), ISSUER, 'aal1', ('password',))
         verifier.identity = identity
         assert client.post('/v1/platform/customers/tenant-api-demo/activation', headers=auth).status_code in (401, 403)
@@ -388,5 +492,31 @@ def qualify_api(cluster, owner, platform_uid, actor):
     return checks
 
 
+def ingestion_order():
+    """K1 later applies ingestion migrations 0030-0040, which (re)create count gates.
+    The 0008 readback must detect that, and re-running 0008 must clear it."""
+    with Cluster() as cluster:
+        owner, migration, _ = replay(cluster)
+        folder = ROOT / 'db/iam_changes'
+        for path in sorted((ROOT / 'db/migrations').glob('00[34]*.sql')):
+            if '0030' <= path.name[:4] <= '0040':
+                with migration.transaction():
+                    migration.execute(path.read_text(), prepare=False)
+        try:
+            migration.execute((folder / '0008_administrator_suspension_recovery_readback.sql').read_text(), prepare=False)
+            raise AssertionError('readback missed re-introduced count gates')
+        except psycopg.Error as exc:
+            assert 're-run 0008' in str(exc), exc
+        with migration.transaction():
+            migration.execute((folder / '0008_administrator_suspension_recovery.sql').read_text(), prepare=False)
+        migration.execute((folder / '0008_administrator_suspension_recovery_readback.sql').read_text(), prepare=False)
+        patched = owner.execute(r"""SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+            WHERE n.nspname='bri' AND p.proname IN ('csv_has_authority','xlsx_has_authority','xlsx_governance_authorized',
+            'classification_catalogue_manager','client_is_operational') AND p.prosrc NOT LIKE '%min_emergency_admins%'""").fetchone()
+        assert patched == (5,), patched
+        print('PASS ingestion 0030-0040 after 0008: readback detects re-introduced count gates; 0008 re-run clears them')
+
+
 if __name__ == '__main__':
     qualify()
+    ingestion_order()

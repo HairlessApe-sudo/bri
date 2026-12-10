@@ -1,0 +1,45 @@
+-- Readback after 0008 and after EVERY later migration (supersedes the 0006 readback).
+-- 1. Dedicated login: exact function allowlist, no table rights, no memberships.
+-- 2. No count-based loss guard trigger remains.
+-- 3. No ordinary operation is gated on the eligible-administrator count
+--    (only activation and raising the minimum may be). If this fails after a
+--    later migration, re-run 0008 (idempotent) and this readback.
+DO $$
+DECLARE admin_role name := 'bri_customer_admin_api'; allowed oid[] := ARRAY[
+ 'bri.prepare_initial_customer_admins(text,uuid,uuid,text,timestamptz,uuid,text,uuid,text,uuid)'::regprocedure,
+ 'bri.read_platform_customers(uuid,uuid,text,text)'::regprocedure,
+ 'bri.create_platform_customer(text,text,text,text,uuid,uuid,text,timestamptz,uuid)'::regprocedure,
+ 'bri.confirm_customer_administrator(uuid,text,timestamptz,uuid)'::regprocedure,
+ 'bri.activate_platform_customer(text,uuid,uuid,text,timestamptz,uuid)'::regprocedure,
+ 'bri.suspend_customer_administrator(text,uuid,uuid,uuid,text,timestamptz,uuid)'::regprocedure,
+ 'bri.prepare_recovery_customer_administrator(text,uuid,uuid,text,timestamptz,uuid,text,uuid)'::regprocedure]::oid[];
+ private oid[] := ARRAY[
+ 'bri.customer_lifecycle_actor(uuid,uuid,text,timestamptz)'::regprocedure,
+ 'bri.customer_platform_authority(text,uuid)'::regprocedure,
+ 'bri.customer_admin_actor(text,uuid,uuid,text,timestamptz)'::regprocedure]::oid[];
+ gate constant text := '\(\s*SELECT\s+count\(\*\)\s+FROM\s+bri\.governance_eligible(\s+\w+)?\s+WHERE\s+(\w+\.)?tenant_id\s*=\s*(\$1|t|\w+\.tenant_id)\s*\)\s*>=\s*\w+\.min_emergency_admins';
+BEGIN
+ IF pg_has_role('bri_app',admin_role,'MEMBER')
+ OR EXISTS (SELECT FROM unnest(allowed) f WHERE has_function_privilege('bri_app',f,'EXECUTE') OR NOT has_function_privilege(admin_role,f,'EXECUTE'))
+ OR EXISTS (SELECT FROM unnest(private) f WHERE has_function_privilege('bri_app',f,'EXECUTE') OR has_function_privilege(admin_role,f,'EXECUTE'))
+ OR EXISTS (SELECT FROM pg_auth_members WHERE member=admin_role::regrole OR roleid=admin_role::regrole)
+ OR EXISTS (SELECT FROM pg_roles WHERE rolname=admin_role AND
+    (NOT rolcanlogin OR rolinherit OR rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls))
+ OR EXISTS (SELECT FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+    WHERE n.nspname NOT IN ('pg_catalog','information_schema') AND c.relkind IN ('r','p','v','m','f')
+      AND (has_any_column_privilege(admin_role,c.oid,'SELECT,INSERT,UPDATE,REFERENCES')
+           OR has_table_privilege(admin_role,c.oid,'DELETE,TRUNCATE,TRIGGER')))
+ OR EXISTS (SELECT FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+    WHERE n.nspname NOT IN ('pg_catalog','information_schema') AND p.oid<>ALL(allowed)
+      AND has_schema_privilege(admin_role,n.oid,'USAGE') AND has_function_privilege(admin_role,p.oid,'EXECUTE'))
+ OR EXISTS (SELECT FROM pg_proc WHERE oid=ANY(allowed||private) AND (NOT prosecdef OR pg_get_userbyid(proowner)<>'bri_migrator'))
+ THEN RAISE EXCEPTION 'Customer administration effective ACL verification failed'; END IF;
+ IF EXISTS (SELECT FROM pg_trigger WHERE NOT tgisinternal AND tgfoid='bri.guard_client_admin_loss()'::regprocedure) THEN
+   RAISE EXCEPTION 'Count-based administrator loss guard still installed';
+ END IF;
+ IF EXISTS (SELECT FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+    WHERE n.nspname IN ('bri','bri_iam_owner') AND p.proname NOT IN ('guard_client_activation','guard_client_minimum_change')
+      AND p.prosrc ~ gate) THEN
+   RAISE EXCEPTION 'Ordinary operation still gated on eligible administrator count: re-run 0008';
+ END IF;
+END $$;

@@ -20,7 +20,8 @@ from fastapi.responses import JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 from uuid import UUID
 from bri.api.customer_administration import (CustomerConflict, CustomerCreation, CustomerPreparationDenied,
-    InitialAdminPreparation, activate_customer, confirm_administrator, create_customer, prepare_initial_admins)
+    InitialAdminPreparation, RecoveryAdministrator, RecoveryNotRequired, activate_customer, confirm_administrator,
+    create_customer, prepare_initial_admins, prepare_recovery_administrator, suspend_administrator)
 from pydantic import BaseModel, ConfigDict, Field
 
 from bri.access.policy import Principal, Resource, is_authorized
@@ -1054,6 +1055,41 @@ def create_app(
         except CustomerPreparationDenied as exc:
             raise HTTPException(status_code=403, detail='Customer activation denied') from exc
         return JSONResponse(headers={'Cache-Control': 'no-store'}, content={'tenant_id': customer, 'status': 'activated'})
+
+    @app.post('/v1/customers/{customer}/administrators/{principal_id}/suspension', tags=['identity'])
+    async def suspend_customer_administrator(request: Request, customer: str, principal_id: UUID,
+                                             authorization: str | None = Header(default=None),
+                                             x_dev_identity: str | None = Header(default=None, alias='X-Dev-Identity')) -> JSONResponse:
+        dsn = lifecycle_dsn()
+        if not re.fullmatch(r'tenant-[a-z0-9][a-z0-9-]{1,58}[a-z0-9]', customer):
+            raise HTTPException(status_code=404, detail='Customer not found')
+        identity = await verify_remote_identity(request, authorization, x_dev_identity, typed=True)
+        try:
+            receipt = await run_in_threadpool(suspend_administrator, active_settings.supabase_url, dsn, identity,
+                                              customer, principal_id, UUID(str(request.state.request_id)))
+        except CustomerPreparationDenied as exc:
+            raise HTTPException(status_code=403, detail='Administrator suspension denied') from exc
+        return JSONResponse(headers={'Cache-Control': 'no-store'}, content=receipt)
+
+    @app.post('/v1/platform/customers/{customer}/recovery-administrators', status_code=201, tags=['identity'])
+    async def prepare_recovery_customer_administrator(request: Request, customer: str, payload: RecoveryAdministrator,
+                                                      authorization: str | None = Header(default=None),
+                                                      x_dev_identity: str | None = Header(default=None, alias='X-Dev-Identity')) -> JSONResponse:
+        dsn = lifecycle_dsn()
+        if not re.fullmatch(r'tenant-[a-z0-9][a-z0-9-]{1,58}[a-z0-9]', customer):
+            raise HTTPException(status_code=404, detail='Customer not found')
+        identity = await verify_remote_identity(request, authorization, x_dev_identity, typed=True)
+        try:
+            principal = await run_in_threadpool(prepare_recovery_administrator, active_settings.supabase_url, dsn,
+                                                identity, customer, payload, UUID(str(request.state.request_id)))
+        except RecoveryNotRequired as exc:
+            raise HTTPException(status_code=409, detail='Administrator recovery is not required') from exc
+        except CustomerConflict as exc:
+            raise HTTPException(status_code=409, detail='Account unavailable or already assigned') from exc
+        except CustomerPreparationDenied as exc:
+            raise HTTPException(status_code=403, detail='Administrator recovery denied') from exc
+        return JSONResponse(status_code=201, headers={'Cache-Control': 'no-store'},
+                            content={'principal_id': str(principal), 'status': 'pending', 'next': 'administrator_confirmation'})
 
     @app.post('/v1/customer-administrator/confirmation', tags=['identity'])
     async def confirm_customer_administrator(request: Request,
