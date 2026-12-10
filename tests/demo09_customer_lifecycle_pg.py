@@ -1,0 +1,205 @@
+"""Opt-in disposable PostgreSQL qualification of db/iam_changes/0006_customer_lifecycle.sql.
+
+Run: BRI_TEST_PG_BIN=/usr/lib/postgresql/17/bin PYTHONPATH=.:src python -m tests.demo09_customer_lifecycle_pg
+Private Unix socket, TCP disabled, trust auth inside a throwaway data directory,
+torn down on exit. No DSN, network or credential input.
+
+LIMITATION: the four AM7 supplemental migrations (0044-0047) are not in git.
+Only the three names 0002 references are shimmed (am7_prefix_matches, am7_permit,
+am7_consumed) and the shims are revoked from PUBLIC. The binding qualification
+is Hermes's PostgreSQL 17 AM7 replay (tests/demo09_iam_pg17.py) extended with
+this file; this harness proves the lifecycle logic and denials.
+"""
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+from uuid import uuid4
+
+import psycopg
+
+ROOT = Path(__file__).resolve().parents[1]
+ISSUER = 'https://bwqdyibvuecgthtatrtv.supabase.co/auth/v1'
+BIN = Path(os.environ.get('BRI_TEST_PG_BIN', '/usr/lib/postgresql/16/bin'))
+
+
+class Cluster:
+    def __enter__(self):
+        self.tmp = tempfile.mkdtemp(prefix='bri-lifecycle-pg-')
+        self.data = Path(self.tmp) / 'data'
+        self.as_root = os.geteuid() == 0
+        if self.as_root:
+            os.chmod(self.tmp, 0o700)
+            shutil.chown(self.tmp, 'postgres')
+        self._run('initdb', '-D', str(self.data), '--no-locale', '-E', 'UTF8', '-U', 'postgres', '-A', 'trust')
+        self._run('pg_ctl', '-D', str(self.data), '-l', f'{self.tmp}/log', '-o', f"-k {self.tmp} -c listen_addresses=''", '-w', 'start')
+        return self
+
+    def _run(self, name, *args):
+        command = [str(BIN / name), *args]
+        if self.as_root:
+            command = ['runuser', '-u', 'postgres', '--', *command]
+        subprocess.run(command, check=True, capture_output=True, text=True, timeout=60,
+                       env={'PATH': '/usr/sbin:/usr/bin:/sbin:/bin', 'LC_ALL': 'C'})
+
+    def connect(self, role):
+        return psycopg.connect(host=self.tmp, dbname='postgres', user=role, autocommit=True)
+
+    def __exit__(self, *exc):
+        try:
+            self._run('pg_ctl', '-D', str(self.data), '-m', 'immediate', '-w', 'stop')
+        finally:
+            shutil.rmtree(self.tmp, ignore_errors=True)
+
+
+def replay(cluster):
+    setup = cluster.connect('postgres')
+    setup.execute('CREATE ROLE supabase_admin NOLOGIN; CREATE ROLE anon NOLOGIN; CREATE ROLE authenticated NOLOGIN; '
+                  'CREATE ROLE service_role NOLOGIN; CREATE ROLE bri_app LOGIN NOINHERIT; CREATE ROLE bri_migrator LOGIN NOINHERIT; '
+                  'CREATE ROLE bri_customer_admin_api LOGIN NOINHERIT; CREATE SCHEMA bri AUTHORIZATION bri_migrator; '
+                  'CREATE SCHEMA auth AUTHORIZATION supabase_admin; GRANT USAGE ON SCHEMA bri TO bri_app')
+    setup.execute('CREATE TABLE auth.users(id uuid PRIMARY KEY,email text,email_confirmed_at timestamptz,raw_app_meta_data jsonb,'
+                  'is_anonymous boolean,deleted_at timestamptz,banned_until timestamptz); REVOKE ALL ON SCHEMA auth FROM PUBLIC; '
+                  'REVOKE ALL ON TABLE auth.users FROM PUBLIC')
+    migration = cluster.connect('bri_migrator')
+    manifest = json.loads((ROOT / 'architecture/demo04-migration-manifest.json').read_text())
+    for row in manifest['baseline']:
+        if row.get('source') == 'supplemental-reference':
+            continue
+        sql = (ROOT / row['path']).read_bytes()
+        assert hashlib.sha256(sql).hexdigest() == row['sha256'], row['path']
+        with migration.transaction():
+            migration.execute(sql.decode(), prepare=False)
+    migration.execute("CREATE FUNCTION bri.am7_prefix_matches(boolean) RETURNS boolean LANGUAGE sql AS 'SELECT true'; "
+                      "CREATE TABLE bri.am7_permit(id int); CREATE TABLE bri.am7_consumed(operation text); "
+                      "REVOKE ALL ON FUNCTION bri.am7_prefix_matches(boolean) FROM PUBLIC; "
+                      "REVOKE ALL ON bri.am7_permit, bri.am7_consumed FROM PUBLIC")
+    sys.path[:0] = [str(ROOT), str(ROOT / 'src')]
+    from scripts.demo07.bootstrap import package
+    from scripts.demo08.customer_iam_install import artifacts, install, manifest as iam_manifest
+    assert iam_manifest(artifacts())['sha256'] == 'b7dd838903d9668b2e04888c04ff0bcaef695ac04063a46fe2dd319f8012354c'
+    owner = cluster.connect('postgres')
+    folder = ROOT / 'db/iam_changes'
+    owner.execute((folder / '0001_owner_identity_reader.sql').read_text(), prepare=False)
+    with migration.transaction():
+        migration.execute("SELECT set_config('bri.iam_package_digest',%s,true)", (package()['sha256'],))
+        migration.execute((folder / '0002_platform_bootstrap.sql').read_text(), prepare=False)
+    platform_uid = uuid4()
+    owner.execute("INSERT INTO auth.users VALUES (%s,'platform@example.invalid',clock_timestamp(),'{\"provider\":\"email\"}',false,NULL,NULL)", (platform_uid,))
+    installation = owner.execute('SELECT installation_id FROM bri.iam_installation').fetchone()[0]
+    owner.execute("SELECT bri.bootstrap_platform_admin(%s,%s,'development',%s,'platform@example.invalid')",
+                  (installation, package()['project'], platform_uid))
+    install(owner, migration, artifacts())
+    migration.execute((folder / '0005_customer_directory.sql').read_text(), prepare=False)
+    with migration.transaction():
+        migration.execute((folder / '0006_customer_lifecycle.sql').read_text(), prepare=False)
+    return owner, migration, platform_uid
+
+
+def expect_error(connection, sql, params, code):
+    try:
+        connection.execute(sql, params)
+    except psycopg.Error as exc:
+        assert exc.sqlstate == code, (exc.sqlstate, str(exc), sql)
+        return
+    raise AssertionError(f'expected {code}: {sql}')
+
+
+def qualify():
+    with Cluster() as cluster:
+        owner, migration, platform_uid = replay(cluster)
+        dedicated, app = cluster.connect('bri_customer_admin_api'), cluster.connect('bri_app')
+        owner.execute('INSERT INTO bri.provider_event_source(issuer) VALUES (%s)', (ISSUER,))
+        actor = owner.execute('SELECT principal_id FROM bri.iam_installation').fetchone()[0]
+        sid = uuid4()
+        owner.execute('INSERT INTO bri.auth_sessions(auth_user_id,principal_id,session_id) VALUES (%s,%s,%s)', (platform_uid, actor, sid))
+        now = owner.execute('SELECT clock_timestamp()').fetchone()[0]
+        create = 'SELECT bri.create_platform_customer(%s,%s,%s,%s,%s,%s,%s,%s,%s)'
+        args = lambda t, totp=now, s=sid: (t, 'Black Raven Studios', 'internal', 'Black Raven Studios', platform_uid, s, ISSUER, totp, uuid4())
+        checks = []
+
+        # Create: only the dedicated login, fresh TOTP, live session, valid identifier.
+        expect_error(app, create, args('tenant-brs'), '42501'); checks.append('bri_app cannot create')
+        expect_error(dedicated, create, args('tenant-brs', totp=now.replace(year=now.year - 1)), '42501'); checks.append('stale TOTP denied')
+        expect_error(dedicated, create, args('tenant-brs', s=uuid4()), '42501'); checks.append('unknown session denied')
+        expect_error(dedicated, create, args('Tenant-Bad'), '42501'); checks.append('invalid identifier denied')
+        assert dedicated.execute(create, args('tenant-brs')).fetchone() == ('tenant-brs',)
+        # Existing security lifecycle: the actor's new root authority invalidates their sessions.
+        assert owner.execute('SELECT revoked_at IS NOT NULL FROM bri.auth_sessions WHERE session_id=%s', (sid,)).fetchone() == (True,)
+        expect_error(dedicated, create, args('tenant-brs-2'), '42501'); checks.append('creating a customer ends the creator session (re-authentication required)')
+        def relogin():
+            new = uuid4()
+            owner.execute('INSERT INTO bri.auth_sessions(auth_user_id,principal_id,session_id) VALUES (%s,%s,%s)', (platform_uid, actor, new))
+            return new
+        sid = relogin()
+        expect_error(dedicated, create, args('tenant-brs', s=sid), '23505'); checks.append('duplicate customer rejected')
+        perms = owner.execute("SELECT array_agg(r.permission) FROM bri.auth_role_assignments a JOIN bri.role_permissions r USING(tenant_id,role_id) "
+                              "WHERE a.tenant_id='tenant-brs' AND a.principal_id=%s", (actor,)).fetchone()[0]
+        assert perms == ['platform:client_admin:manage'], perms; checks.append('platform authority is client-admin only (no knowledge permission)')
+        assert owner.execute("SELECT count(*) FROM bri.org_nodes WHERE tenant_id='tenant-brs' AND parent_node_id IS NULL").fetchone() == (1,)
+        assert owner.execute("SELECT min_emergency_admins FROM bri.tenant_admin_policies WHERE tenant_id='tenant-brs'").fetchone() == (2,)
+        assert owner.execute("SELECT count(*) FROM bri.security_audit_events WHERE tenant_id='tenant-brs' AND event_type='platform.tenant.created'").fetchone() == (1,)
+        directory = dedicated.execute('SELECT * FROM bri.read_platform_customers(%s,%s,%s,%s)', (platform_uid, sid, ISSUER, 'tenant-brs')).fetchall()
+        assert directory == [('tenant-brs', 'Black Raven Studios', False, 0, 2)], directory; checks.append('directory shows new customer, not activated, 0/2')
+
+        # Prepare two administrator accounts with the accepted routine.
+        first, second, stranger = uuid4(), uuid4(), uuid4()
+        for uid, mail in ((first, 'a1@example.invalid'), (second, 'a2@example.invalid'), (stranger, 'x@example.invalid')):
+            owner.execute("INSERT INTO auth.users VALUES (%s,%s,clock_timestamp(),'{\"provider\":\"email\"}',false,NULL,NULL)", (uid, mail))
+        principals = dedicated.execute('SELECT bri.prepare_initial_customer_admins(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)',
+                                       ('tenant-brs', platform_uid, sid, ISSUER, now, first, 'a1@example.invalid', second, 'a2@example.invalid', uuid4())).fetchone()[0]
+        assert len(principals) == 2
+
+        activate = 'SELECT bri.activate_platform_customer(%s,%s,%s,%s,%s,%s)'
+        expect_error(dedicated, activate, ('tenant-brs', platform_uid, sid, ISSUER, now, uuid4()), '23514'); checks.append('activation blocked below two eligible administrators')
+
+        confirm = 'SELECT * FROM bri.confirm_customer_administrator(%s,%s,%s,%s)'
+        fresh = lambda: owner.execute('SELECT clock_timestamp()').fetchone()[0]
+        expect_error(app, confirm, (first, ISSUER, fresh(), uuid4()), '42501'); checks.append('bri_app cannot confirm')
+        expect_error(dedicated, confirm, (stranger, ISSUER, fresh(), uuid4()), '42501'); checks.append('unprepared account cannot self-confirm')
+        expect_error(dedicated, confirm, (platform_uid, ISSUER, fresh(), uuid4()), '42501'); checks.append('platform administrator cannot confirm as customer administrator')
+        expect_error(dedicated, confirm, (first, ISSUER, now.replace(year=now.year - 1), uuid4()), '42501'); checks.append('stale target TOTP denied')
+        expect_error(dedicated, confirm, (first, 'https://evil.example/auth/v1', fresh(), uuid4()), '42501'); checks.append('unknown issuer denied')
+        row = dedicated.execute(confirm, (first, ISSUER, fresh(), uuid4())).fetchone()
+        assert row[0] == 'tenant-brs' and row[2] is True, row
+        again = dedicated.execute(confirm, (first, ISSUER, fresh(), uuid4())).fetchone()
+        assert again[2] is False; checks.append('re-confirmation refreshes eligibility without a second confirmation event')
+        expect_error(dedicated, activate, ('tenant-brs', platform_uid, sid, ISSUER, now, uuid4()), '23514'); checks.append('one eligible administrator is not enough')
+        dedicated.execute(confirm, (second, ISSUER, fresh(), uuid4()))
+        assert owner.execute("SELECT count(*) FROM bri.governance_eligible WHERE tenant_id='tenant-brs'").fetchone() == (2,)
+        window = owner.execute("SELECT bool_and(verified_until - observed_at = interval '15 minutes') FROM bri.client_totp_observations WHERE tenant_id='tenant-brs'").fetchone()
+        assert window == (True,); checks.append('eligibility evidence expires after 15 minutes')
+
+        # A second customer: its platform authority does not cover tenant-brs and vice versa.
+        assert dedicated.execute(create, ('tenant-noordlicht-demo', 'Noordlicht', 'municipality', 'Gemeente Noordlicht', platform_uid, sid, ISSUER, now, uuid4())).fetchone()
+        sid = relogin()
+        expect_error(dedicated, activate, ('tenant-noordlicht-demo', platform_uid, sid, ISSUER, now, uuid4()), '23514'); checks.append('other customer not activatable without its own administrators')
+
+        expect_error(app, activate, ('tenant-brs', platform_uid, sid, ISSUER, now, uuid4()), '42501'); checks.append('bri_app cannot activate')
+        expect_error(dedicated, activate, ('tenant-brs', platform_uid, sid, ISSUER, now.replace(year=now.year - 1), uuid4()), '42501'); checks.append('activation requires fresh platform TOTP')
+        dedicated.execute(activate, ('tenant-brs', platform_uid, sid, ISSUER, now, uuid4()))
+        assert owner.execute("SELECT activated_by FROM bri.client_activation WHERE tenant_id='tenant-brs'").fetchone() == (actor,)
+        expect_error(dedicated, activate, ('tenant-brs', platform_uid, sid, ISSUER, now, uuid4()), '42501'); checks.append('activation is one-way')
+        assert dedicated.execute('SELECT activated, eligible_administrators FROM bri.read_platform_customers(%s,%s,%s,%s)', (platform_uid, sid, ISSUER, 'tenant-brs')).fetchone() == (True, 2)
+        events = owner.execute("SELECT event_type, count(*) FROM bri.security_audit_events WHERE tenant_id='tenant-brs' AND event_type NOT LIKE 'auth.%' GROUP BY 1 ORDER BY 1").fetchall()
+        assert events == [('platform.client.activated', 1), ('platform.client_admin.prepared', 2), ('platform.tenant.created', 1), ('tenant.client_admin.confirmed', 2)], events
+        checks.append('audit trail: created, 2 prepared, 2 confirmed, activated')
+
+        # bri_app cannot forge lifecycle audit events.
+        expect_error(app, "INSERT INTO bri.security_audit_events(tenant_id,actor_principal_id,subject_principal_id,event_type,outcome) VALUES ('tenant-brs',%s,%s,'platform.client.activated','success')", (actor, actor), '42501')
+        checks.append('bri_app cannot forge lifecycle audit events')
+
+        # Revocation: a revoked platform session cannot create.
+        owner.execute('UPDATE bri.auth_sessions SET revoked_at=clock_timestamp() WHERE session_id=%s', (sid,))
+        expect_error(dedicated, create, args('tenant-after-revoke', s=sid), '42501'); checks.append('revoked platform session denied')
+        for line in checks:
+            print('PASS', line)
+        print(f'Customer lifecycle qualification passed ({len(checks)} checks)')
+
+
+if __name__ == '__main__':
+    qualify()
