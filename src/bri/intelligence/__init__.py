@@ -244,21 +244,34 @@ class AnalysisService:
                 expected_purpose=ProcessingPurpose.INTERNAL_REVIEW, now=self.clock())
         except Exception:
             raise _Abstain('shield_unverified') from None
+        from bri.intelligence.providers import GATEWAY_CAPABILITY, EgressRefused, GatewayProviderAdapter
+        adapter = self.registry._providers[config.provider]
+        external = type(adapter) is GatewayProviderAdapter
+        if external:
+            # Recorded before the call: a failed external call may still have delivered content.
+            accounting['provenance'] = {'provider': config.provider, 'model': adapter.model,
+                'generation': 'external-model', 'egress': 'attempted',
+                'shield_envelope_expires_at': str(getattr(screened.gateway_envelope, 'expires_at', ''))}
         try:
-            reply = self.registry._providers[config.provider].analyze(json.loads(verified.sanitised_content))
+            content = json.loads(verified.sanitised_content)
+            reply = adapter.analyze(content, GATEWAY_CAPABILITY) if external else adapter.analyze(content)
+        except EgressRefused:
+            if external:
+                accounting['provenance'] = {**accounting['provenance'], 'egress': 'refused_before_send'}
+            raise _Abstain('egress_not_approved') from None
         except Exception:
             raise _Abstain('provider_failed') from None
         if not isinstance(reply, ProviderReply) or type(reply.input_units) is not int or type(reply.output_units) is not int or reply.input_units < 0 or reply.output_units < 0 or reply.usage_kind != 'observed_utf8_bytes':
             raise _Abstain('invalid_usage')
         cost = _cost(reply.input_units, reply.output_units, config)
-        adapter = self.registry._providers[config.provider]
         provenance = {'provider': config.provider, 'model': getattr(adapter, 'model', 'deterministic-excerpt-v1'),
             'profile_version': PROFILES[request.profile_id].version,
             'prompt': asdict(prompt.provenance), 'pricing_version': config.pricing_version,
             'usage_kind': reply.usage_kind,
             'billing': 'local accounting only; no provider bill' if type(adapter) is DeterministicAdapter
                        else 'local byte accounting; provider bills separately',
-            'generation': 'deterministic' if type(adapter) is DeterministicAdapter else 'external-model'}
+            'generation': 'deterministic' if type(adapter) is DeterministicAdapter else 'external-model',
+            **({'egress': 'completed'} if external else {})}
         accounting.update(cost=cost, usage=(reply.input_units, reply.output_units), provenance=provenance)
         self._fresh_execute(request, evidence, 'after')
         if reply.input_units != len(encoded) or reply.output_units != len(_encode(reply.output)):

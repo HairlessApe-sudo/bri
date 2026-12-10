@@ -99,7 +99,14 @@ No route composes the adapter.
 
 **Labelling.** Provenance labels results `external-model` vs `deterministic`, so deterministic briefs are never presented as AI.
 
-**Tests** use mock transport only; no external AI was called. A second independent review of this adapter is running; its outcome is in the final message.
+**Hardening after independent review** (no blockers found):
+- the adapter is immutable and re-checks its endpoint at every call;
+- it accepts calls only from the Gateway (capability);
+- IP-literal hosts are refused;
+- responses must be uncompressed, with an overall deadline and a raw-size bound;
+- provenance records `egress: attempted / refused_before_send / completed`, so a failed call that may have delivered content is visible.
+
+**Tests** use mock transport only; no external AI was called.
 
 ### Knowledge Base
 

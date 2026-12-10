@@ -24,8 +24,13 @@ def reply_with(build):
         body = json.loads(request.content)
         seen.append((request, body))
         payload = json.loads(body['messages'][1]['content'])
-        return build(payload)
+        return streamed(build(payload))
     return seen, httpx.MockTransport(handler)
+
+
+def streamed(response):
+    # Real network responses are streamed; mirror that so the adapter's raw reads are exercised.
+    return httpx.Response(response.status_code, headers=response.headers, stream=httpx.ByteStream(response.content))
 
 
 def excerpt_reply(payload):
@@ -47,6 +52,26 @@ class Construction(unittest.TestCase):
                 EgressApproval(**{'reference': 'OWNER-AI-TEST-01', 'host': 'ai-gateway.example.test',
                                   'model': 'm', 'region_note': 'EU', **bad})
         self.assertNotIn(KEY, repr(GatewayProviderAdapter(APPROVAL, KEY)))
+        with self.assertRaises(ValueError):
+            EgressApproval('OWNER-AI-TEST-01', '10.0.0.1', 'm', 'EU')
+
+    def test_immutable_and_gateway_only(self):
+        import dataclasses
+        from bri.intelligence.providers import EgressRefused
+        seen, transport = reply_with(excerpt_reply)
+        adapter = GatewayProviderAdapter(APPROVAL, KEY, transport=transport)
+        with self.assertRaises(dataclasses.FrozenInstanceError):
+            adapter.endpoint = 'http://evil.example/'
+        with patch.dict(os.environ, {APPROVAL_ENV: APPROVAL.reference}), self.assertRaises(EgressRefused):
+            adapter.analyze({'untrusted_documents': []})
+        self.assertEqual(seen, [])
+
+    def test_compressed_responses_are_refused(self):
+        from bri.intelligence.providers import GATEWAY_CAPABILITY
+        transport = httpx.MockTransport(lambda r: streamed(httpx.Response(200, headers={'content-encoding': 'gzip'}, content=b'x')))
+        adapter = GatewayProviderAdapter(APPROVAL, KEY, transport=transport)
+        with patch.dict(os.environ, {APPROVAL_ENV: APPROVAL.reference}), self.assertRaises(RuntimeError):
+            adapter.analyze({'untrusted_documents': []}, GATEWAY_CAPABILITY)
 
 
 class ThroughGateway(base.PipelineTests):
@@ -63,9 +88,13 @@ class ThroughGateway(base.PipelineTests):
         seen, _ = self.external()
         with patch.dict(os.environ, {APPROVAL_ENV: ''}):
             result = self.run_external()
-        self.assertEqual((result.status, result.reason), ('abstained', 'provider_failed'))
+        self.assertEqual((result.status, result.reason), ('abstained', 'egress_not_approved'))
+        self.assertEqual(result.provenance['egress'], 'refused_before_send')
         with patch.dict(os.environ, {APPROVAL_ENV: 'OWNER-AI-OTHER-01'}):
-            self.assertEqual(self.run_external().reason, 'provider_failed')
+            self.assertEqual(self.run_external().reason, 'egress_not_approved')
+        env = {k: v for k, v in os.environ.items() if k != APPROVAL_ENV}
+        with patch.dict(os.environ, env, clear=True):
+            self.assertEqual(self.run_external().reason, 'egress_not_approved')
         self.assertEqual(seen, [])  # nothing left the process
 
     def test_disabled_config_never_calls(self):
@@ -111,8 +140,10 @@ class ThroughGateway(base.PipelineTests):
                 with patch.dict(os.environ, {APPROVAL_ENV: APPROVAL.reference}):
                     result = self.run_external()
                 self.assertEqual((result.status, result.reason, result.claims), ('abstained', reason, ()))
-                self.assertNotIn('secret', repr(result))
+                self.assertNotIn('secret', repr(result)); self.assertNotIn(KEY, repr(result))
                 self.assertEqual(len(seen), 1)
+                self.assertEqual(result.provenance['generation'], 'external-model')
+                self.assertIn(result.provenance['egress'], ('attempted', 'completed'))
 
     def test_shield_block_prevents_egress(self):
         seen, _ = self.external()

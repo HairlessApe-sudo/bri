@@ -17,9 +17,11 @@ token counts are not trusted for limits.
 """
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
 import re
+import time
 from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
@@ -40,6 +42,20 @@ _HOST = re.compile(r'^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9
 APPROVAL_ENV = 'BRI_AI_EXTERNAL_EXECUTION'
 
 
+def _is_ip(host: str) -> bool:
+    try:
+        ipaddress.ip_address(host)
+        return True
+    except ValueError:
+        return False
+
+
+# Capability passed only by AnalysisService after Shield verification; analyze()
+# refuses any other caller. Defence in depth: code in this process could still
+# import it, so the env gate and approval remain the primary controls.
+GATEWAY_CAPABILITY = object()
+
+
 class EgressRefused(RuntimeError):
     """External execution not approved for this call."""
 
@@ -54,7 +70,7 @@ class EgressApproval:
     def __post_init__(self):
         if not re.fullmatch(r'[A-Z][A-Z0-9-]{5,63}', self.reference or ''):
             raise ValueError('invalid_approval_reference')
-        if not _HOST.fullmatch(self.host or '') or len(self.host) > 253:
+        if not _HOST.fullmatch(self.host or '') or len(self.host) > 253 or _is_ip(self.host):
             raise ValueError('invalid_provider_host')
         if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}', self.model or ''):
             raise ValueError('invalid_model')
@@ -62,7 +78,7 @@ class EgressApproval:
             raise ValueError('invalid_region_note')
 
 
-@dataclass
+@dataclass(frozen=True)
 class GatewayProviderAdapter:
     approval: EgressApproval
     api_key: str = field(repr=False)
@@ -74,24 +90,32 @@ class GatewayProviderAdapter:
     def __post_init__(self):
         if not isinstance(self.approval, EgressApproval):
             raise ValueError('approval_required')
-        self.endpoint = self.endpoint or f'https://{self.approval.host}/v1/chat/completions'
-        parts = urlsplit(self.endpoint)
-        if (parts.scheme != 'https' or parts.hostname != self.approval.host or parts.port not in (None, 443)
-                or parts.username or parts.password or parts.query or parts.fragment):
-            raise ValueError('endpoint_not_approved')
+        object.__setattr__(self, 'endpoint', self.endpoint or f'https://{self.approval.host}/v1/chat/completions')
+        self._check_endpoint()
         if not isinstance(self.api_key, str) or not 16 <= len(self.api_key) <= 512 or any(c.isspace() for c in self.api_key):
             raise ValueError('invalid_api_key')
         if not 1 <= self.timeout_seconds <= 120 or not 1024 <= self.max_response_bytes <= 1 << 20:
             raise ValueError('invalid_limits')
 
+    def _check_endpoint(self):
+        parts = urlsplit(self.endpoint)
+        if (not isinstance(self.approval, EgressApproval) or parts.scheme != 'https'
+                or parts.hostname != self.approval.host or parts.port not in (None, 443)
+                or parts.username or parts.password or parts.query or parts.fragment):
+            raise ValueError('endpoint_not_approved')
+
     @property
     def model(self) -> str:
         return self.approval.model
 
-    def analyze(self, request: dict) -> ProviderReply:
+    def analyze(self, request: dict, capability: object = None) -> ProviderReply:
+        if capability is not GATEWAY_CAPABILITY:
+            raise EgressRefused('gateway_required')
         # Checked at every call: revoking the environment value stops egress immediately.
         if os.environ.get(APPROVAL_ENV) != self.approval.reference:
             raise EgressRefused('external_ai_not_approved')
+        self._check_endpoint()
+        deadline = time.monotonic() + self.timeout_seconds
         sent = _encode(request)
         body = {'model': self.approval.model, 'temperature': 0,
                 'response_format': {'type': 'json_object'},
@@ -101,14 +125,17 @@ class GatewayProviderAdapter:
                           follow_redirects=False, trust_env=False) as client:
             with client.stream('POST', self.endpoint, json=body,
                                headers={'Authorization': f'Bearer {self.api_key}',
-                                        'Content-Type': 'application/json'}) as response:
-                if response.status_code != 200:
+                                        'Content-Type': 'application/json',
+                                        'Accept-Encoding': 'identity'}) as response:
+                if response.status_code != 200 or response.headers.get('content-encoding', 'identity') != 'identity':
                     raise RuntimeError('provider_status')
                 raw = bytearray()
-                for chunk in response.iter_bytes():
+                for chunk in response.iter_raw():
                     raw += chunk
                     if len(raw) > self.max_response_bytes:
                         raise RuntimeError('provider_response_too_large')
+                    if time.monotonic() > deadline:
+                        raise RuntimeError('provider_deadline')
         try:
             envelope = json.loads(bytes(raw))
             content = envelope['choices'][0]['message']['content']
