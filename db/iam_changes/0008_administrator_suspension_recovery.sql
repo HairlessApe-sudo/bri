@@ -62,6 +62,22 @@ BEGIN
  END LOOP;
 END $patch$;
 
+-- Non-count invariant kept from the dropped 0009 trigger: a customer
+-- administrator account never becomes a platform superadmin (it would leave the
+-- eligible set and be unsuspendable through the customer workflow).
+CREATE OR REPLACE FUNCTION bri.guard_platform_grant_separation() RETURNS trigger
+ LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+BEGIN
+ IF EXISTS (SELECT FROM bri.auth_tenant_memberships m WHERE m.principal_id=NEW.principal_id AND m.membership_type='admin') THEN
+   RAISE EXCEPTION 'customer administrator accounts cannot hold platform grants' USING ERRCODE='42501';
+ END IF;
+ RETURN NEW;
+END $$;
+REVOKE ALL ON FUNCTION bri.guard_platform_grant_separation() FROM PUBLIC,bri_app;
+DROP TRIGGER IF EXISTS platform_grant_separation ON bri.platform_superadmins;
+CREATE TRIGGER platform_grant_separation BEFORE INSERT OR UPDATE OF principal_id ON bri.platform_superadmins
+FOR EACH ROW EXECUTE FUNCTION bri.guard_platform_grant_separation();
+
 -- 3. Audit vocabulary. platform.client_admin.suspended exists in the base list.
 DO $$
 DECLARE old_check text;
@@ -190,7 +206,7 @@ END $$;
 CREATE OR REPLACE FUNCTION bri.prepare_recovery_customer_administrator(t text, uid uuid, sid uuid, issuer text,
  totp timestamptz, target_uid uuid, target_mailbox text, correlation uuid)
  RETURNS uuid LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
-DECLARE actor uuid; pending_principal uuid; eligible bigint; pending bigint; minimum integer;
+DECLARE actor uuid; pending_principal uuid; standing bigint; minimum integer;
 BEGIN
  IF session_user <> 'bri_customer_admin_api' OR current_setting('transaction_isolation') <> 'read committed'
  OR t IS NULL OR correlation IS NULL OR target_uid IS NULL OR target_uid=uid
@@ -204,12 +220,14 @@ BEGIN
  OR NOT EXISTS (SELECT FROM bri.client_activation a WHERE a.tenant_id=t) THEN
    RAISE EXCEPTION 'Administrator recovery denied' USING ERRCODE='42501';
  END IF;
- SELECT count(*) INTO eligible FROM bri.governance_eligible e WHERE e.tenant_id=t;
- SELECT count(*) INTO pending FROM bri.auth_tenant_memberships m
-  WHERE m.tenant_id=t AND m.membership_type='admin' AND m.status='pending';
+ -- Standing = administrator accounts that are not suspended (active or pending),
+ -- eligible or not: a temporarily ineligible administrator re-confirms instead.
+ SELECT count(*) INTO standing FROM bri.auth_tenant_memberships m JOIN bri.auth_principals p USING(principal_id)
+  WHERE m.tenant_id=t AND m.membership_type='admin' AND m.status IN ('pending','active')
+    AND p.status IN ('pending','active') AND p.deletion_requested_at IS NULL;
  SELECT p.min_emergency_admins INTO minimum FROM bri.tenant_admin_policies p WHERE p.tenant_id=t;
  -- Only to restore the minimum, never to grow the administrator group.
- IF minimum IS NULL OR eligible + pending >= minimum THEN
+ IF minimum IS NULL OR standing >= minimum THEN
    RAISE EXCEPTION 'Administrator recovery not required' USING ERRCODE='55000';
  END IF;
  IF bri_iam_owner.customer_identity_matches(target_uid,target_mailbox) IS DISTINCT FROM true

@@ -358,6 +358,8 @@ def suspension_and_recovery(owner, migration, dedicated, app, platform_uid, acto
     expect_error(dedicated, suspend, ('tenant-brs', p_second, first, session(first), ISSUER, fresh(), uuid4()), '42501')
     checks.append('the suspended administrator has no authority left')
 
+    expect_error(owner, 'INSERT INTO bri.platform_superadmins(principal_id,status) VALUES (%s,%s)', (p_second, 'active'), '42501')
+    checks.append('a customer administrator account can never receive a platform grant')
     # Recovery by the platform authority: replacement administrator, self-confirmed.
     replacement, extra = uuid4(), uuid4()
     for uid, mail in ((replacement, 'r1@example.invalid'), (extra, 'r2@example.invalid')):
@@ -369,6 +371,12 @@ def suspension_and_recovery(owner, migration, dedicated, app, platform_uid, acto
     expect_error(dedicated, recover, ('tenant-brs', second, second_sid, ISSUER, fresh(), replacement, 'r1@example.invalid', uuid4()), '42501')
     checks.append('recovery: platform authority only; never itself, a linked identity or a mismatched mailbox; customer admins cannot add admins this way')
     pending = dedicated.execute(recover, ('tenant-brs', platform_uid, sid, ISSUER, fresh(), replacement, 'r1@example.invalid', uuid4())).fetchone()[0]
+    # The standing (temporarily ineligible) administrator does not open a further slot.
+    owner.execute('UPDATE bri.session_guards SET latest_provider_change=clock_timestamp() WHERE principal_id=%s', (p_second,))
+    expect_error(dedicated, recover, ('tenant-brs', platform_uid, sid, ISSUER, fresh(), extra, 'r2@example.invalid', uuid4()), '55000')
+    dedicated.execute('SELECT * FROM bri.confirm_customer_administrator(%s,%s,%s,%s)', (second, ISSUER, fresh(), uuid4()))
+    second_sid = session(second)
+    checks.append('a temporarily ineligible but standing administrator opens no recovery slot')
     expect_error(dedicated, recover, ('tenant-brs', platform_uid, sid, ISSUER, fresh(), extra, 'r2@example.invalid', uuid4()), '55000')
     checks.append('recovery only restores the minimum (1 eligible + 1 pending: no further preparation)')
     dedicated.execute('SELECT * FROM bri.confirm_customer_administrator(%s,%s,%s,%s)', (replacement, ISSUER, fresh(), uuid4()))
