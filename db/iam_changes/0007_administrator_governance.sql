@@ -4,8 +4,13 @@
 --    customer admin whose most recent provider MFA evidence is positive.
 --    It no longer lapses when authentication freshness lapses. A provider
 --    negative (factor removed/reset, recorded by 0011 as verified_until NULL),
---    suspension, deactivation, deletion request or link loss still removes it
---    immediately. Activation and client_is_operational therefore no longer
+--    any provider credential change (password or factor, 0011
+--    latest_provider_change) after the evidence, an unconfirmed credential
+--    operation, suspension, deactivation, deletion request or link loss still
+--    removes it immediately. After a credential change the administrator
+--    regains eligibility only by confirming again with a newer TOTP.
+--    Eligibility now relies on provider security events arriving: monitor the
+--    provider-event ingest (see deploy/BRI-BRSTUDIOS-DEPLOYMENT.md). Activation and client_is_operational therefore no longer
 --    need simultaneous recent sign-in by both administrators.
 --  * Explicit four-eyes approvals keep two distinct eligible accounts, with a
 --    4-hour authentication freshness window (was 15 minutes).
@@ -31,6 +36,10 @@ WHERE m.membership_type='admin' AND m.status='active' AND p.status='active'
   -- Persistent: latest evidence must be a positive MFA observation already
   -- made; its 15-minute verified_until is an evidence field, not an expiry.
   AND e.observed_at <= clock_timestamp() AND e.verified_until IS NOT NULL
+  AND NOT EXISTS (SELECT FROM bri.session_guards g WHERE g.principal_id=p.principal_id
+                  AND g.latest_provider_change >= e.observed_at)
+  AND NOT EXISTS (SELECT FROM bri.credential_operations c WHERE c.principal_id=p.principal_id
+                  AND c.confirmed_at IS NULL)
   AND NOT EXISTS (SELECT FROM bri.platform_superadmins s WHERE s.principal_id=p.principal_id);
 REVOKE ALL ON bri.governance_eligible FROM PUBLIC,bri_app;
 
@@ -40,6 +49,10 @@ DO $upgrade$
 DECLARE definition text;
 BEGIN
  definition := pg_get_functiondef('bri.approval_actor(text)'::regprocedure);
+ IF array_length(string_to_array(definition, $new$stamp < clock_timestamp()-interval '4 hours'$new$), 1) = 2
+    AND position('15 minutes' IN definition) = 0 THEN
+   RETURN;  -- already applied: re-running 0007 is a no-op
+ END IF;
  IF array_length(string_to_array(definition, $old$stamp < clock_timestamp()-interval '15 minutes'$old$), 1) <> 2 THEN
    RAISE EXCEPTION 'unexpected approval actor definition';
  END IF;

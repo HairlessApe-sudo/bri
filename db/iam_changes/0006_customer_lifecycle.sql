@@ -164,7 +164,7 @@ BEGIN
   WHERE m.principal_id=subject AND m.tenant_id=t AND m.membership_type='admin' AND m.status='pending';
  IF FOUND THEN first := true; END IF;
  -- Evidence time is the provider TOTP time, so any later provider negative supersedes it
- -- and eligibility never outlasts TOTP + 15 minutes.
+ -- (0007: eligibility then persists until a negative or a credential change.)
  PERFORM bri.record_client_totp_observation(t,subject,uid,$2,totp,totp+interval '15 minutes');
  IF first THEN
    INSERT INTO bri.security_audit_events(tenant_id,actor_principal_id,subject_principal_id,event_type,outcome,request_id)

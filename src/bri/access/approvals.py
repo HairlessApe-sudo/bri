@@ -18,7 +18,7 @@ from uuid import UUID
 import psycopg
 from psycopg.pq import TransactionStatus
 
-from bri.api.authentication import AuthenticatedIdentity, has_recent_mfa
+from bri.api.authentication import FOUR_EYES_MFA_SECONDS, AuthenticatedIdentity, has_recent_mfa
 from bri.api.provider_mfa import ProviderMfaAdmin, ProviderMfaError
 
 ACTION = "USER_MFA_RESET"
@@ -36,7 +36,7 @@ class ApprovalContext:
     def bind(self, db: psycopg.Connection) -> None:
         ident = self.identity
         if (
-            not has_recent_mfa(ident)
+            not has_recent_mfa(ident, FOUR_EYES_MFA_SECONDS)
             or not self.tenant_id
             or not isinstance(self.correlation_id, UUID)
         ):

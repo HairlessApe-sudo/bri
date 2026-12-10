@@ -4,11 +4,14 @@ Run: BRI_TEST_PG_BIN=/usr/lib/postgresql/17/bin PYTHONPATH=.:src python -m tests
 Private Unix socket, TCP disabled, trust auth inside a throwaway data directory,
 torn down on exit. No DSN, network or credential input.
 
-LIMITATION: the four AM7 supplemental migrations (0044-0047) are not in git.
-Only the three names 0002 references are shimmed (am7_prefix_matches, am7_permit,
-am7_consumed) and the shims are revoked from PUBLIC. The binding qualification
-is Hermes's PostgreSQL 17 AM7 replay (tests/demo09_iam_pg17.py) extended with
-this file; this harness proves the lifecycle logic and denials.
+Default mode: the four AM7 supplemental migrations (0044-0047) are not in git, so
+only the three names 0002 references are shimmed (am7_prefix_matches, am7_permit,
+am7_consumed) and the shims are revoked from PUBLIC.
+
+BINDING mode (BRI_QUALIFY_AM7=1): PostgreSQL 17 from ~/.local/share/bri-tools and the
+exact accepted AM7 supplemental artifacts from ~/.local/share/bri-dev-02-am15, every
+file checked against architecture/demo04-migration-manifest.json, no shims:
+  BRI_QUALIFY_AM7=1 PYTHONPATH=.:src:tests python -m tests.demo09_customer_lifecycle_pg
 """
 import hashlib
 import json
@@ -24,7 +27,10 @@ import psycopg
 
 ROOT = Path(__file__).resolve().parents[1]
 ISSUER = 'https://bwqdyibvuecgthtatrtv.supabase.co/auth/v1'
-BIN = Path(os.environ.get('BRI_TEST_PG_BIN', '/usr/lib/postgresql/16/bin'))
+BINDING = os.environ.get('BRI_QUALIFY_AM7') == '1'
+PG17 = Path.home() / '.local/share/bri-tools/postgresql17/root/usr'
+AM7 = Path.home() / '.local/share/bri-dev-02-am15'
+BIN = PG17 / 'lib/postgresql/17/bin' if BINDING else Path(os.environ.get('BRI_TEST_PG_BIN', '/usr/lib/postgresql/16/bin'))
 
 
 class Cluster:
@@ -35,7 +41,8 @@ class Cluster:
         if self.as_root:
             os.chmod(self.tmp, 0o700)
             shutil.chown(self.tmp, 'postgres')
-        self._run('initdb', '-D', str(self.data), '--no-locale', '-E', 'UTF8', '-U', 'postgres', '-A', 'trust')
+        extra = ['-L', str(PG17 / 'share/postgresql/17')] if BINDING else []
+        self._run('initdb', '-D', str(self.data), *extra, '--no-locale', '-E', 'UTF8', '-U', 'postgres', '-A', 'trust')
         self._run('pg_ctl', '-D', str(self.data), '-l', f'{self.tmp}/log', '-o', f"-k {self.tmp} -c listen_addresses=''", '-w', 'start')
         return self
 
@@ -44,7 +51,8 @@ class Cluster:
         if self.as_root:
             command = ['runuser', '-u', 'postgres', '--', *command]
         subprocess.run(command, check=True, capture_output=True, text=True, timeout=60,
-                       env={'PATH': '/usr/sbin:/usr/bin:/sbin:/bin', 'LC_ALL': 'C'})
+                       env={'PATH': '/usr/sbin:/usr/bin:/sbin:/bin', 'LC_ALL': 'C',
+                            **({'LD_LIBRARY_PATH': str(PG17 / 'lib/x86_64-linux-gnu')} if BINDING else {})})
 
     def connect(self, role):
         return psycopg.connect(host=self.tmp, dbname='postgres', user=role, autocommit=True)
@@ -67,14 +75,29 @@ def replay(cluster):
                   'REVOKE ALL ON TABLE auth.users FROM PUBLIC')
     migration = cluster.connect('bri_migrator')
     manifest = json.loads((ROOT / 'architecture/demo04-migration-manifest.json').read_text())
-    for row in manifest['baseline']:
+    prefix = manifest['baseline']
+    if BINDING:
+        assert migration.execute("SELECT current_setting('server_version_num')::int / 10000").fetchone() == (17,)
+        for row in prefix:  # identical to Hermes's accepted PG17 AM7 replay (tests/demo09_iam_pg17.py)
+            sql = ((AM7 if row.get('source') == 'supplemental-reference' else ROOT) / row['path']).read_bytes()
+            assert hashlib.sha256(sql).hexdigest() == row['sha256'], row['path']
+            with migration.transaction():
+                migration.execute(sql.decode(), prepare=False)
+                if row['version'][:4] >= '0003':
+                    for prior in prefix[:2]:
+                        migration.execute('UPDATE bri.schema_migrations SET checksum=%s WHERE version=%s AND checksum IS NULL', (prior['sha256'], prior['version']))
+                    migration.execute('INSERT INTO bri.schema_migrations(version,checksum) VALUES (%s,%s)', (row['version'], row['sha256']))
+        assert migration.execute('SELECT bri.am7_prefix_matches(true)').fetchone() == (True,)
+        print('PASS binding prefix: PostgreSQL 17 + exact AM7 supplemental artifacts (%d files)' % len(prefix))
+    for row in ([] if BINDING else prefix):
         if row.get('source') == 'supplemental-reference':
             continue
         sql = (ROOT / row['path']).read_bytes()
         assert hashlib.sha256(sql).hexdigest() == row['sha256'], row['path']
         with migration.transaction():
             migration.execute(sql.decode(), prepare=False)
-    migration.execute("CREATE FUNCTION bri.am7_prefix_matches(boolean) RETURNS boolean LANGUAGE sql AS 'SELECT true'; "
+    if not BINDING:
+        migration.execute("CREATE FUNCTION bri.am7_prefix_matches(boolean) RETURNS boolean LANGUAGE sql AS 'SELECT true'; "
                       "CREATE TABLE bri.am7_permit(id int); CREATE TABLE bri.am7_consumed(operation text); "
                       "REVOKE ALL ON FUNCTION bri.am7_prefix_matches(boolean) FROM PUBLIC; "
                       "REVOKE ALL ON bri.am7_permit, bri.am7_consumed FROM PUBLIC")
@@ -224,6 +247,37 @@ def qualify():
             owner.execute("SELECT set_config('bri.tenant_id','tenant-brs',true), set_config('bri.auth_user_id',%s,true)", (str(first),))
             assert owner.execute("SELECT bri.client_is_operational('tenant-brs')").fetchone() == (True,)
         checks.append('customer stays operational with month-old administrator evidence')
+
+        eligible = lambda: owner.execute("SELECT count(*) FROM bri.governance_eligible WHERE tenant_id='tenant-brs'").fetchone()[0]
+        principal_of = lambda uid: owner.execute('SELECT principal_id FROM bri.auth_identity_links WHERE auth_user_id=%s', (uid,)).fetchone()[0]
+        # Credential change after the evidence (password reset / factor change event) removes eligibility.
+        with owner.transaction(force_rollback=True):
+            owner.execute('UPDATE bri.session_guards SET latest_provider_change=clock_timestamp() WHERE principal_id=%s', (principal_of(first),))
+            assert eligible() == 1
+        # An unconfirmed credential operation removes eligibility.
+        with owner.transaction(force_rollback=True):
+            owner.execute('INSERT INTO bri.credential_operations(operation_id,principal_id,auth_user_id,auth_issuer,kind) '
+                          "VALUES (%s,%s,%s,%s,'password_reset')", (uuid4(), principal_of(first), first, ISSUER))
+            assert eligible() == 1
+        assert eligible() == 2
+        checks.append('credential change after evidence, or pending credential operation, removes eligibility')
+        # Suspension of an eligible admin at the minimum is refused (0009 guard); after a provider
+        # negative (authenticator removed at Supabase) the account is ineligible and can be suspended.
+        with owner.transaction(force_rollback=True):
+            try:
+                with owner.transaction():
+                    owner.execute("UPDATE bri.auth_principals SET status='suspended', status_changed_at=clock_timestamp() WHERE principal_id=%s", (principal_of(first),))
+                raise AssertionError('suspension below minimum accepted')
+            except psycopg.Error as exc:
+                assert exc.sqlstate == '23514', exc.sqlstate
+            owner.execute('SELECT bri.record_client_totp_observation(%s,%s,%s,%s,clock_timestamp(),NULL)',
+                          ('tenant-brs', principal_of(first), first, ISSUER))
+            assert eligible() == 1
+            owner.execute("UPDATE bri.auth_principals SET status='suspended', status_changed_at=clock_timestamp() WHERE principal_id=%s", (principal_of(first),))
+        checks.append('eligible admin at minimum: direct suspension refused (23514); after provider negative, suspension succeeds')
+        with migration.transaction():
+            migration.execute((ROOT / 'db/iam_changes/0007_administrator_governance.sql').read_text(), prepare=False)
+        checks.append('0007 re-run is a no-op')
 
         # Four-eyes approval freshness: 4 hours (0010 approval_actor patched by 0007).
         principal_first = owner.execute('SELECT principal_id FROM bri.auth_identity_links WHERE auth_user_id=%s', (first,)).fetchone()[0]
