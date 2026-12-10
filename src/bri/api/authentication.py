@@ -44,7 +44,12 @@ class AuthenticatedIdentity:
     recovery_authenticated_at: int | None = field(default=None, init=False)
 
 
-def has_recent_mfa(identity: AuthenticatedIdentity | None) -> bool:
+RECENT_MFA_SECONDS = 15 * 60
+# Owner decision (DEMO-09): explicit four-eyes approvals accept TOTP within 4 hours.
+FOUR_EYES_MFA_SECONDS = 4 * 60 * 60
+
+
+def has_recent_mfa(identity: AuthenticatedIdentity | None, max_age_seconds: int = RECENT_MFA_SECONDS) -> bool:
     """Check at action time; this is additional to ordinary session authorization."""
     if not isinstance(identity, AuthenticatedIdentity):
         return False
@@ -55,7 +60,7 @@ def has_recent_mfa(identity: AuthenticatedIdentity | None) -> bool:
         and identity.assurance_level == "aal2"
         and "totp" in identity.assurance_methods
         and type(timestamp) is int
-        and now - 15 * 60 <= timestamp <= now
+        and now - max_age_seconds <= timestamp <= now
     )
 
 

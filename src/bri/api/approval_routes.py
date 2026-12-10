@@ -40,6 +40,7 @@ from bri.api.authentication import (
     AuthenticationUnavailable,
     MfaRejected,
     SupabaseTokenVerifier,
+    FOUR_EYES_MFA_SECONDS,
     has_recent_mfa,
 )
 from bri.api.boundary_audit import audit_denial, mark
@@ -168,7 +169,7 @@ def _router(principal_dependency, stage):
 
     def client_admin(request: Request, principal: Principal, *, step_up: bool):
         ident = getattr(request.state, "authenticated_identity", None)
-        if step_up and not has_recent_mfa(ident):
+        if step_up and not has_recent_mfa(ident, FOUR_EYES_MFA_SECONDS):
             request.state.audit_phase = "mfa"
             raise HTTPException(403, "Eligible client administrator and verified step-up required")
         request.state.audit_phase = "authority"

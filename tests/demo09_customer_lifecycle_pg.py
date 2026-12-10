@@ -98,6 +98,9 @@ def replay(cluster):
     with migration.transaction():
         migration.execute((folder / '0006_customer_lifecycle.sql').read_text(), prepare=False)
     migration.execute((folder / '0006_customer_lifecycle_readback.sql').read_text(), prepare=False)
+    with migration.transaction():
+        migration.execute((folder / '0007_administrator_governance.sql').read_text(), prepare=False)
+    migration.execute((folder / '0006_customer_lifecycle_readback.sql').read_text(), prepare=False)
     return owner, migration, platform_uid
 
 
@@ -189,8 +192,12 @@ def qualify():
         attributed = owner.execute("SELECT count(*) FROM bri.security_audit_events e JOIN bri.auth_identity_links i ON i.principal_id=e.actor_principal_id "
                                    "WHERE e.event_type='auth.access.changed' AND e.tenant_id='tenant-brs' AND i.auth_user_id=%s", (second,)).fetchone()[0]
         assert attributed >= 1, attributed; checks.append('session-invalidation audit is attributed to the confirming account, not session GUCs')
-        window = owner.execute("SELECT bool_and(verified_until - observed_at = interval '15 minutes') FROM bri.client_totp_observations WHERE tenant_id='tenant-brs'").fetchone()
-        assert window == (True,); checks.append('eligibility evidence expires after 15 minutes')
+        # Owner decision: eligibility persists after authentication freshness lapses.
+        age = lambda interval: owner.execute("UPDATE bri.client_totp_observations SET (observed_at, verified_until) = "
+                      "(SELECT x, x + interval '15 minutes' FROM (SELECT clock_timestamp() - %s::interval AS x) s) WHERE tenant_id='tenant-brs'", (interval,))
+        age('3 hours')
+        assert owner.execute("SELECT count(*) FROM bri.governance_eligible WHERE tenant_id='tenant-brs'").fetchone() == (2,)
+        checks.append('eligibility persists after authentication freshness lapses (evidence 3 h old)')
 
         # A provider negative after the TOTP supersedes the observation (then restore).
         principal_second = owner.execute('SELECT principal_id FROM bri.auth_identity_links WHERE auth_user_id=%s', (second,)).fetchone()[0]
@@ -211,6 +218,33 @@ def qualify():
         assert owner.execute("SELECT activated_by FROM bri.client_activation WHERE tenant_id='tenant-brs'").fetchone() == (actor,)
         expect_error(dedicated, activate, ('tenant-brs', platform_uid, sid, ISSUER, now, uuid4()), '42501'); checks.append('activation is one-way')
         assert dedicated.execute('SELECT activated, eligible_administrators FROM bri.read_platform_customers(%s,%s,%s,%s)', (platform_uid, sid, ISSUER, 'tenant-brs')).fetchone() == (True, 2)
+        checks.append('activation succeeded with administrator evidence hours old (no simultaneous sign-in)')
+        age('30 days')
+        with owner.transaction():
+            owner.execute("SELECT set_config('bri.tenant_id','tenant-brs',true), set_config('bri.auth_user_id',%s,true)", (str(first),))
+            assert owner.execute("SELECT bri.client_is_operational('tenant-brs')").fetchone() == (True,)
+        checks.append('customer stays operational with month-old administrator evidence')
+
+        # Four-eyes approval freshness: 4 hours (0010 approval_actor patched by 0007).
+        principal_first = owner.execute('SELECT principal_id FROM bri.auth_identity_links WHERE auth_user_id=%s', (first,)).fetchone()[0]
+        admin_sid = uuid4()
+        owner.execute('INSERT INTO bri.auth_sessions(auth_user_id,principal_id,session_id) VALUES (%s,%s,%s)', (first, principal_first, admin_sid))
+        def approval_actor(age):
+            with owner.transaction():
+                owner.execute("SELECT set_config('bri.auth_user_id',%s,true), set_config('bri.session_id',%s,true), "
+                              "set_config('bri.auth_issuer',%s,true), set_config('bri.tenant_id','tenant-brs',true), "
+                              "set_config('bri.correlation_id',%s,true), set_config('bri.aal','aal2',true), "
+                              "set_config('bri.totp_at',(clock_timestamp()-%s::interval)::text,true)",
+                              (str(first), str(admin_sid), ISSUER, str(uuid4()), age))
+                return owner.execute("SELECT bri.approval_actor('tenant-brs')").fetchone()[0]
+        assert approval_actor('3 hours 50 minutes') == principal_first
+        try:
+            approval_actor('4 hours 10 minutes'); raise AssertionError('stale four-eyes actor accepted')
+        except psycopg.Error as exc:
+            assert exc.sqlstate == '42501', exc.sqlstate
+        checks.append('four-eyes approval actor accepts TOTP within 4 hours, rejects older')
+        definition = owner.execute("SELECT pg_get_functiondef('bri.approval_actor(text)'::regprocedure)").fetchone()[0]
+        assert "interval '4 hours'" in definition and "15 minutes" not in definition
         events = owner.execute("SELECT event_type, count(*) FROM bri.security_audit_events WHERE tenant_id='tenant-brs' AND event_type NOT LIKE 'auth.%' GROUP BY 1 ORDER BY 1").fetchall()
         assert events == [('platform.client.activated', 1), ('platform.client_admin.prepared', 2), ('platform.tenant.created', 1), ('tenant.client_admin.confirmed', 2)], events
         checks.append('audit trail: created, 2 prepared, 2 confirmed, activated')
@@ -277,7 +311,7 @@ def qualify_api(cluster, owner, platform_uid, actor):
         for uid in (first, second):
             as_user(uid, uuid4())
             r = client.post('/v1/customer-administrator/confirmation', headers=auth)
-            assert r.status_code == 200 and r.json() == {'tenant_id': 'tenant-api-demo', 'first_confirmation': True, 'eligible_for_minutes': 15}, r.text
+            assert r.status_code == 200 and r.json() == {'tenant_id': 'tenant-api-demo', 'first_confirmation': True, 'eligibility': 'persistent'}, r.text
         as_user(uuid4(), uuid4())
         assert client.post('/v1/customer-administrator/confirmation', headers=auth).status_code == 403
         checks.append('API: prepared targets self-confirm (200); unknown account 403')

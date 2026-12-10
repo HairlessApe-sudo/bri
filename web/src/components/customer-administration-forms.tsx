@@ -122,7 +122,7 @@ export function ActivationControl({ customer }: { customer: { name: string; tena
     {!confirming && <button className="admin-button" type="button" onClick={() => { setConfirming(true); setResult(null); }}>Activate {customer.name}…</button>}
     {confirming && <div className="confirm-panel" role="alertdialog" aria-modal="false" aria-labelledby="confirm-activate-title">
       <h3 id="confirm-activate-title">Activate {customer.name}?</h3>
-      <p>Activation is one-way and audited. BRI checks again, at this moment, that at least two customer administrators confirmed their access within the last 15 minutes. Activation does not grant you or anyone knowledge access.</p>
+      <p>Activation is one-way and audited. BRI checks again, at this moment, that at least two customer administrator accounts are eligible. Activation does not grant you or anyone knowledge access.</p>
       <div className="admin-form-actions">
         <button className="admin-button" type="button" onClick={() => void submit()} disabled={pending} autoFocus>{pending ? 'Activating…' : 'Activate customer'}</button>
         <button className="admin-button secondary" type="button" onClick={() => setConfirming(false)} disabled={pending}>Cancel</button></div>

@@ -36,7 +36,7 @@ export const customerAdministrationContract = Object.freeze([
   { id: 'customer-create', capability: 'Customer creation', method: 'POST', path: '/v1/platform/customers', state: 'implemented-held', note: 'Creates the tenant, organisational root, two-administrator policy and your exact customer-root authority. Held until 0006 installation approval.' },
   { id: 'administrator-preparation', capability: 'Initial administrator preparation', method: 'POST', path: '/v1/platform/customers/{tenant_id}/initial-administrators', state: 'implemented-held', note: 'Backend operation delivered (DEMO-09). Held until the dedicated customer-administration database login is installed and qualified.' },
   { id: 'administrator-eligibility', capability: 'Administrator eligibility status', method: 'GET', path: '/v1/me/workspaces', state: 'available', note: 'Noordlicht only, via the platform workspace context.' },
-  { id: 'customer-activation', capability: 'Customer activation', method: 'POST', path: '/v1/platform/customers/{tenant_id}/activation', state: 'implemented-held', note: 'One-way; requires two administrators who confirmed within 15 minutes. Held until 0006 installation approval.' },
+  { id: 'customer-activation', capability: 'Customer activation', method: 'POST', path: '/v1/platform/customers/{tenant_id}/activation', state: 'implemented-held', note: 'One-way; requires two eligible administrators (each confirmed once). Held until 0006/0007 installation approval.' },
   { id: 'administrator-confirmation', capability: 'Administrator self-confirmation', method: 'POST', path: '/v1/customer-administrator/confirmation', state: 'implemented-held', note: 'Performed by each prepared administrator after their own password and authenticator sign-in.' },
 ].map(Object.freeze));
 
@@ -83,7 +83,7 @@ export function activationReadiness(customer, { operationAvailable = false } = {
   }
   const state = floor === 'met' ? (operationAvailable ? 'ready' : 'awaiting-integration') : floor === 'unmet' ? 'blocked' : 'unknown';
   const summary = state === 'ready'
-    ? 'Two eligible administrators are reported. Activation is available; eligibility lapses 15 minutes after each administrator confirmed.'
+    ? 'Two eligible administrators are reported. Activation is available.'
     : state === 'awaiting-integration'
     ? 'Prerequisites reported met. Activation stays unavailable until the operation is enabled in this environment.'
     : state === 'blocked' ? 'Activation is blocked: the administrator floor is not met.'

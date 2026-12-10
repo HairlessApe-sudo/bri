@@ -16,7 +16,7 @@ export default async function AdministratorConfirmationPage() {
   if (auth.reason) redirect(loginRoute(auth.reason));
   if (auth.destination !== '/') redirect(auth.destination ?? '/login');
   return <AuthFrame eyebrow="CUSTOMER ADMINISTRATION" title="Confirm your administrator access"
-    description="A BRI platform administrator prepared this account as a customer administrator. Confirm with your current verified sign-in. Confirmation is personal to this account and counts towards the customer’s two-administrator minimum for 15 minutes.">
+    description="A BRI platform administrator prepared this account as a customer administrator. Confirm with your current verified sign-in. Confirmation is personal to this account and counts towards the customer’s two-administrator minimum until the account or its authenticator is removed or suspended.">
     <AdministratorConfirmation enabled={lifecycleEnabled()} />
     <p className="field-hint">If this account was not prepared as an administrator, confirmation is refused and nothing changes.</p>
     <p><a href="/login">Back to sign in</a></p>

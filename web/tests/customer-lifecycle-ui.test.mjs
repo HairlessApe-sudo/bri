@@ -33,8 +33,9 @@ test('only exact server receipts count as success', () => {
   assert.equal(parseCreationReceipt(200, { tenant_id: 'tenant-abc', status: 'created', reauthentication_required: true }, 'tenant-abc'), null);
   assert.deepEqual(parseActivationReceipt(200, { tenant_id: 'tenant-abc', status: 'activated' }, 'tenant-abc'), { tenantId: 'tenant-abc' });
   assert.equal(parseActivationReceipt(200, { tenant_id: 'tenant-abc', status: 'activated', extra: 1 }, 'tenant-abc'), null);
-  assert.deepEqual(parseConfirmationReceipt(200, { tenant_id: 'tenant-abc', first_confirmation: true, eligible_for_minutes: 15 }), { tenantId: 'tenant-abc', firstConfirmation: true });
-  assert.equal(parseConfirmationReceipt(200, { tenant_id: 'tenant-abc', first_confirmation: 'yes', eligible_for_minutes: 15 }), null);
+  assert.deepEqual(parseConfirmationReceipt(200, { tenant_id: 'tenant-abc', first_confirmation: true, eligibility: 'persistent' }), { tenantId: 'tenant-abc', firstConfirmation: true });
+  assert.equal(parseConfirmationReceipt(200, { tenant_id: 'tenant-abc', first_confirmation: 'yes', eligibility: 'persistent' }), null);
+  assert.equal(parseConfirmationReceipt(200, { tenant_id: 'tenant-abc', first_confirmation: true, eligible_for_minutes: 15 }), null);
   assert.equal(lifecycleOutcomeForStatus(409, 'activate'), 'below-minimum');
   assert.equal(lifecycleOutcomeForStatus(409, 'create'), 'conflict');
 });

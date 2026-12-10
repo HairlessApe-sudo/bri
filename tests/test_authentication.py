@@ -16,6 +16,7 @@ from bri.api.authentication import (
     AuthenticationRejected,
     AuthenticationUnavailable,
     SupabaseTokenVerifier,
+    FOUR_EYES_MFA_SECONDS,
     has_recent_mfa,
 )
 
@@ -130,6 +131,10 @@ class SupabaseTokenVerifierTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(has_recent_mfa(identity))
             clock.return_value += 0.01
             self.assertFalse(has_recent_mfa(identity))
+            # Four-eyes window (Owner decision 2026-12-10): four hours.
+            self.assertTrue(has_recent_mfa(identity, FOUR_EYES_MFA_SECONDS))
+            clock.return_value = now - 900 + FOUR_EYES_MFA_SECONDS + 0.01
+            self.assertFalse(has_recent_mfa(identity, FOUR_EYES_MFA_SECONDS))
             legacy = AuthenticatedIdentity(USER_ID, SESSION_ID, ISSUER, "aal2", ("totp",))
             self.assertIsNone(legacy.recovery_authenticated_at)
             self.assertIsNone(legacy.primary_authenticated_at)

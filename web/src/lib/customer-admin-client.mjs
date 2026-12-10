@@ -105,17 +105,17 @@ export function parseActivationReceipt(status, body, tenant) {
     ? { tenantId: tenant } : null;
 }
 export function parseConfirmationReceipt(status, body) {
-  return status === 200 && keysExactly(body, ['tenant_id', 'first_confirmation', 'eligible_for_minutes'])
-    && isPreparationTenant(body.tenant_id) && typeof body.first_confirmation === 'boolean' && body.eligible_for_minutes === 15
+  return status === 200 && keysExactly(body, ['tenant_id', 'first_confirmation', 'eligibility'])
+    && isPreparationTenant(body.tenant_id) && typeof body.first_confirmation === 'boolean' && body.eligibility === 'persistent'
     ? { tenantId: body.tenant_id, firstConfirmation: body.first_confirmation } : null;
 }
 
 export const lifecycleOutcomes = Object.freeze({
   created: 'Customer created with its organisational root and a two-administrator policy. For security, your current session ended because your platform authority changed. Sign in again to continue.',
   activated: 'Customer activated. Its administrators can now enter the customer workspace; knowledge access still requires explicit grants.',
-  confirmed: 'Administrator access confirmed. You count as an eligible administrator for the next 15 minutes; the platform administrator can activate the customer in that window.',
+  confirmed: 'Administrator access confirmed. You remain an eligible administrator while your account and authenticator stay active; the platform administrator can activate the customer once two administrators have confirmed.',
   conflict: 'Not possible in the current state.',
-  'below-minimum': 'At least two eligible customer administrators are required. Both must have confirmed their access within the last 15 minutes.',
+  'below-minimum': 'At least two eligible customer administrators are required. Each must confirm their own access once after signing in with password and authenticator.',
   held: 'Customer lifecycle operations are held in this environment pending installation approval.',
   'not-enabled': 'The BRI backend does not have customer lifecycle operations enabled.',
   denied: 'Denied. Confirm your authority and verify your authenticator (TOTP) within the last 15 minutes, then try again.',

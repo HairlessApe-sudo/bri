@@ -133,7 +133,7 @@ def confirm_administrator(supabase_url: str, dsn: str, identity: AuthenticatedId
                 (UUID(identity.auth_user_id), identity.issuer, totp, request_id)).fetchone()
             if row is None:
                 raise DatabaseUnavailable('administrator confirmation returned no receipt')
-            return {'tenant_id': row[0], 'first_confirmation': bool(row[2]), 'eligible_for_minutes': 15}
+            return {'tenant_id': row[0], 'first_confirmation': bool(row[2]), 'eligibility': 'persistent'}
     except psycopg.errors.InsufficientPrivilege as exc:
         raise CustomerPreparationDenied from exc
     except psycopg.Error as exc:
