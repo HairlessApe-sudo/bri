@@ -2,8 +2,8 @@ import '@/components/customer-administration.css';
 import { notFound } from 'next/navigation';
 import { ActivationPanel, CustomerSummary, EligibilityPanel } from '@/components/customer-administration-views';
 import { AdministratorPreparationForm } from '@/components/customer-administration-forms';
-import { ADMINISTRATOR_FLOOR, activationReadiness, contractEntry, findCustomer } from '@/lib/customer-administration.mjs';
-import { requireNavigationContext } from '@/lib/navigation-session';
+import { ADMINISTRATOR_FLOOR, activationReadiness, contractEntry } from '@/lib/customer-administration.mjs';
+import { readPlatformCustomers, requireNavigationContext } from '@/lib/navigation-session';
 import { preparationEnabled } from '@/lib/customer-admin-client.mjs';
 export const dynamic = 'force-dynamic';
 
@@ -11,7 +11,7 @@ export default async function CustomerDetailPage({ params }: { params: Promise<{
   const { customerId } = await params;
   const session = await requireNavigationContext('platform');
   if (session.mode === 'synthetic') return <p>Customer administration requires native platform authorization.</p>;
-  const customer = findCustomer(session.context, customerId);
+  const [customer] = await readPlatformCustomers(customerId);
   if (!customer) notFound();
   const readiness = activationReadiness(customer);
   return <>

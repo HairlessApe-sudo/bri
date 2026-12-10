@@ -45,7 +45,9 @@ def run():
                 setup.execute('CREATE ROLE supabase_admin NOLOGIN; CREATE ROLE anon NOLOGIN; CREATE ROLE authenticated NOLOGIN; CREATE ROLE service_role NOLOGIN; CREATE ROLE bri_app LOGIN NOINHERIT; CREATE ROLE bri_migrator LOGIN NOINHERIT CONNECTION LIMIT 2; CREATE ROLE bri_customer_admin_api LOGIN NOINHERIT; CREATE SCHEMA bri AUTHORIZATION bri_migrator; CREATE SCHEMA auth AUTHORIZATION supabase_admin; GRANT USAGE ON SCHEMA bri TO bri_app')
                 setup.execute('CREATE TABLE auth.users(id uuid PRIMARY KEY,email text,email_confirmed_at timestamptz,raw_app_meta_data jsonb,is_anonymous boolean,deleted_at timestamptz,banned_until timestamptz); REVOKE ALL ON SCHEMA auth FROM PUBLIC; REVOKE ALL ON TABLE auth.users FROM PUBLIC; GRANT USAGE ON SCHEMA public TO anon,authenticated,service_role')
                 with conn('bri_migrator') as migration:
-                    replay(owner, migration)
+                    uid = replay(owner, migration)
+                    with conn('bri_customer_admin_api') as dedicated, conn('bri_app') as app:
+                        check_directory(owner, migration, dedicated, app, uid)
         finally:
             cli('pg_ctl','-D',data,'-m','immediate','-w','stop')
 
@@ -102,6 +104,45 @@ def replay(owner, migration):
     owner.execute('DROP FUNCTION bri_iam_owner.customer_identity_matches(uuid,text); REVOKE MAINTAIN ON bri.tenants FROM bri_customer_admin_api')
     install(owner,migration,files)
     print('PostgreSQL 17 AM7 / DEMO-07 / preparation installation passed')
+    return uid
+
+
+def check_directory(owner, migration, dedicated, app, uid):
+    migration.execute((ROOT/'db/iam_changes/0005_customer_directory.sql').read_text(),prepare=False)
+    expected = TestCase()
+    sid = uuid4()
+    issuer = 'https://bwqdyibvuecgthtatrtv.supabase.co/auth/v1'
+    owner.execute('INSERT INTO bri.provider_event_source(issuer) VALUES (%s)',(issuer,))
+    actor = owner.execute('SELECT principal_id FROM bri.iam_installation').fetchone()[0]
+    owner.execute('INSERT INTO bri.auth_sessions(auth_user_id,principal_id,session_id) VALUES (%s,%s,%s)',(uid,actor,sid))
+    owner.execute("INSERT INTO bri.tenants(tenant_id,display_name,sector) VALUES ('tenant-other','Other','test')")
+    owner.execute("INSERT INTO bri.tenant_admin_policies(tenant_id) VALUES ('tenant-other')")
+    query = 'SELECT * FROM bri.read_platform_customers(%s,%s,%s,%s)'
+    row = ('tenant-other','Other',False,0,2)
+    expected.assertIn(row,dedicated.execute(query,(uid,sid,issuer,None)).fetchall())
+    expected.assertEqual(dedicated.execute(query,(uid,sid,issuer,'tenant-other')).fetchall(),[row])
+    expected.assertEqual(dedicated.execute(query,(uid,sid,issuer,'tenant-missing')).fetchall(),[])
+    with expected.assertRaises(psycopg.errors.InsufficientPrivilege):
+        app.execute(query,(uid,sid,issuer,None))
+    owner.execute('UPDATE bri.auth_sessions SET revoked_at=clock_timestamp() WHERE session_id=%s',(sid,))
+    with expected.assertRaises(psycopg.errors.InsufficientPrivilege):
+        dedicated.execute(query,(uid,sid,issuer,None))
+    from dataclasses import replace
+    from unittest.mock import patch
+    from test_remote_auth_api import make_app
+    client, verifier, _ = make_app()
+    sid = uuid4()
+    owner.execute('INSERT INTO bri.auth_sessions(auth_user_id,principal_id,session_id) VALUES (%s,%s,%s)',(uid,actor,sid))
+    verifier.identity = replace(verifier.identity, auth_user_id=str(uid), session_id=str(sid))
+    url = 'postgresql://bri_customer_admin_api@db.bwqdyibvuecgthtatrtv.supabase.co:5432/postgres?sslmode=verify-full'
+    with patch.dict(os.environ, {'BRI_CUSTOMER_DIRECTORY':'qualified','BRI_CUSTOMER_ADMIN_DATABASE_URL':url}), \
+         patch('bri.api.customer_directory.psycopg.connect', return_value=dedicated):
+        response = client.get('/v1/platform/customers/tenant-other', headers={'Authorization':'Bearer valid-supabase-token'})
+        expected.assertEqual(response.status_code,200,response.text)
+        expected.assertEqual(response.json(), {'tenant_id':'tenant-other','display_name':'Other','activated':False,
+                                               'eligible_administrators':0,'required_administrators':2})
+        expected.assertEqual(response.headers['cache-control'],'no-store')
+    print('Customer directory: exact detail, eligibility, deny ordinary role and revoked session passed')
 
 
 if __name__=='__main__':

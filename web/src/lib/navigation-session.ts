@@ -51,6 +51,13 @@ export async function requireNavigationContext(requirement?: 'platform' | 'custo
   return session;
 }
 
+export async function readPlatformCustomers(id?: string) {
+  const session = await acquire();
+  if (session.mode !== 'supabase' || !session.context.authorization.platform_administrator) return [];
+  const { platformCustomers } = await import('./platform-customers');
+  return platformCustomers(session.context, session.accessToken, id);
+}
+
 export async function readOwnAccountIdentity() {
   try {
     const session = await acquire();

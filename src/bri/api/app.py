@@ -971,6 +971,30 @@ def create_app(
             x_dev_identity: str | None = Header(default=None, alias="X-Dev-Identity")) -> dict[str, Any]:
         return await _workspace_response(request, navigation=True, authorization=authorization, x_dev_identity=x_dev_identity)
 
+    async def customer_directory_response(request, authorization, x_dev_identity, customer=None):
+        from bri.api.customer_directory import read_platform_customers
+        dsn = os.environ.get('BRI_CUSTOMER_ADMIN_DATABASE_URL')
+        if os.environ.get('BRI_CUSTOMER_DIRECTORY') != 'qualified' or not dsn:
+            raise HTTPException(status_code=404, detail='Customer directory is not enabled')
+        identity = await verify_remote_identity(request, authorization, x_dev_identity, typed=True)
+        try:
+            rows = await run_in_threadpool(read_platform_customers, active_settings.supabase_url, dsn, identity, customer)
+        except CustomerPreparationDenied as exc:
+            raise HTTPException(status_code=403, detail='Customer directory denied') from exc
+        if customer is not None and not rows:
+            raise HTTPException(status_code=404, detail='Customer not found')
+        return JSONResponse(headers={'Cache-Control': 'no-store'}, content=rows if customer is None else rows[0])
+
+    @app.get('/v1/platform/customers', tags=['identity'])
+    async def platform_customer_directory(request: Request, authorization: str | None = Header(default=None),
+                                        x_dev_identity: str | None = Header(default=None, alias='X-Dev-Identity')):
+        return await customer_directory_response(request, authorization, x_dev_identity)
+
+    @app.get('/v1/platform/customers/{customer}', tags=['identity'])
+    async def platform_customer_detail(request: Request, customer: str, authorization: str | None = Header(default=None),
+                                     x_dev_identity: str | None = Header(default=None, alias='X-Dev-Identity')):
+        return await customer_directory_response(request, authorization, x_dev_identity, customer)
+
     @app.post('/v1/platform/customers/{customer}/initial-administrators', status_code=201, tags=['identity'])
     async def prepare_customer_administrators(
         request: Request, customer: str, payload: InitialAdminPreparation,
