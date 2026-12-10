@@ -1,6 +1,6 @@
 # DEMO-09 deployment and final governance (Cloudy) — 10 December 2026
 
-Branch `cloudy/bri-demo09-delivery`, continuing from `2e27ddf`. No live system was changed, nothing pushed or deployed.
+Branch `cloudy/bri-demo09-delivery`, continuing from `2e27ddf`. Live change so far: H0 on the Vercel project `bri` (protection All Deployments, root `web`, Node 22.x). Nothing pushed or deployed.
 
 ## 1. Administrator suspension governance — implemented (`db/iam_changes/0008`)
 
@@ -13,7 +13,8 @@ Separate, idempotent extension after 0007; the accepted IAM manifest is untouche
 - **Four-eyes stays blocked below two:** requester and reviewer must be distinct eligible administrators (unchanged 0010 checks); 4-hour freshness preserved.
 - **Recovery** (`POST /v1/platform/customers/{customer}/recovery-administrators`): platform authority only, only for an activated customer whose non-suspended administrator accounts are below the minimum, only up to the minimum, mailbox-bound identity, never the platform actor itself. The replacement confirms with its own password + TOTP through the existing confirmation. Audited (`platform.client_admin.recovery_prepared`). The platform authority holds only `platform:client_admin:manage`, never knowledge access.
 - A customer administrator account can never receive a platform grant (kept invariant).
-- **Qualification:** 60 checks (DB + real HTTP) plus an ordering check: applying ingestion migrations 0030–0040 after 0008 is detected by the 0008 readback and fixed by re-running 0008.
+- **Qualification:** 60 checks (DB + real HTTP).
+- **Later migrations cannot bring the old rule back:** the ingestion rollout now applies the checksum-pinned 0008 gate patch inside every migration transaction, before the ledger row and COMMIT; an unrecognised administrator-count gate makes that migration fail. Tested on 0030–0040 (unprotected path reintroduces the rule; rollout path leaves none; a new unrecognised gate cannot commit).
 - **Independent review:** no blockers. Fixed: recovery now counts standing (non-suspended) administrators, not eligible ones; platform-grant separation restored. Documented, not changed:
   - one platform administrator can suspend all customer administrators and prepare replacements alone (your earlier decision that one BRS platform admin may create, activate and prepare). Replacements still get no roles or knowledge access until customer-side role assignment.
   - a suspended administrator is not reinstated; the replacement is a new account.
