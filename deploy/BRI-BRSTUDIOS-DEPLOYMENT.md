@@ -91,6 +91,12 @@ Never place on any host: owner/`postgres`/`bri_migrator` DSNs, service-role or s
 
 Expected total: **$0–15/month**. Not included: the held ingestion worker and volume, external AI.
 
+## Deployment approval hold — DEMO-09
+
+The production authentication-abuse gate remains open (`governance/authentication-abuse-release-gate.md`). Do not treat provider defaults or a protected Vercel Preview as evidence of server-enforced progressive cooldowns or direct-provider enforcement. Before asking to expose an authenticated hosted demo, confirm the approved access perimeter and independently check the application and directly reachable provider authentication paths. Do not publish a public production login based on this document.
+
+The cost table below is a forecast, not an account-verified spend ceiling. Confirm the selected Railway workspace/project and service region, usage and remaining credit, plus Vercel team, `web` project root, Dublin function configuration and billing controls in private dashboard readback. Obtain an exact incremental spend limit and know what stops when that limit is reached. Never apply shared-workspace controls that could stop other services. An approved read-only demonstration does not activate IAM, ingestion, workers, volumes or AI. Verify the signed-in retrieval corpus separately before claiming an operational demonstration.
+
 ## Order of execution (each step needs approval)
 
 1. A1: create the Railway service (EU West) from the reviewed commit, with no auto-deploy from the default branch. Set the variables, then check `/live` and `/ready`.
