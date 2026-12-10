@@ -38,8 +38,9 @@ BEGIN
    RAISE EXCEPTION 'Count-based administrator loss guard still installed';
  END IF;
  IF EXISTS (SELECT FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
-    WHERE n.nspname IN ('bri','bri_iam_owner') AND p.proname NOT IN ('guard_client_activation','guard_client_minimum_change')
-      AND p.prosrc ~ gate) THEN
+    WHERE n.nspname='bri' AND p.proname NOT IN ('guard_client_activation','guard_client_minimum_change',
+        'guard_client_admin_loss','read_platform_customers','suspend_customer_administrator','prepare_recovery_customer_administrator')
+      AND (p.prosrc ~ gate OR (p.prosrc ~* 'governance_eligible' AND p.prosrc ~* 'min_emergency_admins'))) THEN
    RAISE EXCEPTION 'Ordinary operation still gated on eligible administrator count: re-run 0008';
  END IF;
 END $$;

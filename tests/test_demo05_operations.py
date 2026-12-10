@@ -74,6 +74,16 @@ class ExecutionTests(unittest.TestCase):
         self.assertLess(sql.index('am7_prefix_matches'),sql.index('-- migration 0030'))
         self.assertNotIn('0041_',sql)
         self.assertIn('postflight',sql)
+        # DEMO-09 0008: each migration transaction re-applies the governance gate patch
+        # between the migration text and its ledger row (same transaction, before COMMIT).
+        self.assertEqual(sql.count('-- governance gate patch (0008)'), 12)
+        gate = (ROOT/'db/iam_changes/0008_governance_gate_patch.sql').read_text()
+        self.assertIn(gate, (ROOT/'db/iam_changes/0008_administrator_suspension_recovery.sql').read_text())
+        for version in ('0030', '0036', '0037'):
+            start = sql.index('-- migration ' + version)
+            patch, ledger, commit = (sql.index('-- governance gate patch (0008)', start),
+                                     sql.index('INSERT INTO bri.schema_migrations', start), sql.index('COMMIT;', start))
+            self.assertLess(patch, ledger); self.assertLess(ledger, commit)
 
 class ExtensionTests(unittest.TestCase):
     def test_explicit_extension_does_not_bless_future_rows(self):

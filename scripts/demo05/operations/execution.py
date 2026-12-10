@@ -99,6 +99,20 @@ END $appointment$;
 """
 
 
+# DEMO-09 governance (0008): every later migration re-applies the administrator-count
+# gate patch inside its own transaction, so an ingestion migration can never commit
+# an obsolete "two eligible administrators" gate. No-op before 0008 is installed.
+GOVERNANCE_GATE_PATCH = 'db/iam_changes/0008_governance_gate_patch.sql'
+GOVERNANCE_GATE_PATCH_SHA256 = '972147a2c62bc7fe6b66ec0c94e8820538ac8ea80c265b868bc8500d0d8c4878'
+
+
+def governance_gate_patch():
+    raw = (ROOT/GOVERNANCE_GATE_PATCH).read_bytes()
+    if sha256(raw).hexdigest() != GOVERNANCE_GATE_PATCH_SHA256:
+        raise ValueError('Governance gate patch checksum drift')
+    return raw.decode('utf-8')
+
+
 def rollout_sql(plan):
     installed = list(plan['before'])
     output = []
@@ -115,6 +129,7 @@ def rollout_sql(plan):
             raise ValueError('Runner transaction/psql escape in source')
         output.append("BEGIN;\nSET LOCAL lock_timeout='5s';\nSET LOCAL statement_timeout='120s';\nLOCK TABLE bri.schema_migrations IN EXCLUSIVE MODE;\n" + ledger_assert(installed) + APPOINTMENT)
         output.append('-- migration '+row['version']+'\n'+text+'\n')
+        output.append('-- governance gate patch (0008)\n'+governance_gate_patch()+'\n')
         output.append("INSERT INTO bri.schema_migrations(version,checksum) VALUES ('%s','%s');\n" % (row['version'],row['sha256']))
         installed.append({'version':row['version'],'checksum':row['sha256']})
         output.append(ledger_assert(installed) + "DO $compat$ BEGIN IF NOT bri.am7_prefix_matches(true) THEN RAISE EXCEPTION 'AM7 compatibility postflight'; END IF; END $compat$;\nCOMMIT;\n")

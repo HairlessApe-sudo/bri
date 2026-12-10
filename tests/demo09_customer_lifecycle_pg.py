@@ -502,27 +502,48 @@ def qualify_api(cluster, owner, platform_uid, actor):
 
 def ingestion_order():
     """K1 later applies ingestion migrations 0030-0040, which (re)create count gates.
-    The 0008 readback must detect that, and re-running 0008 must clear it."""
+    Without protection the obsolete rule would return; the qualified rollout path
+    (scripts/demo05/operations/execution.py) re-applies the 0008 gate patch inside
+    each migration transaction, so it can never commit."""
+    from scripts.demo05.operations.execution import governance_gate_patch
+    folder = ROOT / 'db/iam_changes'
+    ingestion = [p for p in sorted((ROOT / 'db/migrations').glob('00[34]*.sql')) if '0030' <= p.name[:4] <= '0040']
+    gated_names = ('csv_has_authority', 'xlsx_has_authority', 'xlsx_governance_authorized',
+                   'classification_catalogue_manager', 'client_is_operational')
     with Cluster() as cluster:
         owner, migration, _ = replay(cluster)
-        folder = ROOT / 'db/iam_changes'
-        for path in sorted((ROOT / 'db/migrations').glob('00[34]*.sql')):
-            if '0030' <= path.name[:4] <= '0040':
-                with migration.transaction():
-                    migration.execute(path.read_text(), prepare=False)
+        for path in ingestion:  # unprotected path: shows the risk
+            with migration.transaction():
+                migration.execute(path.read_text(), prepare=False)
         try:
             migration.execute((folder / '0008_administrator_suspension_recovery_readback.sql').read_text(), prepare=False)
             raise AssertionError('readback missed re-introduced count gates')
         except psycopg.Error as exc:
             assert 're-run 0008' in str(exc), exc
-        with migration.transaction():
-            migration.execute((folder / '0008_administrator_suspension_recovery.sql').read_text(), prepare=False)
+    with Cluster() as cluster:
+        owner, migration, _ = replay(cluster)
+        for path in ingestion:  # qualified rollout path: migration + gate patch, one transaction
+            with migration.transaction():
+                migration.execute(path.read_text(), prepare=False)
+                migration.execute(governance_gate_patch(), prepare=False)
         migration.execute((folder / '0008_administrator_suspension_recovery_readback.sql').read_text(), prepare=False)
-        patched = owner.execute(r"""SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
-            WHERE n.nspname='bri' AND p.proname IN ('csv_has_authority','xlsx_has_authority','xlsx_governance_authorized',
-            'classification_catalogue_manager','client_is_operational') AND p.prosrc NOT LIKE '%min_emergency_admins%'""").fetchone()
-        assert patched == (5,), patched
-        print('PASS ingestion 0030-0040 after 0008: readback detects re-introduced count gates; 0008 re-run clears them')
+        patched = owner.execute("""SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+            WHERE n.nspname='bri' AND p.proname = ANY(%s) AND p.prosrc NOT LIKE '%%min_emergency_admins%%'""",
+            (list(gated_names),)).fetchone()
+        assert patched == (len(gated_names),), patched
+        # A migration introducing an unrecognised count gate cannot commit through the rollout path.
+        try:
+            with migration.transaction():
+                migration.execute("CREATE FUNCTION bri.later_gate(t text) RETURNS boolean LANGUAGE sql AS "
+                                  "$$ SELECT (SELECT count(1) FROM bri.governance_eligible g WHERE g.tenant_id=t) >= "
+                                  "(SELECT min_emergency_admins FROM bri.tenant_admin_policies p WHERE p.tenant_id=t) $$", prepare=False)
+                migration.execute(governance_gate_patch(), prepare=False)
+            raise AssertionError('unrecognised gate committed')
+        except psycopg.Error as exc:
+            assert 'unrecognised administrator-count gate' in str(exc), exc
+        assert owner.execute("SELECT to_regprocedure('bri.later_gate(text)')").fetchone() == (None,)
+    print('PASS ingestion 0030-0040: unprotected re-introduces count gates (detected); qualified rollout path '
+          'patches them in the same transaction; an unrecognised gate cannot commit')
 
 
 if __name__ == '__main__':
