@@ -1,97 +1,152 @@
-# DEMO-09 delivery (Cloudy) — 10 December 2026
+# DEMO-09 hosted development execution (Cloudy) — 10 December 2026
 
-Branch `cloudy/bri-demo09-delivery`. Starts at `4606b9e` (Hermes: directory/eligibility). That descends linearly from `aa092e4` → `b63646d` (Cloudy overnight) → `969efdc` (morning candidate, Auth client fix) → `c7c4e58` (recovery procedure). No live system was changed.
+Branch `cloudy/bri-demo09-delivery`. It continues from `5308a65` and descends linearly from Hermes's `4606b9e`. **No live system was changed. Nothing was pushed or deployed.**
 
-## Delivered and qualified locally
+## Delivered since the morning report
 
-**Customer lifecycle.**
-- `db/iam_changes/0006_customer_lifecycle.sql` is a separate extension. It is not part of the accepted `b7dd8389…` manifest, which is still byte-identical.
-- API:
-  - `POST /v1/platform/customers`
-  - `POST /v1/platform/customers/{tenant}/activation`
-  - `POST /v1/customer-administrator/confirmation`
-- Same-origin route handlers and UI: create → prepare (existing) → each administrator confirms their own access → activate. Lifecycle steps are shown on the customer page.
-- How it is enforced:
-  - Exact customer-root authority.
-  - Minimum of two eligible administrators, enforced by the existing immutable activation trigger.
-  - Platform authority carries `platform:client_admin:manage` only, with no knowledge permission.
-  - Preparation needs no target authentication. Eligibility requires the target's own aal2/TOTP sign-in and expires 15 minutes after that TOTP.
-- Held twice: `BRI_CUSTOMER_LIFECYCLE` (API) and `BRI_UI_CUSTOMER_LIFECYCLE` (UI).
-
-**Lifecycle qualification.** `tests/demo09_customer_lifecycle_pg.py` passes 36 checks on disposable PostgreSQL 16 through the real HTTP endpoints.
-- The replay covers the repo baseline plus IAM 0001–0006. The 4 untracked AM7 files are shimmed (3 names, PUBLIC revoked).
-- **Binding PG17 AM7 replay still required:** Hermes's `tests/demo09_iam_pg17.py` extended with 0006.
-
-**Independent security review.** 3 should-fix items and 4 notes, all fixed. The re-review verified them, and the remaining S3 issue was fixed and tested in `700f6ac`.
-
-**By-design finding.** Creating a customer adds the creator's customer-root authority, and the existing binding-change revocation then ends the creator's sessions. The UI says to sign in again. I did not weaken this.
-
-**Performance.**
-- `bri_app`-only connection pool, opt-in with `BRI_DB_POOL=qualified`.
-- Per-request checks need fewer round trips.
-- `tests/demo09_pool_pg.py` passes 8 checks: isolation and reset, no cross-tenant leakage over 60 alternating requests, RLS on reuse, rollback, exhaustion fails closed, mass-termination recovery, revocation, privileged login refused.
-
-**Lab measurement.** `tests/demo09_pool_latency_bench.py`: TLS + SCRAM, ~30 ms RTT, principal + session check per protected request.
-
-| Variant | Median |
+| Commit | Content |
 |---|---|
-| Baseline | 1,031 ms |
-| Fewer round trips | 816 ms |
-| Pooled + fewer round trips | 453 ms |
+| `fbf51d8` | Owner governance decision. `db/iam_changes/0007_administrator_governance.sql`: persistent administrator eligibility, 4-hour four-eyes freshness |
+| `8e5e53b` | Independent-review fixes. Owner procedure `scripts/demo09/owner_qualification.sh` and the PG17 binding mode |
+| `026061d` | Executable hosting package `deploy/BRI-BRSTUDIOS-DEPLOYMENT.md` (H1–H8); `web/vercel.json` pinned to `dub1` |
+| `d47c45b` | External AI adapter behind the Gateway + Privacy Shield (prepared, not executable). Proposed NL-03/13/15 catalogue mapping |
 
-That is about −580 ms per protected request. These are lab figures, not production: **the Owner's live `[BRI_API_TIMING]` numbers are still needed** for the before/after at localhost:3104.
+### Governance (0007, separate extension after 0006; accepted manifest `b7dd8389…` untouched)
 
-**Authentication abuse.** Supabase CAPTCHA (Turnstile) token support and a login cooldown, inactive until configured. The plan is in the deployment document.
+**Persistent eligibility.**
+- A customer administrator counts as eligible once they have confirmed their own access with a password + TOTP sign-in. Eligibility no longer lapses after 15 minutes.
+- **Activation no longer needs both administrators to sign in at the same time.** The harness activates with 3-hour-old evidence and stays operational with 30-day-old evidence.
 
-**Verified hosting state.** The Vercel `bri` project already exists, is Git-linked, has no environment variables and **auto-builds Previews on every push** (see the deployment document).
+**Eligibility still ends immediately on any of these:**
+- provider factor removal;
+- a provider credential change after the evidence (password, authenticator, recovery codes);
+- an unconfirmed credential operation;
+- suspension, deactivation, deletion request or identity-link loss.
 
-**Tests.** Web: 361 passed, 0 failed, 4 skipped. Typecheck clean; production build OK. Python: 1,027 run, one known failure in the operator CLI's private check (sandbox runs as root).
+After a credential change, only a newer-TOTP re-confirmation restores eligibility (tested).
 
-## Not done / blocked
+**Four-eyes.**
+- Two distinct eligible accounts; both may belong to the same person.
+- 4-hour authentication freshness, enforced in SQL (`approval_actor`, patched in place), the route step-up and the approval context.
+- 3 h 50 min is accepted; 4 h 10 min is denied.
+- Every other step-up keeps 15 minutes.
 
-- **Recovery:** waiting for the Owner. Steps 1–3 were sent this morning (passfile, read-only profile check, archive authorization question). No answer has been received.
-- Live Knowledge Base journey: needs the held 14-file ingestion rollout (`docs/demo06-rollout-readiness.md`) plus NL-03/13/15 mapping. Exact facts:
-  - Hashes match the manifest: NL-03 `6300cf51…8a85`, NL-13 `06a63e45…5d86`, NL-15 `233e0567…becd`.
-  - All 3 rows of each file belong to `org-noordlicht-public-team`.
-  - Classification is `operator-mapping-required` (not yet mapped).
-  - Effective 2026-12-01, review 2027-03-31.
-- AI analysis:
-  - The provider registry accepts only the deterministic adapter; execution is disabled with a zero cost cap; there is no HTTP route.
-  - A real provider needs: an adapter, a tenant privacy-shield policy for `ai_provider`, a cost cap (`max_input_bytes` 32 KB, `max_output_units` 4,096, 16 evidence items) and a route. Each part needs separate approval.
-  - Cost per analysis is bounded by those caps times the chosen model's rates.
-- Not attempted: Railway and Supabase settings (no read access here); provider account creation.
+**Unchanged:** mandatory aal2/TOTP, current authorization, tenant isolation, RLS, session revocation and auditing.
 
-## Approval queue (each separate; nothing executed)
+**Qualification.**
 
-| # | Approval | Exact scope | Prerequisite |
+| Check set | Result |
+|---|---|
+| Lifecycle | **43 checks** (DB + real HTTP endpoints) |
+| Pool | 8 checks |
+| Python | 1,050 tests; the only failure is the known environment-specific `test_demo05_operations` CLI test |
+| Web | 361 passed, 0 failed; typecheck clean |
+
+**Independent review.**
+- Two blockers and two should-fix items were found, all fixed and re-verified:
+  - the four-eyes window was not applied in the approval context;
+  - a password change and a pending credential operation did not end eligibility.
+- No blockers remain.
+
+### Binding qualification (PG17 + exact AM7) — one command for the Owner
+
+WSL is not reachable from here, so this runs on your machine:
+
+```bash
+cd ~/<repo with this branch> && scripts/demo09/owner_qualification.sh
+# optional argument: evidence dir (default ~/.local/state/bri-demo09-recovery-20261210T111618Z)
+```
+
+The script has four steps. All are local and use disposable clusters: no DSN, no network, no hosted access.
+
+1. **Recovery evidence, read-only.** Checks file privacy, the application-only archive scope, the archive checksum recomputed against both `backup.json` and `recovery.json`, the isolated restore, the project ref, and both ledgers against the **33-entry** accepted baseline. The rehearsal is not repeated.
+2. Hermes's PG17 AM7 + accepted IAM manifest replay.
+3. PG17 with the exact AM7 artifacts (`~/.local/share/bri-dev-02-am15`), no shims, then 0005 → 0006 → readback → 0007 → readback, then all 43 lifecycle/governance checks.
+4. The pooled runtime on the same PG17 replay.
+
+Send me the output. A PASS closes the binding qualification for 0005–0007.
+
+### Hosting
+
+`deploy/BRI-BRSTUDIOS-DEPLOYMENT.md` is the execution package (H1–H8). It covers:
+- the exact action per step, with check and rollback;
+- environment variables per host;
+- region (Dublin / EU West, next to Supabase eu-west-1);
+- costs (≈ $5–15/month, Railway only);
+- readiness criteria.
+
+Key points:
+- **Existing Vercel project `bri`, Production designation, CLI deploy of the exact commit. No push.** Pushing triggers Preview builds.
+- **Tester restriction:** Vercel Authentication with scope "All Deployments", which covers the production custom domain. Vercel announced this is now free on every plan. The previous $150/month add-on no longer applies; confirm there is no charge prompt in the dashboard.
+- On top of that: the BRI application gate (provisioned principal + TOTP). H5 also turns Supabase signup off (it is currently **on**) and enables CAPTCHA and the rate limit.
+- Unqualified features stay unset or held: lifecycle, preparation, ingestion worker, governed workflows, AI.
+
+### AI provider (prepared, not executable)
+
+`src/bri/intelligence/providers.py` contains an OpenAI-compatible adapter, so it works with the Vercel AI Gateway or a direct provider.
+
+**Execution gate.** It needs both:
+- an `EgressApproval` (approval reference, exact HTTPS host, model, processing region) at composition; and
+- `BRI_AI_EXTERNAL_EXECUTION` equal to that reference at every call.
+
+No route composes the adapter.
+
+**Path to the provider.** It is reachable only through the existing Gateway (`AnalysisService`), which enforces:
+- fresh evidence authorization;
+- Privacy Shield attestation (masked or blocked content never leaves);
+- cost and size bounds;
+- the strict excerpt-only output contract (invented text is rejected).
+
+**Labelling.** Provenance labels results `external-model` vs `deterministic`, so deterministic briefs are never presented as AI.
+
+**Tests** use mock transport only; no external AI was called. A second independent review of this adapter is running; its outcome is in the final message.
+
+### Knowledge Base
+
+`demo/noordlicht/classification-mapping.proposed.json`:
+- adds 2 categories and 3 classifications;
+- maps NL-03 → `process.intake` (+ `process.continuity`), NL-13 → `lessons.channel`, NL-15 → `process.continuity`;
+- is bound to the exact file hashes and validated against the 0037 catalogue constraints.
+
+It is **proposed** and applies only through the catalogue operator path as part of K2.
+
+## Owner decision needed (governance, from review)
+
+**Problem.** With persistent eligibility, the existing guard `guard_client_admin_loss` (0009) refuses to suspend, unlink or revoke an eligible administrator when that would leave fewer than two eligible. Before, this rarely triggered because eligibility lapsed after 15 minutes.
+
+**What works today.**
+- Removing the person's authenticator (or resetting their password) at Supabase ends eligibility at once; after that, suspension is allowed (tested).
+- Confirming a third administrator first also works.
+
+**Options:**
+1. Accept this: the documented emergency path is "remove the authenticator at Supabase, then suspend".
+2. I add a governed platform override that may drop below the minimum. The customer becomes non-operational and the override is audited.
+
+My recommendation is 1 for the demo.
+
+## Ordered approval queue (act top to bottom; each item independent)
+
+| # | Approval | What happens | Prerequisite |
 |---|---|---|---|
-| R1 | Private read-only `bri` schema+data archive and disposable PG17 restore | Hermes's `operations.py backup` / `rehearse-recovery`, service `bri-demo04-owner` | Passfile restored privately |
-| A | Create login `bri_customer_admin_api` only | NOLOGIN→LOGIN, NOINHERIT, no memberships; password via private prompt | R1 receipt passes |
-| B | Apply accepted manifest `b7dd8389…` (0003, 0004 prepare, 0004 readback) | Hermes's installer, unchanged | A |
-| B2 | Apply 0005 directory, then 0006 lifecycle, then re-run `0006_customer_lifecycle_readback.sql` | Separate review of each; PG17 AM7 replay with 0006 first | B + independent review (done for 0006) |
-| C | Runtime enablement | API: `BRI_CUSTOMER_ADMIN_DATABASE_URL`, `BRI_CUSTOMER_LIFECYCLE=qualified`. UI: `BRI_UI_CUSTOMER_ADMIN_PREPARATION`, `BRI_UI_CUSTOMER_LIFECYCLE` | Fresh committed privilege readback |
-| P1 | Enable `BRI_DB_POOL=qualified` on the 3104 candidate | Local runtime only; compare `[BRI_API_TIMING]` before/after | none (local) |
-| O1 | Confirm the account roster | Noordlicht: `blackravenstudios@outlook.com`, `ray.fluffy@outlook.com`? Black Raven Studios: which two mailboxes? | Owner decision |
-| O2 | Create the two customers through the UI | Noordlicht already exists (`tenant-synth-noordlicht`); create `tenant-black-raven-studios` | C |
-| O3 | Provider invitations / accounts | Supabase invite for the confirmed mailboxes; the Owner completes passwords and TOTP privately | O1 |
-| O4 | Prepare administrators | Customers → customer → prepare, using their Auth user IDs | O3 + C |
-| O5 | Confirmation and activation | Each administrator signs in and confirms; the platform admin activates within 15 minutes | O4 |
-| O6 | Operational permissions and knowledge grants | Customer administrators assign roles and grants (existing user administration) | O5 |
-| K1 | 14-file ingestion schema rollout | As in `docs/demo06-rollout-readiness.md`, steps 1–7 | R1-equivalent backup |
-| K2 | NL-03/13/15 load, classification mapping, separate reviewer, publication, record + source-version grants | Hermes item 6 | K1 + O6 |
-| H1 | Railway API service | EU West, auto-deploy off, variables per the deployment document | none |
-| H2 | Reuse Vercel project `bri` | Root `web`, Node 22.x, `dub1`, variables; ignore build for non-release branches | none |
-| H3 | Supabase redirect URL `https://bri.brstudios.nl/**` | Auth URL configuration | H2 |
-| H4 | Supabase CAPTCHA (Turnstile) + sign-in rate limit; Vercel `NEXT_PUBLIC_BRI_TURNSTILE_SITE_KEY` | Prerequisite for public exposure | H2 |
-| H5 | DNS `bri` CNAME at the active DNS provider (rzone.de nameservers) | DNS only | H2 |
-| G | Push `cloudy/bri-demo09-delivery` | **Triggers a Vercel Preview build** (SSO-protected) | Review |
-| AI | External AI | Provider, adapter, policy, cost cap | Separate |
+| 1 | **Run `scripts/demo09/owner_qualification.sh`** | Local binding qualification; send the output | — |
+| 2 | Governance option 1 or 2 (above) | Decision only | — |
+| 3 | H1 Railway service `bri-api` (EU West) | CLI `railway up` of the exact commit; set variables; `/live` and `/ready` | — |
+| 4 | H2 Vercel project settings | Root `web`, Node 22.x, Vercel Authentication **All Deployments**, Production env vars | — |
+| 5 | H3 Vercel Production deployment | `vercel deploy --prod --skip-domain` → checks → `vercel promote` | 3, 4 |
+| 6 | H4 Domain + DNS | `bri.brstudios.nl` on project `bri`; `bri` and `api.bri` CNAMEs at rzone.de | 5 |
+| 7 | H5 Supabase Auth | Redirect URL, **signup off**, CAPTCHA + rate limit, then the Turnstile key on Vercel and a redeploy | 6 |
+| 8 | H8 Spend limits | Railway hard usage limit; Vercel spend management | 3 |
+| 9 | A — create login `bri_customer_admin_api` | NOLOGIN→LOGIN, NOINHERIT; password via private prompt | 1 |
+| 10 | B — install accepted manifest `b7dd8389…` | Hermes's installer, unchanged | 9 |
+| 11 | B2 — apply 0005, 0006, readback, 0007, readback | Separate extensions | 10 + item 1 PASS |
+| 12 | Q3 — runtime enablement | Railway: `BRI_CUSTOMER_ADMIN_DATABASE_URL`, `BRI_CUSTOMER_LIFECYCLE=qualified`. Vercel: `BRI_UI_CUSTOMER_ADMIN_PREPARATION`, `BRI_UI_CUSTOMER_LIFECYCLE` | 11 |
+| 13 | Q4 — `BRI_DB_POOL=qualified` on Railway | Pool (qualified locally) | 3 + item 1 PASS |
+| 14 | O1 — confirm the account roster | Noordlicht: `blackravenstudios@outlook.com`, `ray.fluffy@outlook.com`? BRS: which two? | — |
+| 15 | O2–O5 — onboarding | Create the BRS customer; invite the roster; prepare; each confirms once; activate (no simultaneous sign-in needed) | 12, 14 |
+| 16 | H6 — tester access | Vercel project access for the named testers | 4 |
+| 17 | K1 — 14-file ingestion schema rollout | `docs/demo06-rollout-readiness.md` steps 1–7 | backup |
+| 18 | K2 — catalogue mapping (proposed file), NL load, review, publication, grants | Operator path | 17 + 15 |
+| 19 | G — push branch | Triggers a Vercel Preview build (protected) | optional |
+| 20 | AI — external provider | Choose provider/host/model/region; issue an approval reference; add a Shield policy for `ai_provider`; set a cost cap | separate |
 
-## Shortest route to the hosted demo
-
-1. R1, then A, B, B2 and C.
-2. O1, then O3 → O4 → O5: Noordlicht is activated and its customer workspace can be entered.
-3. In parallel: H1 + H2 + H4 (+ H3, H5) for the platform journey.
-4. For Knowledge Base and Decision Support with live evidence: K1 → K2 → O6.
-
-The critical path is the Owner's recovery step and the account roster.
+**Critical path to a tester-ready hosted demo:** 1 → 3, 4 → 5 → 6 → 7 → 16. The platform journey works after that. Customer onboarding adds 9–15.
