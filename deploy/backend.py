@@ -12,6 +12,11 @@ if os.environ.get("DATABASE_URL"):
         raise RuntimeError("hosted DATABASE_URL requires sslmode=verify-full")
 
 from api.index import app as native_app
+import logging
+from bri.api import db_diagnostics
+
+logging.basicConfig(level=logging.WARNING, format='%(levelname)s %(name)s %(message)s')
+db_diagnostics.startup_report(os.environ.get('SUPABASE_URL', ''), os.environ.get('DATABASE_URL', ''))
 from bri.api.server import resolve_server_bind
 import uvicorn
 

@@ -13,6 +13,7 @@ from uuid import UUID, uuid4
 import psycopg
 
 from bri.access.policy import AccessGrant, Principal
+from bri.api import db_diagnostics
 from bri.access.roles import CONFIGURATION_PERMISSIONS, role_allows_permission
 
 EXPECTED_PROJECT_REF = "bwqdyibvuecgthtatrtv"
@@ -143,12 +144,14 @@ class Database:
 
     def _connect(self):
         if not is_approved_app_target(self.supabase_url, self.database_url):
+            db_diagnostics.report("target", detail="not_approved:" + db_diagnostics.target_shape(self.database_url))
             raise DatabaseUnavailable("database target or role is not approved")
         if pool_enabled():
             return self._pooled()
         try:
             return psycopg.connect(self.database_url, **self._connect_args())
         except psycopg.Error as exc:
+            db_diagnostics.report("connect", exc)
             raise DatabaseUnavailable("database connection failed") from exc
 
     def _pooled(self):
@@ -206,10 +209,12 @@ class Database:
                 connection.execute("SET TRANSACTION READ ONLY")
                 row = connection.execute("SELECT current_user").fetchone()
                 if not row or row[0] != "bri_app":
+                    db_diagnostics.report("readiness_role", detail="role_mismatch")
                     raise DatabaseUnavailable("database login is not the restricted application role")
         except DatabaseUnavailable:
             raise
         except psycopg.Error as exc:
+            db_diagnostics.report("readiness_query", exc)
             raise DatabaseUnavailable("database health check failed") from exc
 
     def resolve_authenticated_principal(
