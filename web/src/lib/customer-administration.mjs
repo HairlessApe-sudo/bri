@@ -27,13 +27,14 @@ export const eligibilityLabels = Object.freeze({
   unavailable: 'Eligibility could not be confirmed',
 });
 
-// Proposed endpoints. Paths are proposals for Hermes to confirm or replace;
-// the browser proxy deliberately does not forward any of them yet.
+// Paths marked awaiting-backend are proposals for the customer IAM owner to confirm.
+// The generic browser proxy forwards none of these; initial-administrator
+// preparation has its own held route handler (see customer-admin-client.mjs).
 export const customerAdministrationContract = Object.freeze([
   { id: 'customer-directory', capability: 'Customer listing', method: 'GET', path: '/v1/platform/customers', state: 'awaiting-backend' },
   { id: 'customer-detail', capability: 'Customer details', method: 'GET', path: '/v1/platform/customers/{customer_id}', state: 'awaiting-backend' },
   { id: 'customer-create', capability: 'Customer creation', method: 'POST', path: '/v1/platform/customers', state: 'awaiting-backend' },
-  { id: 'administrator-preparation', capability: 'Initial administrator preparation', method: 'POST', path: '/v1/platform/customers/{customer_id}/administrators', state: 'awaiting-backend' },
+  { id: 'administrator-preparation', capability: 'Initial administrator preparation', method: 'POST', path: '/v1/platform/customers/{tenant_id}/initial-administrators', state: 'implemented-held', note: 'Backend operation delivered (DEMO-09). Held until the dedicated customer-administration database login is installed and qualified.' },
   { id: 'administrator-eligibility', capability: 'Administrator eligibility status', method: 'GET', path: '/v1/me/workspaces', state: 'available', note: 'Noordlicht only, via the platform workspace context.' },
   { id: 'customer-activation', capability: 'Customer activation', method: 'POST', path: '/v1/platform/customers/{customer_id}/activation', state: 'awaiting-backend' },
 ].map(Object.freeze));

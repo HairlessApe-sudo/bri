@@ -4,6 +4,7 @@ import { ActivationPanel, CustomerSummary, EligibilityPanel } from '@/components
 import { AdministratorPreparationForm } from '@/components/customer-administration-forms';
 import { ADMINISTRATOR_FLOOR, activationReadiness, contractEntry, findCustomer } from '@/lib/customer-administration.mjs';
 import { requireNavigationContext } from '@/lib/navigation-session';
+import { preparationEnabled } from '@/lib/customer-admin-client.mjs';
 export const dynamic = 'force-dynamic';
 
 export default async function CustomerDetailPage({ params }: { params: Promise<{ customerId: string }> }) {
@@ -24,7 +25,7 @@ export default async function CustomerDetailPage({ params }: { params: Promise<{
     <EligibilityPanel customer={customer} floor={ADMINISTRATOR_FLOOR} />
     {customer.activation !== 'activated' && <section className="content-panel" aria-labelledby="admin-prep-title">
       <div className="panel-toolbar"><div><p className="section-kicker">INITIAL ADMINISTRATORS</p><h2 id="admin-prep-title">Prepare initial administrators</h2></div></div>
-      <AdministratorPreparationForm customer={{ id: customer.id, name: customer.name, tenantId: customer.tenantId }} />
+      <AdministratorPreparationForm customer={{ id: customer.id, name: customer.name, tenantId: customer.tenantId }} enabled={preparationEnabled()} />
     </section>}
     <ActivationPanel readiness={readiness} contract={contractEntry('customer-activation')} />
   </>;

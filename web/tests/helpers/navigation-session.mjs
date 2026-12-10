@@ -17,6 +17,6 @@ export function navigationHarness({mode='supabase',auth={accessToken:'exact-nati
  const exports={};
  const source=readFileSync(new URL('../../src/lib/navigation-session.ts',import.meta.url),'utf8');
  const code=ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.CommonJS}}).outputText;
- vm.runInNewContext(code,{exports,process:{env:{}},performance,console:{info:(...args)=>calls.logs.push(args)},require:id=>imports[id]??require(id)});
+ vm.runInNewContext(code,{exports,process:{env:{}},performance,console:{info:(...args)=>calls.logs.push(args),warn:(...args)=>calls.logs.push(args)},require:id=>imports[id]??require(id)});
  return {calls,module:exports};
 }

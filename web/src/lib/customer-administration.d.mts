@@ -1,5 +1,5 @@
 export type CheckState = 'met' | 'unmet' | 'unknown' | 'pending-integration';
-export type ContractEntry = { id: string; capability: string; method: string; path: string; state: 'available' | 'awaiting-backend'; note?: string };
+export type ContractEntry = { id: string; capability: string; method: string; path: string; state: 'available' | 'awaiting-backend' | 'implemented-held'; note?: string };
 export type CustomerRow = {
   id: string; name: string; tenantId: string; kind: string;
   activation: string; eligibility: string; activationLabel: string; eligibilityLabel: string; source: string;

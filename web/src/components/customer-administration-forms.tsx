@@ -1,11 +1,12 @@
 'use client';
 
 import { useState, type FormEvent } from 'react';
+import { useRouter } from 'next/navigation';
 import './customer-administration.css';
 import {
-  ADMINISTRATOR_FLOOR, contractEntry, customerKinds, onboardingDraftDocument,
-  validateAdministratorNominations, validateCustomerDraft,
+  contractEntry, customerKinds, onboardingDraftDocument, validateCustomerDraft,
 } from '@/lib/customer-administration.mjs';
+import { parsePreparationPayload, preparationOutcomes, type PreparationOutcome, type PreparationPayload } from '@/lib/customer-admin-client.mjs';
 
 function downloadJson(name: string, value: unknown) {
   const url = URL.createObjectURL(new Blob([JSON.stringify(value, null, 2)], { type: 'application/json' }));
@@ -64,38 +65,75 @@ export function CustomerCreationForm() {
   </>;
 }
 
-export function AdministratorPreparationForm({ customer }: { customer: { id: string; name: string; tenantId: string } }) {
-  const [rows, setRows] = useState(Array.from({ length: ADMINISTRATOR_FLOOR }, () => ({ displayName: '', email: '' })));
-  const [result, setResult] = useState<ReturnType<typeof validateAdministratorNominations> | null>(null);
-  const [draft, setDraft] = useState<ReturnType<typeof onboardingDraftDocument> | null>(null);
-  function update(index: number, key: 'displayName' | 'email', value: string) {
-    setRows(previous => previous.map((row, i) => i === index ? { ...row, [key]: value } : row)); setDraft(null);
+type PreparationResponse = { outcome: PreparationOutcome; detail: string; field?: string; message?: string; receipt?: { status: 'pending'; principalIds: string[] } };
+
+export function AdministratorPreparationForm({ customer, enabled }: { customer: { id: string; name: string; tenantId: string }; enabled: boolean }) {
+  const router = useRouter();
+  const blank = { provider_user_id: '', mailbox: '' };
+  const [rows, setRows] = useState([{ ...blank }, { ...blank }]);
+  const [fieldError, setFieldError] = useState<{ field?: string; message: string } | null>(null);
+  const [confirming, setConfirming] = useState<PreparationPayload | null>(null);
+  const [pending, setPending] = useState(false);
+  const [result, setResult] = useState<PreparationResponse | null>(null);
+  const entry = contractEntry('administrator-preparation');
+  const slot = ['first', 'second'] as const;
+  function update(index: number, key: 'provider_user_id' | 'mailbox', value: string) {
+    setRows(previous => previous.map((row, i) => i === index ? { ...row, [key]: value } : row));
+    setFieldError(null); setConfirming(null); setResult(null);
   }
-  function prepare(event: FormEvent) {
+  function review(event: FormEvent) {
     event.preventDefault();
-    const checked = validateAdministratorNominations(rows);
-    setResult(checked);
-    setDraft(checked.ok ? onboardingDraftDocument({ customer: { id: customer.id, name: customer.name, tenantId: customer.tenantId }, administrators: checked.nominations }) : null);
+    try { setConfirming(parsePreparationPayload({ first: rows[0], second: rows[1] })); setFieldError(null); }
+    catch (error) { setFieldError({ field: (error as { field?: string }).field, message: (error as Error).message }); }
   }
+  async function submit() {
+    if (!confirming || pending) return;
+    setPending(true); setResult(null);
+    try {
+      const response = await fetch(`/api/platform/customers/${encodeURIComponent(customer.tenantId)}/initial-administrators`, {
+        method: 'POST', headers: { 'content-type': 'application/json' }, credentials: 'same-origin', body: JSON.stringify(confirming),
+      });
+      let body: PreparationResponse | null = null;
+      try { body = await response.json(); } catch { body = null; }
+      const outcome: PreparationOutcome = body?.outcome && Object.hasOwn(preparationOutcomes, body.outcome) ? body.outcome : 'unavailable';
+      const verified = outcome === 'prepared' && response.status === 201 && body?.receipt?.principalIds?.length === 2;
+      setResult(verified ? body! : { outcome: outcome === 'prepared' ? 'unavailable' : outcome, detail: preparationOutcomes[outcome === 'prepared' ? 'unavailable' : outcome], field: body?.field, message: body?.message });
+      if (verified) { setConfirming(null); setRows([{ ...blank }, { ...blank }]); router.refresh(); }
+    } catch {
+      setResult({ outcome: 'unavailable', detail: preparationOutcomes.unavailable });
+    } finally { setPending(false); }
+  }
+  const invalid = (field: string) => (fieldError?.field === field ? true : undefined);
   return <>
-    <Unavailable capability="administrator-preparation" />
-    <form className="admin-form" onSubmit={prepare} noValidate>
-      {rows.map((row, index) => <fieldset key={index}><legend>Administrator account {index + 1}</legend>
-        <Field id={`admin-${index}-name`} label="Name" error={result?.errors[index]?.displayName}><input id={`admin-${index}-name`} value={row.displayName} maxLength={120} onChange={event => update(index, 'displayName', event.target.value)} aria-invalid={result?.errors[index]?.displayName ? true : undefined} /></Field>
-        <Field id={`admin-${index}-email`} label="Account email" error={result?.errors[index]?.email}><input id={`admin-${index}-email`} type="email" value={row.email} maxLength={254} onChange={event => update(index, 'email', event.target.value)} aria-invalid={result?.errors[index]?.email ? true : undefined} /></Field>
+    {!enabled && <div className="integration-note" role="note">
+      <p><strong>Held in this environment.</strong> {preparationOutcomes.held} The backend operation exists; the form validates input but does not send it.</p>
+      <p className="mono">{entry.method} {entry.path.replace('{tenant_id}', customer.tenantId)}</p>
+    </div>}
+    <form className="admin-form" onSubmit={review} noValidate aria-busy={pending}>
+      {rows.map((row, index) => <fieldset key={index} disabled={pending}><legend>Administrator account {index + 1}</legend>
+        <Field id={`admin-${index}-id`} label="Supabase user ID" hint="The existing Auth account’s user ID (UUID). The account is not created or invited here." error={fieldError?.field === `${slot[index]}.provider_user_id` ? fieldError.message : undefined}>
+          <input id={`admin-${index}-id`} value={row.provider_user_id} maxLength={36} spellCheck={false} autoComplete="off" onChange={event => update(index, 'provider_user_id', event.target.value)} aria-invalid={invalid(`${slot[index]}.provider_user_id`)} className="mono" /></Field>
+        <Field id={`admin-${index}-email`} label="Account email" error={fieldError?.field === `${slot[index]}.mailbox` ? fieldError.message : undefined}>
+          <input id={`admin-${index}-email`} type="email" value={row.mailbox} maxLength={254} autoComplete="off" onChange={event => update(index, 'mailbox', event.target.value)} aria-invalid={invalid(`${slot[index]}.mailbox`)} /></Field>
       </fieldset>)}
-      <p className="field-hint">Each administrator needs a separate account. Both accounts may belong to the same person. Platform administrator accounts do not count.</p>
-      {result && !result.ok && <p className="field-error" role="alert">{result.form}</p>}
+      <p className="field-hint">Exactly two separate accounts. Both may belong to the same person; your own platform account cannot be one of them. Requires authenticator verification within the last 15 minutes.</p>
+      {fieldError && !fieldError.field && <p className="field-error" role="alert">{fieldError.message}</p>}
       <div className="admin-form-actions">
-        <button className="admin-button secondary" type="button" onClick={() => { setRows(previous => [...previous, { displayName: '', email: '' }]); setDraft(null); }} disabled={rows.length >= 6}>Add administrator</button>
-        <button className="admin-button" type="submit">Validate and prepare draft</button>
-        <button className="admin-button secondary" type="button" disabled title="Awaiting backend integration">Send invitations</button>
+        <button className="admin-button" type="submit" disabled={!enabled || pending}>Review preparation</button>
       </div>
     </form>
-    {draft && <div className="draft-result" role="status">
-      <p><strong>Administrator preparation draft, not submitted.</strong> No account, invitation or grant has been created.</p>
-      <div className="export-row"><button type="button" onClick={() => downloadJson(`bri-administrators-draft-${customer.id}.json`, draft)}>Download review draft (JSON)</button></div>
-      <pre>{JSON.stringify(draft, null, 2)}</pre>
+    {confirming && enabled && <div className="confirm-panel" role="alertdialog" aria-modal="false" aria-labelledby="confirm-prep-title" aria-describedby="confirm-prep-copy">
+      <h3 id="confirm-prep-title">Prepare two pending administrators for {customer.name}?</h3>
+      <p id="confirm-prep-copy">This records two pending customer administrator assignments in BRI for <span className="mono">{customer.tenantId}</span>. It does not send invitations, set passwords, grant knowledge access or activate the customer. It is audited and cannot be repeated for the same accounts.</p>
+      <ul>{[confirming.first, confirming.second].map(target => <li key={target.provider_user_id}><strong>{target.mailbox}</strong> <span className="mono">{target.provider_user_id}</span></li>)}</ul>
+      <div className="admin-form-actions">
+        <button className="admin-button" type="button" onClick={() => void submit()} disabled={pending} autoFocus>{pending ? 'Preparing…' : 'Prepare administrators'}</button>
+        <button className="admin-button secondary" type="button" onClick={() => setConfirming(null)} disabled={pending}>Cancel</button>
+      </div>
+    </div>}
+    {result && <div className={result.outcome === 'prepared' ? 'outcome-panel outcome-success' : 'outcome-panel outcome-error'} role={result.outcome === 'prepared' ? 'status' : 'alert'}>
+      <p><strong>{result.outcome === 'prepared' ? 'Prepared (server confirmed).' : 'Not prepared.'}</strong> {result.message ?? result.detail}</p>
+      {result.receipt && <p className="mono">Pending principals: {result.receipt.principalIds.join(', ')}</p>}
     </div>}
   </>;
 }

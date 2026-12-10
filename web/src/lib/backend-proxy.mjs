@@ -65,6 +65,14 @@ function backendOrigin(env, mode) {
   return base;
 }
 
+// Fixed server-side target for the dedicated initial-administrator route only.
+// Not reachable through the generic browser proxy.
+export function customerAdministrationUrl(tenantId, env = process.env) {
+  if (resolveUiAuthMode(env) !== 'supabase') throw new BackendRequestError('Not found', 404);
+  if (typeof tenantId !== 'string' || !/^tenant-[a-z0-9](?:[a-z0-9-]{1,58}[a-z0-9])$/.test(tenantId)) throw new BackendRequestError('Not found', 404);
+  return new URL(`/v1/platform/customers/${tenantId}/initial-administrators`, backendOrigin(env, 'supabase')).toString();
+}
+
 export function resolveUiAuthMode(env = process.env) {
   const mode = env.BRI_UI_AUTH_MODE;
   if (!mode) {

@@ -72,8 +72,8 @@ export function IntegrationBoundaryTable({ entries }: { entries: ContractEntry[]
     <thead><tr><th>Capability</th><th>Status</th><th>Backend contract</th></tr></thead>
     <tbody>{entries.map(entry => <tr key={entry.id}>
       <td>{entry.capability}</td>
-      <td><StatusPill tone={entry.state === 'available' ? 'positive' : 'pending'}>{entry.state === 'available' ? 'Available' : 'Awaiting backend'}</StatusPill></td>
-      <td><span className="mono">{entry.method} {entry.path}</span>{entry.note && <small className="cell-note">{entry.note}</small>}{entry.state !== 'available' && <small className="cell-note">Proposed path; to be confirmed by the customer IAM implementation.</small>}</td>
+      <td><StatusPill tone={entry.state === 'available' ? 'positive' : entry.state === 'implemented-held' ? 'warning' : 'pending'}>{entry.state === 'available' ? 'Available' : entry.state === 'implemented-held' ? 'Implemented · held' : 'Awaiting backend'}</StatusPill></td>
+      <td><span className="mono">{entry.method} {entry.path}</span>{entry.note && <small className="cell-note">{entry.note}</small>}{entry.state === 'awaiting-backend' && <small className="cell-note">Proposed path; to be confirmed by the customer IAM implementation.</small>}</td>
     </tr>)}</tbody>
   </table></div>;
 }

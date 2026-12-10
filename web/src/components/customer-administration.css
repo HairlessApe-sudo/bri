@@ -31,3 +31,11 @@
 .admin-button:disabled{opacity:.45;cursor:not-allowed}
 .draft-result{margin-top:14px;padding:13px 15px;border:1px solid #e8e2d5;background:#faf8f1;font-size:11px;color:#5f594b;line-height:1.6}
 .draft-result pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:10px;background:white;border:1px solid #ece7da;padding:10px;max-height:260px;overflow:auto}
+.confirm-panel{margin-top:14px;padding:16px 18px;border:1px solid #d9c9a8;background:#fffaf0;max-width:720px}
+.confirm-panel h3{margin:0 0 6px;font-size:14px;color:var(--ink)}
+.confirm-panel p,.confirm-panel li{font-size:11px;color:#5f594b;line-height:1.6}
+.confirm-panel ul{margin:8px 0 12px;padding-left:18px}
+.outcome-panel{margin-top:14px;padding:12px 15px;font-size:11px;line-height:1.6;max-width:720px}
+.outcome-success{border:1px solid #cfe3d6;background:#eef6f1;color:#2f5f45}
+.outcome-error{border:1px solid #ecc9c0;background:#fcf3f0;color:#7d3d33}
+.outcome-panel p{margin:0 0 4px}
