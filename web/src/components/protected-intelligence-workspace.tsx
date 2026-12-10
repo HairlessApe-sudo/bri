@@ -5,7 +5,8 @@ import Link from 'next/link';
 import {useEffect, useRef, useState, type FormEvent} from 'react';
 import {PageHeading, StateMessage, useRemote} from '@/components/data-state';
 import {fetchApi, type OrganizationStructure} from '@/lib/api';
-import {profiles, loadBrief, revalidateBrief, formatBriefMarkdown} from '@/lib/protected-intelligence.mjs';
+import {profiles, loadBrief, revalidateBrief, formatBriefMarkdown, briefSummary} from '@/lib/protected-intelligence.mjs';
+import {searchStatusInfo} from '@/lib/protected-knowledge.mjs';
 
 type Brief = Awaited<ReturnType<typeof loadBrief>>;
 const base='/api/bri/v1';
@@ -57,25 +58,37 @@ export function ProtectedIntelligenceWorkspace() {
    <details><summary>Profile configuration and governance</summary><dl><dt>Identity</dt><dd>{profile.id} · {profile.version}</dd><dt>Scope contract</dt><dd>{profile.scope}</dd><dt>Question</dt><dd>{profile.question}</dd><dt>Evidence requirements</dt><dd>{profile.evidence.join(' · ')}</dd><dt>Report structure</dt><dd>{profile.reportStructure.join(' → ')}</dd><dt>Governance</dt><dd>{profile.governance.join(' ')}</dd></dl></details>
    <StateMessage loading={structure.loading} error={structure.error}>
     {structure.data&&<form onSubmit={submit}>
-     <label>Exact authorized scope <select required value={scopeId} onChange={event=>{retire();setScopeId(event.target.value);}}><option value="">Select an exact node</option>{structure.data.nodes.map(node=><option key={node.node_id} value={node.node_id}>{node.display_name} · {node.node_id}</option>)}</select></label>
-     <p>Search uses the existing server-authorized set with q only. Exact scope selects matching evidence locally; it does not enforce server search scope or imply parent/child access.</p>
-     <label htmlFor="intelligence-question">Question</label><textarea id="intelligence-question" required maxLength={512} value={question} placeholder={profile.question} onChange={event=>{retire();setQuestion(event.target.value);}} />
-     <button type="submit" disabled={busy||!scopeId||!question.trim()}>Compose evidence brief →</button>
+     <label>Organisational scope <select required value={scopeId} onChange={event=>{retire();setScopeId(event.target.value);}}><option value="">Select a scope</option>{structure.data.nodes.map(node=><option key={node.node_id} value={node.node_id}>{node.display_name}</option>)}</select></label>
+     <p className="field-hint">Evidence is limited to approved records you may read. The scope selects which of those passages are used; it does not include parent or child units.</p>
+     <label htmlFor="intelligence-question">Business question or decision problem</label><textarea id="intelligence-question" required maxLength={512} value={question} placeholder={profile.question} onChange={event=>{retire();setQuestion(event.target.value);}} />
+     <button type="submit" className="admin-button" disabled={busy||!scopeId||!question.trim()}>{busy?'Composing…':'Compose evidence brief →'}</button>
     </form>}
    </StateMessage>
    <button type="button" onClick={()=>{retire();setRevision(value=>value+1);}}>Refresh authorized scopes and clear brief</button>
   </section>
-  <StateMessage loading={busy} error={error}>
-   {brief&&!structure.error&&!structure.loading&&<section className="content-panel" aria-live="polite">
-    <p className="section-kicker">{brief.method}</p><h2>{brief.profile.name}</h2><p>{brief.question}</p><p>Exact scope: {brief.scopeId} · Profile version {brief.profile.version}</p>
-    {!brief.evidence.length&&<p>No matching verified citations for this exact scope. This is a context gap, not evidence that no relevant knowledge exists.</p>}
-    {brief.evidence.map(item=><article className="citation-row" key={item.record_id}><h3><Link href={item.recordLink}>{item.title}</Link></h3><blockquote>{item.excerpt}</blockquote><p>Source version {item.source_version} · {item.source_location}</p><details><summary>Captured evidence identifiers</summary><dl>{['record_id','scope_id','validation_state','source_id','source_version_id','extraction_id','content_sha256'].map(key=><span key={key}><dt>{key}</dt><dd>{String(item[key as keyof typeof item])}</dd></span>)}</dl></details><Link href={item.sourceLink}>Inspect protected source provenance →</Link></article>)}
-    <h3>Structured evidence brief</h3>{brief.sections.map(section=><section key={section.title}><h4>{section.title}</h4><ul>{section.items.map((item,index)=><li key={index}>{section.title==='Human judgment checklist'?'☐ ':''}{item}</li>)}</ul></section>)}
-    <h3>Limitations and context gaps</h3><ul>{brief.limitations.map(item=><li key={item}>{item}</li>)}</ul>
-    <button type="button" onClick={()=>void run('json')}>Revalidate and export structured brief (JSON)</button>
-    <button type="button" onClick={()=>void run('markdown')}>Revalidate and export readable brief (Markdown)</button>
-    <p>Export rereads the exact records through the protected bridge. Any denial or version change hides the brief; separate reads cannot guarantee one atomic snapshot.</p>
-   </section>}
-  </StateMessage>
+  {busy&&<div className="state-message" role="status"><span className="spinner" />Verifying approved evidence and composing the brief…</div>}
+  {!busy&&error&&<div className="state-message state-error" role="alert"><strong>The brief could not be composed</strong><span>{error.message}</span><button type="button" className="text-button" onClick={()=>{setError(null);setRevision(value=>value+1);}}>Refresh scopes</button></div>}
+  {!busy&&brief&&!structure.error&&!structure.loading&&(()=>{const summary=briefSummary(brief);const scopeName=structure.data?.nodes.find(node=>node.node_id===brief.scopeId)?.display_name??brief.scopeId;const status=searchStatusInfo((brief as Brief&{searchStatus?:string}).searchStatus??'');return <section className="content-panel brief" aria-live="polite">
+    <div className="panel-toolbar"><div><p className="section-kicker">EVIDENCE BRIEF · {brief.profile.name.toUpperCase()} v{brief.profile.version}</p><h2>{brief.question}</h2></div><span className="status-pill status-pending">Deterministic · not AI</span></div>
+    <p className="brief-meta">Scope: <strong>{scopeName}</strong> · Search evidence: {status.label}</p>
+    <section className="brief-summary" aria-labelledby="brief-summary-title"><h3 id="brief-summary-title">Summary of captured evidence</h3><p>{summary.headline}</p>
+      <dl className="brief-stats"><div><dt>Cited passages</dt><dd>{summary.citations}</dd></div><div><dt>Source versions</dt><dd>{summary.sources}</dd></div><div><dt>Dimensions mentioned</dt><dd>{summary.covered.length}/{brief.dimensions.length}</dd></div></dl>
+      <p className="field-hint">Generated by counting and listing verified citations. It does not interpret, score or recommend.</p></section>
+    <section aria-labelledby="brief-findings"><h3 id="brief-findings">Findings · cited observations</h3>
+      {!brief.evidence.length&&<p className="inline-empty">No matching verified citations for this exact scope. This is a context gap, not evidence that no relevant knowledge exists.</p>}
+      {brief.evidence.map((item,index)=><article className="citation-row" key={item.record_id}><p className="section-kicker">E{index+1}</p><h4><Link className="knowledge-title" href={item.recordLink}>{item.title}</Link></h4><blockquote className="citation-excerpt">{item.excerpt}</blockquote><p className="citation-meta">Source {item.source_id} · version {item.source_version} · {item.source_location}</p><details><summary>Captured evidence identifiers</summary><dl className="provenance-grid">{['record_id','scope_id','validation_state','source_id','source_version_id','extraction_id','content_sha256'].map(key=><div key={key}><dt>{key}</dt><dd className="mono breakable">{String(item[key as keyof typeof item])}</dd></div>)}</dl></details><Link className="text-link" href={item.sourceLink}>Inspect source provenance →</Link></article>)}
+    </section>
+    <section aria-labelledby="brief-dimensions"><h3 id="brief-dimensions">Evidence coverage by dimension</h3>
+      <div className="table-wrap"><table><thead><tr><th>Dimension</th><th>Captured mentions</th><th>Status</th></tr></thead><tbody>{brief.dimensions.map(dimension=><tr key={dimension.id}><td>{dimension.label}</td><td>{dimension.matches.length?dimension.matches.map(match=>`[${match.citation}] “${match.literal}”`).join(', '):'—'}</td><td><span className={`status-pill ${dimension.matches.length?'status-positive':'status-warning'}`}>{dimension.matches.length?'Mentioned':'Information gap'}</span></td></tr>)}</tbody></table></div>
+      <p className="field-hint">Literal word mentions only; a mention is not a finding about that dimension.</p>
+    </section>
+    <section aria-labelledby="brief-risks"><h3 id="brief-risks">Risks, uncertainties and information gaps</h3><ul>{brief.coverage.gaps.map(item=><li key={item}>{item}</li>)}{brief.limitations.map(item=><li key={item}>{item}</li>)}</ul></section>
+    <section aria-labelledby="brief-recommendation"><h3 id="brief-recommendation">Recommendation</h3><p className="panel-copy">BRI does not generate a recommendation from this evidence. The accountable decision owner completes the checklist below.</p>
+      <ul className="checklist">{brief.checklist.map(item=><li key={item}>☐ {item}</li>)}</ul></section>
+    <div className="export-row"><button type="button" onClick={()=>void run('json')}>Revalidate and export (JSON)</button><button type="button" onClick={()=>void run('markdown')}>Revalidate and export report (Markdown)</button></div>
+    <p className="field-hint">Export rereads the exact records first. Any denial or version change hides the brief instead of exporting stale evidence.</p>
+  </section>;})()}
+  <section className="content-panel ai-panel" aria-labelledby="ai-analysis-title"><div className="panel-toolbar"><div><p className="section-kicker">GOVERNED AI ANALYSIS</p><h2 id="ai-analysis-title">AI-assisted analysis</h2></div><span className="status-pill status-neutral">Not available</span></div>
+    <p className="panel-copy">AI-assisted analysis is not connected in this environment. No question or evidence is sent to an external AI service. When qualified, it will run only through BRI’s privacy shield on approved evidence, and its output will be labelled separately from the deterministic brief above.</p></section>
  </>;
 }

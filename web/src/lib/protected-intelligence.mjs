@@ -46,7 +46,7 @@ export function createBrief({profileId,question,scopeId,structure,records,citati
 // Escape untrusted source text as text, never raw HTML/Markdown commands.
 const markdownText = value => String(value).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/([\\`*_{}\[\]()#+.!|~-])/g,'\\$1');
 export function formatBriefMarkdown(brief) {
- const lines=[`# ${markdownText(brief.profile.name)}`, '',markdownText(brief.method),'',`Profile: ${markdownText(brief.profile.id)} v${markdownText(brief.profile.version)}`,`Framework: ${markdownText(brief.profile.framework)}`];
+ const lines=[`# ${markdownText(brief.profile.name)}`, '',markdownText(brief.method),'',`Profile: ${markdownText(brief.profile.id)} v${markdownText(brief.profile.version)}`,`Framework: ${markdownText(brief.profile.framework)}`,'','## Summary of captured evidence','',markdownText(briefSummary(brief).headline),'','_Deterministic count of verified citations; no interpretation, scoring or recommendation._'];
  for(const section of brief.sections){
   lines.push('',`## ${markdownText(section.title)}`,'');
   for(const item of section.items)lines.push(`${section.title==='Human judgment checklist'?'- [ ]':'-'} ${markdownText(item).replace(/\r?\n/g,'\n  ')}`);
@@ -60,36 +60,55 @@ export function formatBriefMarkdown(brief) {
  lines.push('','## Limitations','',...brief.limitations.map(item=>`- ${markdownText(item)}`),'','## Governance','',...brief.profile.governance.map(item=>`- ${markdownText(item)}`));
  return `${lines.join('\n')}\n`;
 }
+// Independent protected reads run concurrently; every check is unchanged.
+// Each request is still authorized by the API on its own.
 export async function loadBrief({profileId,question,scopeId,read}) {
- const structure=await read('/organizations/structure');
+ const [structure,listed,search]=await Promise.all([read('/organizations/structure'),read('/knowledge'),read(`/knowledge/search?q=${encodeURIComponent(question.trim())}`)]);
  exactScope(structure,scopeId);
- const listed=await read('/knowledge');
  if(!Array.isArray(listed)) throw new Error('Invalid evidence list response.');
- const search=await read(`/knowledge/search?q=${encodeURIComponent(question.trim())}`);
  // The governed CSV list is a capped first-row preview, not full evidence.
  // Resolve each search candidate independently through its protected detail.
  if(!Array.isArray(search?.citations) || search.citations.length>5) throw new Error('Invalid or unbounded evidence response.');
- const records=[];
- const seen=new Set();
+ const ids=[];
  for(const citation of search.citations) {
   if(typeof citation?.record_id!=='string' || !citation.record_id) throw new Error('Invalid evidence identifier.');
-  if(seen.has(citation.record_id)) continue;
-  seen.add(citation.record_id);
-  const record=await read(`/knowledge/${encodeURIComponent(citation.record_id)}`);
-  if(record?.record_id!==citation.record_id) throw new Error('Evidence identifier changed during follow-through.');
-  const preview=listed.find(item=>item.record_id===citation.record_id);
+  if(!ids.includes(citation.record_id)) ids.push(citation.record_id);
+ }
+ const details=await Promise.all(ids.map(id=>read(`/knowledge/${encodeURIComponent(id)}`)));
+ const records=[];
+ details.forEach((record,index)=>{
+  const id=ids[index];
+  if(record?.record_id!==id) throw new Error('Evidence identifier changed during follow-through.');
+  const preview=listed.find(item=>item.record_id===id);
   if(preview && (preview.scope_id!==record.scope_id || preview.validation_state!==record.validation_state)) throw new Error('Evidence scope or approval changed during follow-through.');
   validRecord(record,record.scope_id);
   if(record.scope_id===scopeId) records.push(record);
- }
+ });
  const brief=createBrief({profileId,question,scopeId,structure,records,citations:search.citations});
- for(const captured of brief.evidence) sameRecord(captured,await read(`/knowledge/${encodeURIComponent(captured.record_id)}`),scopeId);
- exactScope(await read('/organizations/structure'),scopeId);
+ brief.searchStatus=typeof search.status==='string'?search.status:'unknown';
+ await followThrough(brief,read);
  return brief;
+}
+async function followThrough(brief,read) {
+ const reread=await Promise.all(brief.evidence.map(captured=>read(`/knowledge/${encodeURIComponent(captured.record_id)}`)));
+ brief.evidence.forEach((captured,index)=>sameRecord(captured,reread[index],brief.scopeId));
+ exactScope(await read('/organizations/structure'),brief.scopeId);
 }
 export async function revalidateBrief(brief,read) {
  exactScope(await read('/organizations/structure'),brief.scopeId);
- for(const captured of brief.evidence) sameRecord(captured,await read(`/knowledge/${encodeURIComponent(captured.record_id)}`),brief.scopeId);
- exactScope(await read('/organizations/structure'),brief.scopeId);
+ await followThrough(brief,read);
  return brief;
+}
+
+// Deterministic summary of what was captured. It counts and lists; it does not
+// interpret, score, recommend or claim completeness.
+export function briefSummary(brief) {
+ const covered=brief.dimensions.filter(item=>item.matches.length).map(item=>item.label);
+ const gaps=brief.dimensions.filter(item=>!item.matches.length).map(item=>item.label);
+ const n=brief.evidence.length;
+ const sources=new Set(brief.evidence.map(item=>`${item.source_id}@${item.source_version}`)).size;
+ const headline=n
+  ? `${n} cited passage${n===1?'':'s'} from ${sources} approved source version${sources===1?'':'s'} in the selected scope. Evidence mentions ${covered.length?covered.join(', ').toLowerCase():'none of the profile dimensions'}${gaps.length?`; no captured mention of ${gaps.join(', ').toLowerCase()}`:''}.`
+  : 'No approved, authorized passage in the selected scope matched this question. This is an information gap, not evidence that nothing relevant exists.';
+ return {headline,citations:n,sources,covered,gaps};
 }
