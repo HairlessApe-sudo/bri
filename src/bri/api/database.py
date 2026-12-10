@@ -1,7 +1,9 @@
 """Restricted tenant-scoped connections for the local BRI API."""
 from __future__ import annotations
 
-from contextlib import contextmanager
+import os
+import threading
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, Iterator
@@ -84,25 +86,105 @@ def is_approved_app_target(supabase_url: str, database_url: str) -> bool:
     return False
 
 
+def pool_enabled(env: dict[str, str] | None = None) -> bool:
+    """Opt-in, separately approved: BRI_DB_POOL=qualified."""
+    return (os.environ if env is None else env).get("BRI_DB_POOL") == "qualified"
+
+
+def _pool_size(env_name: str, default: int, low: int, high: int) -> int:
+    try:
+        value = int(os.environ.get(env_name, default))
+    except ValueError:
+        return default
+    return max(low, min(high, value))
+
+
+def _configure_pooled(connection: psycopg.Connection) -> None:
+    # Restricted-role pool only; never a privileged login.
+    row = connection.execute("SELECT session_user, current_user").fetchone()
+    connection.rollback()
+    if row != ("bri_app", "bri_app"):
+        raise DatabaseUnavailable("pooled database login is not the restricted application role")
+
+
+def _reset_pooled(connection: psycopg.Connection) -> None:
+    """Return-path reset. Any failure discards the connection (fail closed)."""
+    if connection.info.transaction_status != psycopg.pq.TransactionStatus.IDLE:
+        raise DatabaseUnavailable("pooled connection returned inside a transaction")
+    connection.autocommit = True
+    try:
+        # Clears session GUCs (incl. any bri.* context), prepared statements,
+        # temp tables, advisory locks, LISTEN and session-level SET values.
+        with connection.pipeline():  # two statements, one round trip
+            connection.execute("DISCARD ALL")
+            cursor = connection.execute(
+                "SELECT coalesce(current_setting('bri.auth_user_id', true), ''),"
+                " coalesce(current_setting('bri.tenant_id', true), ''), session_user, current_user")
+        leftover = cursor.fetchone()
+    finally:
+        connection.autocommit = False
+    if leftover != ("", "", "bri_app", "bri_app"):
+        raise DatabaseUnavailable("pooled connection state was not reset")
+
+
 @dataclass(slots=True)
 class Database:
     supabase_url: str = field(repr=False)
     database_url: str = field(repr=False)
     connect_timeout: int = 5
+    _pool: Any = field(default=None, init=False, repr=False, compare=False)
+    _pool_lock: Any = field(default_factory=threading.Lock, init=False, repr=False, compare=False)
+
+    def _connect_args(self) -> dict[str, Any]:
+        ssl_modes = parse_qs(urlsplit(self.database_url).query).get("sslmode", [])
+        return {"connect_timeout": self.connect_timeout, "sslmode": ssl_modes[0] if ssl_modes else "require"}
 
     def _connect(self):
         if not is_approved_app_target(self.supabase_url, self.database_url):
             raise DatabaseUnavailable("database target or role is not approved")
+        if pool_enabled():
+            return self._pooled()
         try:
-            ssl_modes = parse_qs(urlsplit(self.database_url).query).get("sslmode", [])
-            ssl_mode = ssl_modes[0] if ssl_modes else "require"
-            return psycopg.connect(
-                self.database_url,
-                connect_timeout=self.connect_timeout,
-                sslmode=ssl_mode,
-            )
+            return psycopg.connect(self.database_url, **self._connect_args())
         except psycopg.Error as exc:
             raise DatabaseUnavailable("database connection failed") from exc
+
+    def _pooled(self):
+        """Borrow = exactly one transaction: commit on success, rollback on error,
+        then DISCARD ALL before reuse. Authorization context stays transaction-local
+        (set_config(..., true)) and is re-established and re-checked per request."""
+        from psycopg_pool import ConnectionPool, PoolTimeout
+
+        with self._pool_lock:
+            if self._pool is None:
+                # No server-side prepared statements: DISCARD ALL on return must
+                # never desynchronise psycopg's statement cache.
+                self._pool = ConnectionPool(
+                    self.database_url, kwargs={**self._connect_args(), "prepare_threshold": None}, open=True,
+                    min_size=1, max_size=_pool_size("BRI_DB_POOL_MAX", 8, 1, 20),
+                    timeout=float(_pool_size("BRI_DB_POOL_TIMEOUT_SECONDS", 5, 1, 15)),
+                    max_idle=60.0, max_lifetime=600.0, num_workers=2,
+                    configure=_configure_pooled, reset=_reset_pooled,
+                    check=ConnectionPool.check_connection, name="bri_app",
+                )
+        pool = self._pool
+
+        @contextmanager
+        def borrow():
+            try:
+                with pool.connection() as connection:
+                    yield connection
+            except PoolTimeout as exc:
+                raise DatabaseUnavailable("database connection pool exhausted") from exc
+            except psycopg.OperationalError as exc:
+                raise DatabaseUnavailable("database connection failed") from exc
+        return borrow()
+
+    def close_pool(self) -> None:
+        with self._pool_lock:
+            if self._pool is not None:
+                self._pool.close()
+                self._pool = None
 
     def record_boundary_denial(self, action: str, phase: str, outcome: str, correlation: str,
                                verified_user: str | None, verified_issuer: str | None) -> None:
@@ -145,19 +227,7 @@ class Database:
 
         try:
             with self._connect() as connection:
-                connection.execute("SET TRANSACTION READ ONLY")
-                role = connection.execute("SELECT current_user").fetchone()
-                if not role or role[0] != "bri_app":
-                    raise DatabaseUnavailable("database login is not the restricted application role")
-                connection.execute(
-                    "SELECT set_config('bri.auth_user_id', %s, true)",
-                    (normalized_auth_user_id,),
-                )
-                auth_context = connection.execute(
-                    "SELECT current_setting('bri.auth_user_id', true)"
-                ).fetchone()
-                if not auth_context or auth_context[0] != normalized_auth_user_id:
-                    raise DatabaseUnavailable("authenticated user context was not established")
+                self._begin_read_only_as_user(connection, normalized_auth_user_id)
 
                 identity = connection.execute(
                     "SELECT p.principal_id::text, p.status "
@@ -192,12 +262,9 @@ class Database:
                 grants: list[AccessGrant] = []
                 for tenant_id in sorted(tenant_ids):
                     membership_type = membership_types[tenant_id]
-                    connection.execute(
+                    tenant_context = connection.execute(
                         "SELECT set_config('bri.tenant_id', %s, true)",
                         (tenant_id,),
-                    )
-                    tenant_context = connection.execute(
-                        "SELECT current_setting('bri.tenant_id', true)"
                     ).fetchone()
                     if not tenant_context or tenant_context[0] != tenant_id:
                         raise DatabaseUnavailable("tenant context was not established")
@@ -244,11 +311,7 @@ class Database:
             return False
         try:
             with self._connect() as connection:
-                connection.execute("SET TRANSACTION READ ONLY")
-                role = connection.execute("SELECT current_user").fetchone()
-                if not role or role[0] != "bri_app":
-                    raise DatabaseUnavailable("database login is not the restricted application role")
-                self._set_auth_user_context(connection, normalized_user)
+                self._begin_read_only_as_user(connection, normalized_user)
                 row = connection.execute(
                     f"SELECT ({_LIVE_SESSION_SQL}) FROM bri.auth_sessions s "
                     "WHERE s.auth_user_id=%s AND s.session_id=%s",
@@ -373,6 +436,21 @@ class Database:
             connection: Any = session.connection
             row = connection.execute("SELECT bri.client_is_operational(%s)", (tenant_id,)).fetchone()
             return bool(row and row[0] is True)
+
+    @staticmethod
+    def _begin_read_only_as_user(connection: Any, auth_user_id: str) -> None:
+        """One round trip: READ ONLY transaction, restricted-role check and the
+        transaction-local auth context, verified from set_config's own result."""
+        pipeline = getattr(connection, "pipeline", None)
+        with pipeline() if pipeline is not None else nullcontext():
+            connection.execute("SET TRANSACTION READ ONLY")
+            cursor = connection.execute(
+                "SELECT current_user, set_config('bri.auth_user_id', %s, true)", (auth_user_id,))
+        row = cursor.fetchone()
+        if not row or row[0] != "bri_app":
+            raise DatabaseUnavailable("database login is not the restricted application role")
+        if row[1] != auth_user_id:
+            raise DatabaseUnavailable("authenticated user context was not established")
 
     @staticmethod
     def _set_auth_user_context(connection: Any, auth_user_id: str) -> None:

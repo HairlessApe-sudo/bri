@@ -93,11 +93,13 @@ DECLARE actor uuid;
 BEGIN
  IF session_user <> 'bri_customer_admin_api' OR current_setting('transaction_isolation') <> 'read committed'
  OR correlation IS NULL OR t IS NULL OR t !~ '^tenant-[a-z0-9][a-z0-9-]{1,58}[a-z0-9]$' OR t ~ '--'
- OR name IS NULL OR length(btrim(name)) NOT BETWEEN 2 AND 120 OR name ~ '[[:cntrl:]]'
- OR sector IS NULL OR length(btrim(sector)) NOT BETWEEN 2 AND 60 OR sector ~ '[[:cntrl:]]'
- OR root_name IS NULL OR length(btrim(root_name)) NOT BETWEEN 2 AND 120 OR root_name ~ '[[:cntrl:]]' THEN
+ OR name IS NULL OR length(btrim(name)) NOT BETWEEN 2 AND 120 OR name ~ '[[:cntrl:]\u00ad\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]'
+ OR sector IS NULL OR length(btrim(sector)) NOT BETWEEN 2 AND 60 OR sector ~ '[[:cntrl:]\u00ad\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]'
+ OR root_name IS NULL OR length(btrim(root_name)) NOT BETWEEN 2 AND 120 OR root_name ~ '[[:cntrl:]\u00ad\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]' THEN
    RAISE EXCEPTION 'Customer creation denied' USING ERRCODE='42501';
  END IF;
+ -- Attribution for on_security_binding_change comes only from this call.
+ PERFORM set_config('bri.auth_user_id',uid::text,true), set_config('bri.correlation_id',correlation::text,true);
  PERFORM bri.lock_user_provisioning_governance();
  actor := bri.customer_lifecycle_actor(uid,sid,issuer,totp);
  IF EXISTS (SELECT FROM bri.tenants WHERE tenant_id=t) THEN
@@ -113,6 +115,7 @@ BEGIN
   VALUES(t,actor,'platform-customer-administration','root','active',actor);
  INSERT INTO bri.security_audit_events(tenant_id,actor_principal_id,subject_principal_id,event_type,outcome,request_id)
   VALUES(t,actor,actor,'platform.tenant.created','success',correlation);
+ PERFORM set_config('bri.auth_user_id','',true), set_config('bri.correlation_id','',true);
  RETURN t;
 END $$;
 
@@ -132,6 +135,7 @@ BEGIN
  OR NOT EXISTS (SELECT FROM bri.provider_event_source e WHERE e.issuer=$2) THEN
    RAISE EXCEPTION 'Administrator confirmation denied' USING ERRCODE='42501';
  END IF;
+ PERFORM set_config('bri.auth_user_id',uid::text,true), set_config('bri.correlation_id',correlation::text,true);
  PERFORM bri.lock_user_provisioning_governance();
  SELECT i.principal_id, m.tenant_id INTO subject, t FROM bri.auth_identity_links i
  JOIN bri.auth_principals p USING(principal_id)
@@ -149,7 +153,8 @@ BEGIN
  PERFORM bri.lock_session_guard(subject);
  checked := clock_timestamp();
  IF totp<=checked-interval '15 minutes' OR totp>checked
- OR EXISTS (SELECT FROM bri.session_guards g WHERE g.principal_id=subject AND totp<=g.latest_provider_change)
+ OR EXISTS (SELECT FROM bri.session_guards g WHERE g.principal_id=subject
+            AND (totp<=g.latest_provider_change OR totp<=g.primary_after))
  OR EXISTS (SELECT FROM bri.credential_operations c WHERE c.principal_id=subject AND c.confirmed_at IS NULL) THEN
    RAISE EXCEPTION 'Administrator confirmation denied' USING ERRCODE='42501';
  END IF;
@@ -158,11 +163,14 @@ BEGIN
  UPDATE bri.auth_tenant_memberships m SET status='active', status_changed_at=checked
   WHERE m.principal_id=subject AND m.tenant_id=t AND m.membership_type='admin' AND m.status='pending';
  IF FOUND THEN first := true; END IF;
- PERFORM bri.record_client_totp_observation(t,subject,uid,$2,checked,checked+interval '15 minutes');
+ -- Evidence time is the provider TOTP time, so any later provider negative supersedes it
+ -- and eligibility never outlasts TOTP + 15 minutes.
+ PERFORM bri.record_client_totp_observation(t,subject,uid,$2,totp,totp+interval '15 minutes');
  IF first THEN
    INSERT INTO bri.security_audit_events(tenant_id,actor_principal_id,subject_principal_id,event_type,outcome,request_id)
     VALUES(t,subject,subject,'tenant.client_admin.confirmed','success',correlation);
  END IF;
+ PERFORM set_config('bri.auth_user_id','',true), set_config('bri.correlation_id','',true);
  RETURN QUERY SELECT t, subject, first;
 END $$;
 
@@ -207,7 +215,13 @@ GRANT EXECUTE ON FUNCTION bri.create_platform_customer(text,text,text,text,uuid,
  bri.confirm_customer_administrator(uuid,text,timestamptz,uuid),
  bri.activate_platform_customer(text,uuid,uuid,text,timestamptz,uuid) TO bri_customer_admin_api;
 
+-- Future bri_migrator functions in schema bri are not executable by PUBLIC
+-- unless granted explicitly (the dedicated login must never inherit new ones).
+ALTER DEFAULT PRIVILEGES FOR ROLE bri_migrator IN SCHEMA bri REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC;
+
 -- Effective ACL readback for the whole dedicated login after this extension.
+-- The same check is db/iam_changes/0006_customer_lifecycle_readback.sql: run it
+-- after EVERY later migration (installer/CI), not only here.
 DO $$
 DECLARE admin_role name := 'bri_customer_admin_api'; allowed oid[] := ARRAY[
  'bri.prepare_initial_customer_admins(text,uuid,uuid,text,timestamptz,uuid,text,uuid,text,uuid)'::regprocedure,

@@ -77,8 +77,9 @@ export function preparationOutcomeForStatus(status) {
 export const LIFECYCLE_FLAG = 'BRI_UI_CUSTOMER_LIFECYCLE';
 export function lifecycleEnabled(env = process.env) { return env[LIFECYCLE_FLAG] === 'qualified'; }
 
-const NAME_TEXT = /^[^\x00-\x1f\x7f]{2,120}$/;
-const SECTOR_TEXT = /^[^\x00-\x1f\x7f]{2,60}$/;
+// Rejects control, bidi-override and zero-width/format characters (spoofable names).
+const NAME_TEXT = /^[^\p{Cc}\p{Cf}\p{Zl}\p{Zp}]{2,120}$/u;
+const SECTOR_TEXT = /^[^\p{Cc}\p{Cf}\p{Zl}\p{Zp}]{2,60}$/u;
 export function parseCreationPayload(value) {
   if (!keysExactly(value, ['tenant_id', 'display_name', 'sector', 'root_name'])) throw new PreparationInputError('Unexpected customer fields');
   const out = {

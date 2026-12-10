@@ -10,6 +10,25 @@ export const lifecycleReply = (outcome: LifecycleOutcome, status: number, extra:
 
 type Operation = 'create' | 'activate' | 'confirm';
 
+// Reads at most `limit` bytes; never buffers an oversized body.
+async function readBounded(request: Request, limit: number): Promise<string | null> {
+  const declared = request.headers.get('content-length');
+  if (declared !== null && (!/^\d+$/.test(declared) || Number(declared) > limit)) return null;
+  if (!request.body) return '';
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = []; let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > limit) { await reader.cancel().catch(() => {}); return null; }
+    chunks.push(value);
+  }
+  const bytes = new Uint8Array(size); let offset = 0;
+  for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
+  return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+}
+
 // Same guards as the initial-administrator route: held first, same-origin,
 // no caller Authorization/identity headers, bounded strict JSON, aal2 token.
 export async function forwardLifecycle(request: Request, operation: Operation, options: {
@@ -24,13 +43,18 @@ export async function forwardLifecycle(request: Request, operation: Operation, o
     let payload: unknown = undefined;
     if (options.parse) {
       if (!(request.headers.get('content-type') ?? '').startsWith('application/json')) return lifecycleReply('invalid', 415);
-      const raw = await request.text();
-      if (new TextEncoder().encode(raw).byteLength > MAX_PREPARATION_BODY) return lifecycleReply('invalid', 413);
+      let raw: string | null;
+      try { raw = await readBounded(request, MAX_PREPARATION_BODY); } catch { return lifecycleReply('invalid', 400); }
+      if (raw === null) return lifecycleReply('invalid', 413);
       try { payload = options.parse(JSON.parse(raw)); }
       catch (error) {
         return lifecycleReply('invalid', 422, error instanceof PreparationInputError && error.field ? { field: error.field, message: error.message } : {});
       }
-    } else if ((await request.text()).length) return lifecycleReply('invalid', 400);
+    } else {
+      let raw: string | null;
+      try { raw = await readBounded(request, 0); } catch { return lifecycleReply('invalid', 400); }
+      if (raw === null || raw.length) return lifecycleReply('invalid', 400);
+    }
     const supabase = await createSupabaseServerClient();
     const token = await readProxySessionToken(supabase.auth, true);
     if (!token) return lifecycleReply('session', 401);

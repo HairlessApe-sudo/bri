@@ -97,6 +97,7 @@ def replay(cluster):
     migration.execute((folder / '0005_customer_directory.sql').read_text(), prepare=False)
     with migration.transaction():
         migration.execute((folder / '0006_customer_lifecycle.sql').read_text(), prepare=False)
+    migration.execute((folder / '0006_customer_lifecycle_readback.sql').read_text(), prepare=False)
     return owner, migration, platform_uid
 
 
@@ -127,6 +128,8 @@ def qualify():
         expect_error(dedicated, create, args('tenant-brs', totp=now.replace(year=now.year - 1)), '42501'); checks.append('stale TOTP denied')
         expect_error(dedicated, create, args('tenant-brs', s=uuid4()), '42501'); checks.append('unknown session denied')
         expect_error(dedicated, create, args('Tenant-Bad'), '42501'); checks.append('invalid identifier denied')
+        bidi = ('tenant-spoof', 'Black\u202eRaven', 'internal', 'Root', platform_uid, sid, ISSUER, now, uuid4())
+        expect_error(dedicated, create, bidi, '42501'); checks.append('bidi/zero-width characters in names rejected')
         assert dedicated.execute(create, args('tenant-brs')).fetchone() == ('tenant-brs',)
         # Existing security lifecycle: the actor's new root authority invalidates their sessions.
         assert owner.execute('SELECT revoked_at IS NOT NULL FROM bri.auth_sessions WHERE session_id=%s', (sid,)).fetchone() == (True,)
@@ -164,15 +167,31 @@ def qualify():
         expect_error(dedicated, confirm, (platform_uid, ISSUER, fresh(), uuid4()), '42501'); checks.append('platform administrator cannot confirm as customer administrator')
         expect_error(dedicated, confirm, (first, ISSUER, now.replace(year=now.year - 1), uuid4()), '42501'); checks.append('stale target TOTP denied')
         expect_error(dedicated, confirm, (first, 'https://evil.example/auth/v1', fresh(), uuid4()), '42501'); checks.append('unknown issuer denied')
-        row = dedicated.execute(confirm, (first, ISSUER, fresh(), uuid4())).fetchone()
+        first_totp = fresh()
+        row = dedicated.execute(confirm, (first, ISSUER, first_totp, uuid4())).fetchone()
         assert row[0] == 'tenant-brs' and row[2] is True, row
+        observed = owner.execute("SELECT observed_at FROM bri.client_totp_observations o JOIN bri.auth_identity_links i USING(principal_id) WHERE i.auth_user_id=%s", (first,)).fetchone()[0]
+        assert observed == first_totp, (observed, first_totp); checks.append('eligibility evidence is stamped with the provider TOTP time')
+        expect_error(dedicated, confirm, (first, ISSUER, first_totp, uuid4()), '42501'); checks.append('a TOTP from before the session cutoff cannot renew eligibility')
         again = dedicated.execute(confirm, (first, ISSUER, fresh(), uuid4())).fetchone()
         assert again[2] is False; checks.append('re-confirmation refreshes eligibility without a second confirmation event')
         expect_error(dedicated, activate, ('tenant-brs', platform_uid, sid, ISSUER, now, uuid4()), '23514'); checks.append('one eligible administrator is not enough')
-        dedicated.execute(confirm, (second, ISSUER, fresh(), uuid4()))
+        second_totp = fresh()
+        dedicated.execute(confirm, (second, ISSUER, second_totp, uuid4()))
         assert owner.execute("SELECT count(*) FROM bri.governance_eligible WHERE tenant_id='tenant-brs'").fetchone() == (2,)
+        attributed = owner.execute("SELECT count(*) FROM bri.security_audit_events e JOIN bri.auth_identity_links i ON i.principal_id=e.actor_principal_id "
+                                   "WHERE e.event_type='auth.access.changed' AND e.tenant_id='tenant-brs' AND i.auth_user_id=%s", (second,)).fetchone()[0]
+        assert attributed >= 1, attributed; checks.append('session-invalidation audit is attributed to the confirming account, not session GUCs')
         window = owner.execute("SELECT bool_and(verified_until - observed_at = interval '15 minutes') FROM bri.client_totp_observations WHERE tenant_id='tenant-brs'").fetchone()
         assert window == (True,); checks.append('eligibility evidence expires after 15 minutes')
+
+        # A provider negative after the TOTP supersedes the observation (then restore).
+        principal_second = owner.execute('SELECT principal_id FROM bri.auth_identity_links WHERE auth_user_id=%s', (second,)).fetchone()[0]
+        owner.execute('SELECT bri.record_client_totp_observation(%s,%s,%s,%s,clock_timestamp(),NULL)', ('tenant-brs', principal_second, second, ISSUER))
+        assert owner.execute("SELECT count(*) FROM bri.governance_eligible WHERE tenant_id='tenant-brs'").fetchone() == (1,)
+        checks.append('a later provider negative removes eligibility')
+        dedicated.execute(confirm, (second, ISSUER, fresh(), uuid4()))
+        assert owner.execute("SELECT count(*) FROM bri.governance_eligible WHERE tenant_id='tenant-brs'").fetchone() == (2,)
 
         # A second customer: its platform authority does not cover tenant-brs and vice versa.
         assert dedicated.execute(create, ('tenant-noordlicht-demo', 'Noordlicht', 'municipality', 'Gemeente Noordlicht', platform_uid, sid, ISSUER, now, uuid4())).fetchone()
@@ -214,7 +233,7 @@ def qualify_api(cluster, owner, platform_uid, actor):
     owner.execute('INSERT INTO bri.auth_sessions(auth_user_id,principal_id,session_id) VALUES (%s,%s,%s)', (platform_uid, actor, sid))
     def as_user(uid, session):
         identity = AuthenticatedIdentity(str(uid), str(session), ISSUER, 'aal2', ('password', 'totp'))
-        object.__setattr__(identity, 'totp_authenticated_at', int(time.time()) - 1)
+        object.__setattr__(identity, 'totp_authenticated_at', int(time.time()))
         verifier.identity = identity
     real_connect = psycopg.connect
     connect = lambda *a, **k: real_connect(host=cluster.tmp, dbname='postgres', user='bri_customer_admin_api')
@@ -247,6 +266,7 @@ def qualify_api(cluster, owner, platform_uid, actor):
         r = client.post('/v1/platform/customers/tenant-api-demo/activation', headers=auth)
         assert r.status_code == 409, r.text
         checks.append('API: activation 409 before two eligible administrators')
+        time.sleep(1.1)  # the targets sign in (TOTP) after they were prepared
         for uid in (first, second):
             as_user(uid, uuid4())
             r = client.post('/v1/customer-administrator/confirmation', headers=auth)

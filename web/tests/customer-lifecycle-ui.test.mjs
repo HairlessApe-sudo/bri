@@ -21,6 +21,8 @@ test('creation payload is strict and carries no actor or authority claims', () =
     { tenant_id: 'Tenant-Bad', display_name: 'Name', sector: 'municipality', root_name: 'Root' },
     { tenant_id: 'tenant-a--b', display_name: 'Name', sector: 'municipality', root_name: 'Root' },
     { tenant_id: 'tenant-ok-name', display_name: 'Na\nme', sector: 'municipality', root_name: 'Root' },
+    { tenant_id: 'tenant-ok-name', display_name: 'Black\u202eRaven', sector: 'municipality', root_name: 'Root' },
+    { tenant_id: 'tenant-ok-name', display_name: 'Zero\u200bWidth', sector: 'municipality', root_name: 'Root' },
     { tenant_id: 'tenant-ok-name', display_name: 'Name', sector: 'municipality' },
   ]) assert.throws(() => parseCreationPayload(bad), PreparationInputError);
 });
@@ -61,6 +63,9 @@ test('activation is offered only when the floor is met and the operation is enab
 test('every lifecycle route holds first, checks origin, rejects caller Authorization and needs an aal2 token', () => {
   const helper = readFileSync(new URL('../src/lib/lifecycle-route.ts', import.meta.url), 'utf8');
   const body = helper.slice(helper.indexOf('export async function forwardLifecycle'));
+  assert.match(helper, /readBounded\(request, MAX_PREPARATION_BODY\)/);
+  assert.match(helper, /readBounded\(request, 0\)/);
+  assert.doesNotMatch(helper, /request\.text\(\)/);
   const order = ['lifecycleEnabled()', 'assertSameOriginMutation(', "request.headers.has('authorization')", 'readProxySessionToken(supabase.auth, true)'].map(m => body.indexOf(m));
   assert.ok(order.every(i => i > 0) && order.every((v, i) => i === 0 || v > order[i - 1]), order.join(','));
   for (const route of ['platform/customers/route.ts', 'platform/customers/[tenantId]/activation/route.ts', 'customer-administrator/confirmation/route.ts']) {

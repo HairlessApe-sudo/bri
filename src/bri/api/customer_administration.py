@@ -1,4 +1,5 @@
 """Server-only customer administration adapter. Never falls back to bri_app."""
+import unicodedata
 from datetime import UTC, datetime
 from urllib.parse import parse_qs, unquote, urlsplit
 from uuid import UUID
@@ -103,7 +104,8 @@ def _totp(identity: AuthenticatedIdentity) -> datetime:
 def create_customer(supabase_url: str, dsn: str, identity: AuthenticatedIdentity,
                     payload: CustomerCreation, request_id: UUID) -> str:
     totp = _totp(identity)
-    if any(ch in value for value in (payload.display_name, payload.sector, payload.root_name) for ch in '\r\n\t\x00'):
+    if any(unicodedata.category(ch) in {'Cc', 'Cf', 'Zl', 'Zp'}
+           for value in (payload.display_name, payload.sector, payload.root_name) for ch in value):
         raise CustomerPreparationDenied
     try:
         with _dedicated(supabase_url, dsn) as conn:

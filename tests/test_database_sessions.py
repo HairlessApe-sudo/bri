@@ -45,6 +45,10 @@ class SessionConnection:
         self.queries.append((normalized, params))
         if normalized == "SET TRANSACTION READ ONLY":
             return Cursor()
+        if normalized == "SELECT current_user, set_config('bri.auth_user_id', %s, true)":
+            if hasattr(self, "auth_user"):
+                self.auth_user = params[0]
+            return Cursor(("bri_app", params[0]))
         if normalized == "SELECT current_user":
             return Cursor(("bri_app",))
         if "set_config('bri.tenant_id'" in normalized:
