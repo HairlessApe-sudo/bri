@@ -21,11 +21,12 @@ Separate, idempotent extension after 0007; the accepted IAM manifest is untouche
 
 ## 2. Binding PG17 qualification — WSL commands
 
-The bundle is placed in your repository's `.git` folder (also attached to the chat). In WSL:
+Save the attached `cloudy-demo09-hosted.bundle` to your Windows Downloads folder. Then, in WSL:
 
 ```bash
 REPO=/mnt/c/Users/black/Documents/BRS/BRI
-BUNDLE="$REPO/.git/cloudy-demo09-hosted.bundle"
+BUNDLE=/mnt/c/Users/black/Downloads/cloudy-demo09-hosted.bundle
+sha256sum "$BUNDLE"    # compare with the value in the chat message
 EXPECTED=<revision from the chat message>
 cd "$REPO"
 git bundle verify "$BUNDLE"
