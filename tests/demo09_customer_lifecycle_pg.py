@@ -275,6 +275,13 @@ def qualify():
             assert eligible() == 1
             owner.execute("UPDATE bri.auth_principals SET status='suspended', status_changed_at=clock_timestamp() WHERE principal_id=%s", (principal_of(first),))
         checks.append('eligible admin at minimum: direct suspension refused (23514); after provider negative, suspension succeeds')
+        # Committed credential change, then the administrator confirms again with a newer TOTP.
+        owner.execute('UPDATE bri.session_guards SET latest_provider_change=clock_timestamp() WHERE principal_id=%s', (principal_of(first),))
+        assert eligible() == 1
+        expect_error(dedicated, confirm, (first, ISSUER, owner.execute("SELECT clock_timestamp()-interval '1 second'").fetchone()[0], uuid4()), '42501')
+        dedicated.execute(confirm, (first, ISSUER, fresh(), uuid4()))
+        assert eligible() == 2
+        checks.append('after a credential change only a newer TOTP re-confirmation restores eligibility')
         with migration.transaction():
             migration.execute((ROOT / 'db/iam_changes/0007_administrator_governance.sql').read_text(), prepare=False)
         checks.append('0007 re-run is a no-op')

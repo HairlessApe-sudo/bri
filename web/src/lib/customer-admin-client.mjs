@@ -113,7 +113,7 @@ export function parseConfirmationReceipt(status, body) {
 export const lifecycleOutcomes = Object.freeze({
   created: 'Customer created with its organisational root and a two-administrator policy. For security, your current session ended because your platform authority changed. Sign in again to continue.',
   activated: 'Customer activated. Its administrators can now enter the customer workspace; knowledge access still requires explicit grants.',
-  confirmed: 'Administrator access confirmed. You remain an eligible administrator until your access, password or authenticator changes; the platform administrator can activate the customer once two administrators have confirmed.',
+  confirmed: 'Administrator access confirmed. You remain an eligible administrator until your access, password, authenticator or recovery codes change; the platform administrator can activate the customer once two administrators have confirmed.',
   conflict: 'Not possible in the current state.',
   'below-minimum': 'At least two eligible customer administrators are required. Each must confirm their own access once after signing in with password and authenticator.',
   held: 'Customer lifecycle operations are held in this environment pending installation approval.',
