@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import logging
 import unittest
 from unittest.mock import patch
 from contextlib import contextmanager
@@ -484,6 +485,12 @@ class RemoteAuthenticationApiTests(unittest.TestCase):
 
 
     def test_request_logs_exclude_query_values_and_authentication_tokens(self) -> None:
+        # Operator CLIs exercised in-process call logging.disable(sys.maxsize);
+        # lift it for this test only so the assertion is order-independent.
+        previous = logging.root.manager.disable
+        logging.disable(logging.NOTSET)
+        self.addCleanup(logging.disable, previous)
+        logging.getLogger("bri.api.request").disabled = False
         client, _, _ = make_app(principal=self.principal)
         token = "valid-supabase-token"
         private_query = "confidential-search-phrase"

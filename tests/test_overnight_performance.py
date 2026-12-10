@@ -1,5 +1,6 @@
 import asyncio
 import json
+import logging
 import unittest
 
 from bri.api.authentication import SupabaseTokenVerifier, EXPECTED_PROJECT_REF
@@ -22,6 +23,12 @@ class SharedAuthClientTests(unittest.TestCase):
 
 class WorkspaceTimingTests(unittest.TestCase):
     def test_workspace_timing_log_has_durations_only(self):
+        # Operator CLIs exercised in-process call logging.disable(sys.maxsize);
+        # lift it for this test only so the assertion is order-independent.
+        previous = logging.root.manager.disable
+        logging.disable(logging.NOTSET)
+        self.addCleanup(logging.disable, previous)
+        logging.getLogger("bri.api.timing").disabled = False
         client, _, _ = make_app()
         token = "valid-supabase-token"
         with self.assertLogs("bri.api.timing", level="INFO") as captured:
