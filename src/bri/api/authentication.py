@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from http.cookiejar import CookieJar, DefaultCookiePolicy
 import base64
 import json
 import math
@@ -81,6 +82,11 @@ def _verified_amr_times(amr: list[Any], now: float) -> tuple[int | None, int | N
     return totp_time, first_time if primary[0]["method"] == "password" else None, first_time
 
 
+class _RejectProviderCookies(DefaultCookiePolicy):
+    def set_ok(self, cookie, request):
+        return False
+
+
 class SupabaseTokenVerifier:
     """Validate a Supabase JWT through Auth, then inspect its verified claims.
 
@@ -119,6 +125,7 @@ class SupabaseTokenVerifier:
         if self._loop_client is None or self._loop_client[0] is not loop or self._loop_client[1].is_closed:
             self._loop_client = (loop, httpx.AsyncClient(
                 timeout=5.0, follow_redirects=False,
+                cookies=CookieJar(policy=_RejectProviderCookies()),
                 limits=httpx.Limits(max_connections=20, max_keepalive_connections=5, keepalive_expiry=30.0),
             ))
         return self._loop_client[1]
@@ -176,8 +183,6 @@ class SupabaseTokenVerifier:
         try:
             client = self.client if self.client is not None else self._shared_client()
             response = await client.get(url, headers=headers)
-            if client is not self.client:
-                client.cookies.clear()  # never carry provider cookies between callers
         except httpx.HTTPError as exc:
             raise AuthenticationUnavailable("Supabase Auth verification is unavailable") from exc
 
