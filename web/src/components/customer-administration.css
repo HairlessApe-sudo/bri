@@ -1,9 +1,3 @@
-.status-pill{display:inline-flex;align-items:center;gap:6px;padding:4px 9px;border-radius:999px;font-size:9px;font-weight:700;letter-spacing:.05em;text-transform:uppercase;white-space:nowrap;border:1px solid transparent}
-.status-pill::before{content:'';width:6px;height:6px;border-radius:50%;background:currentColor;opacity:.8}
-.status-positive{background:#e6f1ea;color:#356b4d;border-color:#cfe3d6}
-.status-warning{background:#f8ede0;color:#8a5a2f;border-color:#ecd8bf}
-.status-neutral{background:#f0f2ef;color:#66746d;border-color:#e2e6e2}
-.status-pending{background:#eef0f7;color:#4f5c86;border-color:#dce0ef}
 .cell-note{display:block;margin-top:4px;font-size:9px;color:#8a968f;line-height:1.45}
 .customer-table td{vertical-align:top}
 .page-actions{display:flex;gap:12px;align-items:center;flex-wrap:wrap}

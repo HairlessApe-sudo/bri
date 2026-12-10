@@ -22,7 +22,7 @@ export function formatSearchEvidenceMarkdown({ query, search, scope = '', export
   const out = [
     '# BRI knowledge search evidence', '',
     `- Query: ${line(query)}`,
-    `- Server evidence status: ${line(search.status)}`,
+    `- Server evidence status: ${line(search.status)} (${searchStatusInfo(search.status).label})`,
     `- View: ${scope ? `exact scope ${line(scope)} (display filter only)` : 'all server-authorized knowledge'}`,
     `- Exported: ${exportedAt}`,
     `- Citations: ${search.citations.length}`, '',
@@ -42,4 +42,38 @@ export function formatSearchEvidenceMarkdown({ query, search, scope = '', export
   });
   out.push('---', 'Exported from the BRI protected workspace. Evidence reflects the authorization of the exporting session at export time.');
   return out.join('\n');
+}
+
+// Plain-language meaning of the server's literal evidence status.
+const SEARCH_STATUS = Object.freeze({
+  supported: { label: 'Supported by evidence', tone: 'positive', explanation: 'One consistent passage in current approved knowledge matches your question. Read the cited source before relying on it.' },
+  conflicting: { label: 'Conflicting evidence', tone: 'warning', explanation: 'Equally strong passages say different things. BRI does not choose between them; compare the cited sources.' },
+  outdated: { label: 'Only outdated evidence', tone: 'warning', explanation: 'Matches exist only in superseded source versions. They are shown for traceability, not as current guidance.' },
+  insufficient: { label: 'Insufficient evidence', tone: 'neutral', explanation: 'No approved passage you are authorized to read matches closely enough. BRI does not infer an answer. Try specific terms used in the source documents.' },
+});
+
+export function searchStatusInfo(status) {
+  return SEARCH_STATUS[status] ?? { label: 'Unrecognised result status', tone: 'neutral', explanation: 'The result is shown as returned by the server without interpretation.' };
+}
+
+const TERM = /[\p{L}\p{N}]{3,}/gu;
+// Split text into plain segments for safe React rendering (no HTML injection).
+export function highlightSegments(text, query) {
+  const source = String(text ?? '');
+  const terms = [...new Set((String(query ?? '').toLocaleLowerCase().match(TERM) ?? []))].slice(0, 12);
+  if (!terms.length || !source) return [{ text: source, match: false }];
+  const escaped = terms.map(term => term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).sort((a, b) => b.length - a.length);
+  const pattern = new RegExp(`(${escaped.join('|')})`, 'giu');
+  return source.split(pattern).filter(Boolean).map(part => ({ text: part, match: terms.includes(part.toLocaleLowerCase()) }));
+}
+
+export function scopeLabels(structure) {
+  return new Map((structure?.nodes ?? []).map(node => [node.node_id, node.display_name]));
+}
+
+// Display-only narrowing of already-authorized records; never a server query.
+export function filterRecords(records, text) {
+  const needle = String(text ?? '').trim().toLocaleLowerCase();
+  if (!needle) return records;
+  return records.filter(record => `${record.title} ${record.content}`.toLocaleLowerCase().includes(needle));
 }
