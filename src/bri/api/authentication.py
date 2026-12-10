@@ -1,6 +1,7 @@
 """Server-side Supabase access-token verification."""
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import math
@@ -106,6 +107,21 @@ class SupabaseTokenVerifier:
         self.supabase_url = f"https://{expected_host}"
         self.publishable_key = publishable_key
         self.client = client
+        self._loop_client: tuple[Any, httpx.AsyncClient] | None = None
+
+    def _shared_client(self) -> httpx.AsyncClient:
+        """Reuse one keep-alive client per event loop for the fixed Auth origin.
+
+        Every request is still verified by Supabase Auth; only the TCP/TLS
+        connection is reused. No cookies, credentials or responses are cached.
+        """
+        loop = asyncio.get_running_loop()
+        if self._loop_client is None or self._loop_client[0] is not loop or self._loop_client[1].is_closed:
+            self._loop_client = (loop, httpx.AsyncClient(
+                timeout=5.0, follow_redirects=False,
+                limits=httpx.Limits(max_connections=20, max_keepalive_connections=5, keepalive_expiry=30.0),
+            ))
+        return self._loop_client[1]
 
     @staticmethod
     def _decode_segment(segment: str) -> bytes:
@@ -158,11 +174,10 @@ class SupabaseTokenVerifier:
             "accept": "application/json",
         }
         try:
-            if self.client is None:
-                async with httpx.AsyncClient(timeout=5.0, follow_redirects=False) as client:
-                    response = await client.get(url, headers=headers)
-            else:
-                response = await self.client.get(url, headers=headers)
+            client = self.client if self.client is not None else self._shared_client()
+            response = await client.get(url, headers=headers)
+            if client is not self.client:
+                client.cookies.clear()  # never carry provider cookies between callers
         except httpx.HTTPError as exc:
             raise AuthenticationUnavailable("Supabase Auth verification is unavailable") from exc
 

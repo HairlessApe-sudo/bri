@@ -72,9 +72,19 @@ export async function readVerifiedCookie(auth) {
   }
 }
 
+export function hasVerifiedTotpSession(claims) {
+  return claims?.aal === 'aal2' && Array.isArray(claims.amr)
+    && claims.amr.some(entry => entry && typeof entry === 'object' && ['totp', 'mfa/totp'].includes(entry.method));
+}
+
 export async function readWorkspaceAuth(auth) {
   const verified = await readVerifiedCookie(auth);
   if (verified.reason) return { reason: verified.reason };
+  // A signature-verified aal2 token with a TOTP authentication method is
+  // already at the required level. The BRI API re-verifies the live user,
+  // verified TOTP factor, aal2 and amr on the same request and fails closed,
+  // so the extra provider round trip (listFactors -> getUser) is skipped.
+  if (hasVerifiedTotpSession(verified.claims)) return { accessToken: verified.accessToken, destination: '/' };
   try {
     const { data, error } = await auth.mfa.listFactors();
     if (error) return { reason: providerFailureReason(error, 'mfa') };

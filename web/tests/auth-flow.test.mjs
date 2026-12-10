@@ -127,3 +127,19 @@ test('admits only a current AAL2 session into the workspace', () => {
   assert.equal(resolveMfaRoute({ currentLevel: 'aal2', nextLevel: 'aal2', hasVerifiedTotp: true }), '/');
   assert.equal(resolveMfaRoute({ currentLevel: 'aal2', nextLevel: 'aal1', hasVerifiedTotp: false }), '/auth/mfa/enroll');
 });
+
+test('verified aal2 TOTP session skips the duplicate provider factor lookup; anything weaker still checks', async () => {
+  let lookups = 0;
+  const auth = claims => ({
+    getSession: async () => ({ data: { session: { access_token: 'signed.token' } }, error: null }),
+    getClaims: async () => ({ data: { claims: { sub: 'verified', role: 'authenticated', ...claims } } }),
+    mfa: { listFactors: async () => { lookups += 1; return { data: { totp: [{ status: 'verified' }] } }; } },
+  });
+  assert.deepEqual(await authFlow.readWorkspaceAuth(auth({ aal: 'aal2', amr: [{ method: 'password' }, { method: 'totp' }] })), { accessToken: 'signed.token', destination: '/' });
+  assert.equal(lookups, 0);
+  for (const claims of [{ aal: 'aal1', amr: [{ method: 'totp' }] }, { aal: 'aal2', amr: [{ method: 'password' }] }, { aal: 'aal2' }, { aal: 'aal2', amr: 'totp' }]) {
+    await authFlow.readWorkspaceAuth(auth(claims));
+  }
+  assert.equal(lookups, 4);
+  assert.equal(authFlow.hasVerifiedTotpSession({ aal: 'aal2', amr: [null, { method: 'mfa/totp' }] }), true);
+});

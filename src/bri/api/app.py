@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import ipaddress
 import logging
 import os
@@ -58,6 +59,8 @@ from bri.knowledge.query import EvidenceCitation, KnowledgeItem, answer_question
 
 _PROJECT_ROOT = Path(__file__).resolve().parents[3]
 _REQUEST_LOG = logging.getLogger("bri.api.request")
+# Durations only: no identifiers, tokens or tenant names.
+_TIMING_LOG = logging.getLogger("bri.api.timing")
 
 
 @dataclass(frozen=True, slots=True)
@@ -726,7 +729,10 @@ def create_app(
         if active_settings.auth_mode != "supabase":
             raise HTTPException(status_code=503, detail="Authentication is not configured")
         identity = await verify_remote_identity(request, authorization, x_dev_identity)
-        principal = active_database.resolve_authenticated_principal(
+        # Synchronous database checks run off the event loop so one slow
+        # connection does not stall every concurrent request on the worker.
+        principal = await run_in_threadpool(
+            active_database.resolve_authenticated_principal,
             identity.auth_user_id,
             identity.issuer,
             identity.auth_user_id,
@@ -734,7 +740,7 @@ def create_app(
         if principal is None:
             raise HTTPException(status_code=403, detail="No active BRI identity mapping exists")
         request.state.audit_phase = "session"
-        if not active_database.auth_session_is_active(identity.auth_user_id, identity.session_id):
+        if not await run_in_threadpool(active_database.auth_session_is_active, identity.auth_user_id, identity.session_id):
             raise HTTPException(status_code=401, detail="BRI session is inactive or expired")
         request.state.audit_action = None  # Later resource errors are not authentication failures.
         return principal
@@ -888,53 +894,70 @@ def create_app(
         mark(request, "authenticate", "input")
         if request.query_params or await request.body():
             raise HTTPException(status_code=400, detail="Workspace does not accept selection parameters")
-        identity = await verify_remote_identity(request, authorization, x_dev_identity, typed=True)
-        principal = active_database.resolve_authenticated_principal(identity.auth_user_id, identity.issuer, identity.auth_user_id)
-        if principal is None:
-            raise HTTPException(status_code=403, detail="No active BRI identity mapping exists",
-                                headers=auth_outcome("account-ineligible"))
-        request.state.audit_phase = "session"
-        if not active_database.auth_session_is_active(identity.auth_user_id, identity.session_id):
-            raise HTTPException(status_code=401, detail="BRI session is inactive or expired",
-                                headers=auth_outcome("session-inactive"))
-        def context_response(base: dict[str, Any]) -> dict[str, Any]:
-            if not navigation:
-                return base
-            customers = []
-            for tenant in sorted(principal.tenant_ids):
-                # Platform authority never makes a customer scope usable.
+        started = time.perf_counter()
+        timing: dict[str, int] = {}
+        def lap(name: str) -> None:
+            timing[name] = round((time.perf_counter() - started) * 1000) - sum(timing.values())
+        stage = "verify_ms"
+        try:
+            identity = await verify_remote_identity(request, authorization, x_dev_identity, typed=True)
+            lap("verify_ms"); stage = "principal_ms"
+            principal = await run_in_threadpool(active_database.resolve_authenticated_principal,
+                                                identity.auth_user_id, identity.issuer, identity.auth_user_id)
+            lap("principal_ms"); stage = "session_ms"
+            if principal is None:
+                raise HTTPException(status_code=403, detail="No active BRI identity mapping exists",
+                                    headers=auth_outcome("account-ineligible"))
+            request.state.audit_phase = "session"
+            session_active = await run_in_threadpool(active_database.auth_session_is_active, identity.auth_user_id, identity.session_id)
+            lap("session_ms"); stage = "authority_ms"
+            if not session_active:
+                raise HTTPException(status_code=401, detail="BRI session is inactive or expired",
+                                    headers=auth_outcome("session-inactive"))
+            def context_response(base: dict[str, Any]) -> dict[str, Any]:
+                if not navigation:
+                    return base
+                customers = []
+                for tenant in sorted(principal.tenant_ids):
+                    # Platform authority never makes a customer scope usable.
+                    if principal.platform_superadmin:
+                        try:
+                            with active_database.protected_tenant_context(tenant, auth_user_id=identity.auth_user_id,
+                                    session_id=identity.session_id, principal_id=principal.subject_id, issuer=identity.issuer):
+                                pass
+                        except ProtectedAccessDenied:
+                            continue
+                    customers.append({"tenant_id": tenant,
+                        "administrator": dict(principal.role_bindings).get(tenant) == "admin",
+                        "permissions": sorted({g.action for g in principal.grants if g.tenant_id == tenant})})
+                return {**base, "authorization": {"platform_administrator": principal.platform_superadmin,
+                                                  "customers": customers}}
+            def authority() -> dict[str, Any]:
+                request.state.audit_phase = "authority"
                 if principal.platform_superadmin:
+                    status = active_database.read_noordlicht_status(
+                        identity.auth_user_id, identity.session_id, identity.issuer, principal.subject_id,
+                    )
+                    if status is None:
+                        raise HTTPException(status_code=403, detail="Platform access could not be confirmed")
+                    activation, eligibility = status
+                    return context_response({"workspace": "platform", "noordlicht": {"activation": activation, "eligibility": eligibility}})
+                if len(principal.tenant_ids) == 1:
                     try:
-                        with active_database.protected_tenant_context(tenant, auth_user_id=identity.auth_user_id,
-                                session_id=identity.session_id, principal_id=principal.subject_id, issuer=identity.issuer):
-                            pass
+                        with active_database.protected_tenant_context(
+                            next(iter(principal.tenant_ids)), auth_user_id=identity.auth_user_id,
+                            session_id=identity.session_id, principal_id=principal.subject_id, issuer=identity.issuer,
+                        ):
+                            return context_response({"workspace": "customer"})
                     except ProtectedAccessDenied:
-                        continue
-                customers.append({"tenant_id": tenant,
-                    "administrator": dict(principal.role_bindings).get(tenant) == "admin",
-                    "permissions": sorted({g.action for g in principal.grants if g.tenant_id == tenant})})
-            return {**base, "authorization": {"platform_administrator": principal.platform_superadmin,
-                                              "customers": customers}}
-        request.state.audit_phase = "authority"
-        if principal.platform_superadmin:
-            status = active_database.read_noordlicht_status(
-                identity.auth_user_id, identity.session_id, identity.issuer, principal.subject_id,
-            )
-            if status is None:
-                raise HTTPException(status_code=403, detail="Platform access could not be confirmed")
-            activation, eligibility = status
-            return context_response({"workspace": "platform", "noordlicht": {"activation": activation, "eligibility": eligibility}})
-        if len(principal.tenant_ids) == 1:
-            try:
-                with active_database.protected_tenant_context(
-                    next(iter(principal.tenant_ids)), auth_user_id=identity.auth_user_id,
-                    session_id=identity.session_id, principal_id=principal.subject_id, issuer=identity.issuer,
-                ):
-                    return context_response({"workspace": "customer"})
-            except ProtectedAccessDenied:
-                pass
-        raise HTTPException(status_code=403, detail="No usable client context could be confirmed",
-                            headers=auth_outcome("no-tenant-access"))
+                        pass
+                raise HTTPException(status_code=403, detail="No usable client context could be confirmed",
+                                    headers=auth_outcome("no-tenant-access"))
+            return await run_in_threadpool(authority)
+        finally:
+            lap(stage)
+            _TIMING_LOG.info("[BRI_API_TIMING] %s", json.dumps({"route": "workspaces" if navigation else "workspace", **timing,
+                "total_ms": round((time.perf_counter() - started) * 1000)}, separators=(",", ":")))
 
     @app.get("/v1/me/workspace", tags=["identity"], summary="Resolve the signed-in caller's ordinary workspace")
     async def my_workspace(request: Request,
