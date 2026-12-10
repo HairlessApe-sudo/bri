@@ -1,0 +1,19 @@
+{
+  "status": "proposed — requires an authorised Noordlicht catalogue operator; not live, not applied",
+  "tenant_id": "tenant-synth-noordlicht",
+  "note": "Proposed catalogue entries and mappings for the three documents whose rows still carry operator-mapping-required. Applying them is part of the Knowledge Base rollout approval (catalogue seeding through the private catalogue transport, then metadata through the governed metadata path).",
+  "categories": [
+    {"category_id": "work-instructions", "label": "Work instructions and procedures"},
+    {"category_id": "evaluation", "label": "Evaluations and lessons learned"}
+  ],
+  "classifications": [
+    {"classification_id": "process.intake", "category_id": "work-instructions", "label": "Intake and exception handling", "description": "Receipt, triage and exception steps for service requests."},
+    {"classification_id": "process.continuity", "category_id": "work-instructions", "label": "Continuity and review", "description": "Fallback procedures during outages and periodic review checklists."},
+    {"classification_id": "lessons.channel", "category_id": "evaluation", "label": "Channel lessons learned", "description": "Lessons from earlier channel trials and pilots."}
+  ],
+  "mappings": [
+    {"document_id": "NL-03", "sha256": "6300cf518d3f2ebb2402faab7f3bb55d8403a2166dc9b1c90aed979fb0798a85", "classification_label": "process", "primary_classification_id": "process.intake", "additional_classification_ids": ["process.continuity"]},
+    {"document_id": "NL-13", "sha256": "06a63e45354fb9d86d02205cd74b87f32d661258b85de21bcc1ed1e35bc45d5d", "classification_label": "lessons", "primary_classification_id": "lessons.channel", "additional_classification_ids": []},
+    {"document_id": "NL-15", "sha256": "233e056753e69a8ded1660003b6c59e6c2a98ebf3db4cae72fc72b2508cdbecd", "classification_label": "process", "primary_classification_id": "process.continuity", "additional_classification_ids": []}
+  ]
+}

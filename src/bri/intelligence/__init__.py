@@ -1,4 +1,5 @@
-"""Offline-only governed analysis preparation. No network provider implementation."""
+"""Governed analysis preparation. Offline by default; the external adapter in
+providers.py is prepared but requires separate Owner approval to execute."""
 from __future__ import annotations
 
 import json
@@ -58,7 +59,8 @@ class Registry:
         return tuple(sorted(self._providers))
 
     def register(self, name: str, provider: Provider):
-        if type(provider) is not DeterministicAdapter or name in self._providers:
+        from bri.intelligence.providers import GatewayProviderAdapter
+        if type(provider) not in (DeterministicAdapter, GatewayProviderAdapter) or name in self._providers:
             raise ValueError('invalid_provider_registration')
         self._providers[name] = provider
 
@@ -249,10 +251,14 @@ class AnalysisService:
         if not isinstance(reply, ProviderReply) or type(reply.input_units) is not int or type(reply.output_units) is not int or reply.input_units < 0 or reply.output_units < 0 or reply.usage_kind != 'observed_utf8_bytes':
             raise _Abstain('invalid_usage')
         cost = _cost(reply.input_units, reply.output_units, config)
-        provenance = {'provider': config.provider, 'model': 'deterministic-excerpt-v1',
+        adapter = self.registry._providers[config.provider]
+        provenance = {'provider': config.provider, 'model': getattr(adapter, 'model', 'deterministic-excerpt-v1'),
             'profile_version': PROFILES[request.profile_id].version,
             'prompt': asdict(prompt.provenance), 'pricing_version': config.pricing_version,
-            'usage_kind': reply.usage_kind, 'billing': 'local accounting only; no provider bill'}
+            'usage_kind': reply.usage_kind,
+            'billing': 'local accounting only; no provider bill' if type(adapter) is DeterministicAdapter
+                       else 'local byte accounting; provider bills separately',
+            'generation': 'deterministic' if type(adapter) is DeterministicAdapter else 'external-model'}
         accounting.update(cost=cost, usage=(reply.input_units, reply.output_units), provenance=provenance)
         self._fresh_execute(request, evidence, 'after')
         if reply.input_units != len(encoded) or reply.output_units != len(_encode(reply.output)):
