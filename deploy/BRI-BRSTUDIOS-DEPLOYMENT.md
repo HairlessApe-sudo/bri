@@ -8,14 +8,14 @@ Hosted development/demo environment, restricted to authorized testers. Not comme
 
 | Item | State |
 |---|---|
-| Vercel team | `hairlessape-sudos-projects` (`team_0nhVTaNTKKkpnMmo55MzxbuO`). Billing charges 1 Nov–10 Dec: **none** (no paid usage, consistent with Hobby) |
-| Vercel project | `bri` (`prj_7TWoqehuRy95JUe8TL22g9o9RBmf`): Next.js, Node 26.x, no production deployment, no custom domain, **no env vars**, Vercel Authentication `all_except_custom_domains`, password protection and Trusted IPs off |
-| Vercel Authentication "All Deployments" | Available on every plan, no paid add-on (Vercel docs). On Hobby only **one external user** can be granted access; more testers require Pro (team viewer seats / access requests) |
+| Plans | Vercel, Railway and Supabase are **Pro** (Owner). Vercel usage charges 1 Nov–10 Dec: none |
+| Vercel project | `bri` (`prj_7TWoqehuRy95JUe8TL22g9o9RBmf`): **H0 applied 10 Dec 16:0x** — Vercel Authentication `all`, Root Directory `web`, Node 22.x; no deployment, no domain, no env vars |
+| Vercel Authentication "All Deployments" | No paid add-on. Testers: Vercel users granted through access requests (Pro; Hobby would be limited to one) |
 | Vercel preview builds | Every push builds a Preview (protected; no Preview env vars, so previews cannot reach the API) |
 | DNS | `brstudios.nl` at the registrar (rzone.de nameservers) |
 | Supabase Auth | `disable_signup=false` (public signup **on**); the invite endpoint has no signup check (Supabase Auth source), so invitations keep working with signup off |
 | Supabase CAPTCHA | Covers sign-in, sign-up and password reset; the BRI login form already sends `captchaToken` when `NEXT_PUBLIC_BRI_TURNSTILE_SITE_KEY` is set |
-| Railway | No access from this session (no connector). Pricing: Hobby $5/month including $5 usage; ≈ $10 per GB-RAM-month, ≈ $20 per vCPU-month, egress $0.05/GB |
+| Railway | Workspace `hairlessape-sudo's Projects` (`cabf3937-f3cd-45b2-9af5-eda879a27129`), 2 existing projects not touched: `black-raven-parser` (parser, Europe West, ~0.7 GB RAM) and `gracious-presence` (n8n, Postgres, Redis). BRI gets its **own new project**. Usage price ≈ $10 per GB-RAM-month, ≈ $20 per vCPU-month, egress $0.05/GB; Pro includes $20 usage per month |
 | API image | Docker build context fixed (the Dockerfile copied a file the `.dockerignore` excluded) |
 
 ## Protection per surface
@@ -30,7 +30,7 @@ Hosted development/demo environment, restricted to authorized testers. Not comme
 ## Exact origins and callbacks
 
 - Frontend origin: `https://bri.brstudios.nl` (`BRI_WEB_ORIGIN`)
-- API origin: `https://api.bri.brstudios.nl` (`BRI_API_ORIGIN`; use the `https://<service>.up.railway.app` origin until DNS exists)
+- API origin: the Railway-generated `https://<service>.up.railway.app` (`BRI_API_ORIGIN`). No `api.bri` domain: only the Vercel server calls the API (server-to-server, TLS by Railway), browsers never do, so a public API name adds DNS work and exposure without benefit.
 - Supabase **Site URL**: `https://bri.brstudios.nl` (invitation template uses `{{ .SiteURL }}/auth/invite#token_hash=…`)
 - Supabase **Redirect URLs**: add exactly `https://bri.brstudios.nl/auth/callback**` (the only redirect the app issues: `/auth/callback?next=/auth/update-password`). Keep the existing localhost entries; no domain-wide wildcard.
 
@@ -41,7 +41,7 @@ Hosted development/demo environment, restricted to authorized testers. Not comme
 | Variable | Value | Type |
 |---|---|---|
 | `BRI_UI_AUTH_MODE` | `supabase` | plain |
-| `BRI_API_ORIGIN` | API origin above | plain |
+| `BRI_API_ORIGIN` | Railway-generated origin | plain |
 | `BRI_WEB_ORIGIN` | `https://bri.brstudios.nl` | plain |
 | `NEXT_PUBLIC_SUPABASE_URL` | `https://bwqdyibvuecgthtatrtv.supabase.co` | plain |
 | `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | existing publishable key | plain |
@@ -70,11 +70,11 @@ Generate the edge token on your machine, never in chat: `python3 -c "import secr
 |---|---|---|---|---|---|
 | **H0** | **Protect first** | Cloudy (Vercel connector) | Project `bri`: Vercel Authentication → **All Deployments**; Root Directory `web`; Node 22.x. No deployment | Settings readback; preview URL shows the Vercel login wall | restore `all_except_custom_domains` |
 | H1 | Supabase Auth hardening | Owner (dashboard → Authentication) | Sign In / Providers: **Allow new users to sign up = off**. Attack Protection: CAPTCHA Turnstile with the secret key; Rate limits: sign-in/sign-up 10 per 5 min per IP. URL Configuration: Site URL + Redirect URL above | a sign-up call returns "Signups not allowed"; sign-in without CAPTCHA token refused | revert each toggle |
-| H2 | Railway API | Owner (or Cloudy once the Railway connector is connected) | New project, region **EU West**, service `bri-api`, no Git auto-deploy; set a hard usage limit in the workspace usage settings if your plan offers it (not verified from here). From a clean checkout of the commit: `railway link` → set variables above → `railway up --service bri-api --detach` | `curl https://<svc>.up.railway.app/live` → 200; `/ready` → 200 `database: ok`; `/v1/me/tenants` without token → **404** | scale to 0 / delete service |
+| H2 | Railway API | Owner (or Cloudy once the Railway connector is connected) | New project, region **EU West**, service `bri-api`, source pinned to the exact commit (no deploy on push); service caps 1 GB / 1 vCPU. From a clean checkout of the commit: `railway link` → set variables above → `railway up --service bri-api --detach` | `curl https://<svc>.up.railway.app/live` → 200; `/ready` → 200 `database: ok`; `/v1/me/tenants` without token → **404** | scale to 0 / delete service |
 | H3 | Vercel Production env | Owner sets `BRI_API_EDGE_TOKEN` (sensitive); Cloudy sets the plain values | values above, Production only | env readback (names only for secrets) | delete vars |
 | H4 | Production deployment | Cloudy | Requires the commit on GitHub: approve a push of `cloudy/bri-demo09-delivery` (builds one protected Preview), then Cloudy creates the Production deployment of that exact SHA without the domain, checks it, promotes it | `/login` 200 behind the wall; API calls succeed only from the server | instant rollback / unpromote |
-| H5 | Domain + DNS | Cloudy adds `bri.brstudios.nl` to project `bri`; Owner adds at rzone.de: `bri` CNAME → Vercel target, `api.bri` CNAME → Railway target (TTL 300) | — | certificates issued; wall shown on `https://bri.brstudios.nl` | delete records/domain |
-| H6 | Testers | Owner | Grant Vercel access (Hobby: 1 external user); invite BRI accounts through the supported invitation workflow | each tester: Vercel wall → BRI login → TOTP | revoke access; suspend principal |
+| H5 | Domain + DNS | Cloudy adds `bri.brstudios.nl` to project `bri`; Owner adds at rzone.de: `bri` CNAME → Vercel target (TTL 300) | — | certificates issued; wall shown on `https://bri.brstudios.nl` | delete records/domain |
+| H6 | Testers | Owner | Approve each tester's Vercel access request; invite BRI accounts through the supported invitation workflow | each tester: Vercel wall → BRI login → TOTP | revoke access; suspend principal |
 
 After H4/H5 Cloudy runs the hosted verification (HTTPS, health, login, MFA, workspace, navigation, refresh, logout, unauthorized denial) and measures hosted latency.
 
@@ -82,10 +82,10 @@ After H4/H5 Cloudy runs the hosted verification (HTTPS, health, login, MFA, work
 
 | Item | Estimate |
 |---|---|
-| Railway Hobby: $5/month minimum including $5 usage; API at ~0.25–0.5 GB RAM, low CPU | ≈ $5–8/month |
-| Vercel (current plan, no charges so far) | $0 on Hobby. Pro is $20/month if you need more than one external tester or commercial terms |
+| Railway (Pro): BRI API capped at 1 GB / 1 vCPU, expected ~0.3–0.5 GB, low CPU ≈ $4–8/month of usage. With the parser (~0.7 GB) this most likely stays inside the $20 included usage, so ≈ $0 incremental; worst case at the caps ≈ $30/month |
+| Vercel (Pro, existing seat) | ≈ $0: demo traffic is far inside Pro's included usage |
 | Supabase, DNS, Turnstile | $0 |
-| Spend control | Railway: usage limit in workspace settings where offered, plus usage alerts; Vercel Hobby cannot buy extra usage (hard caps) |
+| Spend control | Railway: Workspace → Usage → Set Usage Limits: compute email alert + **hard limit** (workloads go offline at the limit, so set it above the parser's need, e.g. alert $25 / hard $40). Service caps 1 GB / 1 vCPU. Vercel Pro: Spend Management amount with notification |
 
 ## Rollback
 
