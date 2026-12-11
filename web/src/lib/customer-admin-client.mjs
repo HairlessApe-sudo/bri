@@ -104,6 +104,17 @@ export function parseActivationReceipt(status, body, tenant) {
   return status === 200 && keysExactly(body, ['tenant_id', 'status']) && body.tenant_id === tenant && body.status === 'activated'
     ? { tenantId: tenant } : null;
 }
+// Administrator recovery (0008): one replacement account, only while the customer has
+// fewer standing administrator accounts than its minimum. Same account rules as preparation.
+export function parseRecoveryPayload(value) {
+  if (!keysExactly(value, ['provider_user_id', 'mailbox'])) throw new PreparationInputError('Unexpected administrator fields');
+  return target(value, 'recovery');
+}
+export function parseRecoveryReceipt(status, body) {
+  return status === 201 && keysExactly(body, ['principal_id', 'status', 'next']) && typeof body.principal_id === 'string'
+    && UUID.test(body.principal_id.toLowerCase()) && body.status === 'pending' && body.next === 'administrator_confirmation'
+    ? { principalId: body.principal_id.toLowerCase(), status: 'pending' } : null;
+}
 export function parseConfirmationReceipt(status, body) {
   return status === 200 && keysExactly(body, ['tenant_id', 'first_confirmation', 'eligibility'])
     && isPreparationTenant(body.tenant_id) && typeof body.first_confirmation === 'boolean' && body.eligibility === 'persistent'
@@ -115,6 +126,8 @@ export const lifecycleOutcomes = Object.freeze({
   activated: 'Customer activated. Its administrators can now enter the customer workspace; knowledge access still requires explicit grants.',
   confirmed: 'Administrator access confirmed. You remain an eligible administrator until your access, password, authenticator or recovery codes change; the platform administrator can activate the customer once two administrators have confirmed.',
   conflict: 'Not possible in the current state.',
+  'recovery-prepared': 'Replacement administrator prepared. The account gains administrator access only after it signs in with password and authenticator and confirms its own access.',
+  'recovery-not-required': 'Either recovery is not required, because the customer still has its minimum number of administrator accounts (an administrator who is temporarily ineligible confirms their access again instead), or the account is unavailable or already assigned.',
   'below-minimum': 'At least two eligible customer administrators are required. Each must confirm their own access once after signing in with password and authenticator.',
   held: 'Customer lifecycle operations are held in this environment pending installation approval.',
   'not-enabled': 'The BRI backend does not have customer lifecycle operations enabled.',
@@ -128,7 +141,7 @@ export function lifecycleOutcomeForStatus(status, operation) {
   if (status === 401) return 'session';
   if (status === 403) return 'denied';
   if (status === 404) return 'not-enabled';
-  if (status === 409) return operation === 'activate' ? 'below-minimum' : 'conflict';
+  if (status === 409) return operation === 'activate' ? 'below-minimum' : operation === 'recover' ? 'recovery-not-required' : 'conflict';
   if (status === 400 || status === 422) return 'invalid';
   return 'unavailable';
 }

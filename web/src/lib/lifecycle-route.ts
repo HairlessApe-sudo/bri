@@ -8,7 +8,7 @@ const headers = { 'cache-control': 'no-store, max-age=0', 'x-content-type-option
 export const lifecycleReply = (outcome: LifecycleOutcome, status: number, extra: Record<string, unknown> = {}) =>
   NextResponse.json({ outcome, detail: lifecycleOutcomes[outcome], ...extra }, { status, headers });
 
-type Operation = 'create' | 'activate' | 'confirm';
+type Operation = 'create' | 'activate' | 'confirm' | 'recover';
 
 // Reads at most `limit` bytes; never buffers an oversized body.
 async function readBounded(request: Request, limit: number): Promise<string | null> {

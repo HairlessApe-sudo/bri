@@ -90,6 +90,7 @@ export function customerLifecycleUrl(operation, tenantId, env = process.env) {
   const tenantOk = typeof tenantId === 'string' && /^tenant-[a-z0-9](?:[a-z0-9-]{1,58}[a-z0-9])$/.test(tenantId);
   const path = operation === 'create' ? '/v1/platform/customers'
     : operation === 'activate' && tenantOk ? `/v1/platform/customers/${tenantId}/activation`
+    : operation === 'recover' && tenantOk ? `/v1/platform/customers/${tenantId}/recovery-administrators`
       : operation === 'confirm' ? '/v1/customer-administrator/confirmation' : null;
   if (!path) throw new BackendRequestError('Not found', 404);
   return new URL(path, backendOrigin(env, 'supabase')).toString();

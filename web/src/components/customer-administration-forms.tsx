@@ -6,7 +6,7 @@ import './customer-administration.css';
 import {
   contractEntry,
 } from '@/lib/customer-administration.mjs';
-import { lifecycleOutcomes, parseCreationPayload, parsePreparationPayload, preparationOutcomes, type CreationPayload, type LifecycleOutcome, type PreparationOutcome, type PreparationPayload } from '@/lib/customer-admin-client.mjs';
+import { lifecycleOutcomes, parseCreationPayload, parsePreparationPayload, parseRecoveryPayload, preparationOutcomes, type CreationPayload, type LifecycleOutcome, type PreparationOutcome, type PreparationPayload, type RecoveryPayload } from '@/lib/customer-admin-client.mjs';
 
 function Field({ id, label, error, hint, children }: { id: string; label: string; error?: string; hint?: string; children: React.ReactNode }) {
   return <label className="admin-field" htmlFor={id}>{label}{children}
@@ -226,4 +226,59 @@ export function AdministratorPreparationForm({ customer, enabled }: { customer: 
       {result.receipt && <p className="mono">Pending principals: {result.receipt.principalIds.join(', ')}</p>}
     </div>}
   </>;
+}
+
+// Administrator recovery (0008): prepare one replacement account while the customer is
+// below its administrator minimum. The backend decides whether recovery applies.
+export function RecoveryAdministratorForm({ customer, enabled }: { customer: { name: string; tenantId: string }; enabled: boolean }) {
+  const router = useRouter();
+  const [row, setRow] = useState({ provider_user_id: '', mailbox: '' });
+  const [fieldError, setFieldError] = useState<{ field?: string; message: string } | null>(null);
+  const [confirming, setConfirming] = useState<RecoveryPayload | null>(null);
+  const [pending, setPending] = useState(false);
+  const [result, setResult] = useState<LifecycleResponse | null>(null);
+  const update = (key: 'provider_user_id' | 'mailbox', value: string) => { setRow(previous => ({ ...previous, [key]: value })); setFieldError(null); setConfirming(null); setResult(null); };
+  function review(event: FormEvent) {
+    event.preventDefault();
+    try { setConfirming(parseRecoveryPayload(row)); setFieldError(null); }
+    catch (error) { setFieldError({ field: (error as { field?: string }).field, message: (error as Error).message }); }
+  }
+  async function submit() {
+    if (!confirming || pending) return;
+    setPending(true); setResult(null);
+    try {
+      const { status, body } = await postLifecycle(`/api/platform/customers/${encodeURIComponent(customer.tenantId)}/recovery-administrators`, confirming);
+      const receipt = body?.receipt as { principalId?: string } | undefined;
+      const verified = status === 201 && body?.outcome === 'recovery-prepared' && typeof receipt?.principalId === 'string';
+      const outcome: LifecycleOutcome = verified ? 'recovery-prepared' : body?.outcome && body.outcome !== 'recovery-prepared' && Object.hasOwn(lifecycleOutcomes, body.outcome) ? body.outcome : 'unavailable';
+      setResult({ outcome, detail: lifecycleOutcomes[outcome], receipt: verified ? receipt : undefined });
+      if (verified) { setConfirming(null); setRow({ provider_user_id: '', mailbox: '' }); router.refresh(); }
+    } catch { setResult({ outcome: 'unavailable', detail: lifecycleOutcomes.unavailable }); }
+    finally { setPending(false); }
+  }
+  const error = (field: string) => fieldError?.field === field ? fieldError.message : undefined;
+  return <div className="recovery-form">
+    <h3>Prepare a replacement administrator</h3>
+    <p className="field-hint">Use this only when the customer has lost administrator accounts (for example after a suspension). BRI accepts it only while fewer than the minimum number of administrator accounts remain; it never grows the administrator group. Requires authenticator verification within the last 15 minutes.</p>
+    {!enabled && <div className="integration-note" role="note"><p><strong>Held in this environment.</strong> {lifecycleOutcomes.held} The form validates input but does not send it.</p></div>}
+    <form className="admin-form" onSubmit={review} noValidate aria-busy={pending}>
+      <fieldset disabled={pending}><legend>Replacement account</legend>
+        <Field id="recovery-id" label="Supabase user ID" hint="An existing BRI sign-in account (UUID). Not your platform account." error={error('recovery.provider_user_id')}>
+          <input id="recovery-id" className="mono" value={row.provider_user_id} maxLength={36} spellCheck={false} autoComplete="off" onChange={event => update('provider_user_id', event.target.value)} aria-invalid={error('recovery.provider_user_id') ? true : undefined} /></Field>
+        <Field id="recovery-email" label="Account email" error={error('recovery.mailbox')}>
+          <input id="recovery-email" type="email" value={row.mailbox} maxLength={254} autoComplete="off" onChange={event => update('mailbox', event.target.value)} aria-invalid={error('recovery.mailbox') ? true : undefined} /></Field>
+      </fieldset>
+      {fieldError && !fieldError.field?.startsWith('recovery.') && <p className="field-error" role="alert">{fieldError.message}</p>}
+      <div className="admin-form-actions"><button className="admin-button" type="submit" disabled={!enabled || pending}>Review replacement</button></div>
+    </form>
+    {confirming && enabled && <div className="confirm-panel" role="alertdialog" aria-modal="false" aria-labelledby="confirm-recovery-title">
+      <h3 id="confirm-recovery-title">Prepare {confirming.mailbox} as a replacement administrator for {customer.name}?</h3>
+      <p>The account becomes a pending administrator of <span className="mono">{customer.tenantId}</span>. It gains access only after it signs in with password and authenticator and confirms its own access. This is audited.</p>
+      <div className="admin-form-actions">
+        <button className="admin-button" type="button" onClick={() => void submit()} disabled={pending} autoFocus>{pending ? 'Preparing…' : 'Prepare replacement'}</button>
+        <button className="admin-button secondary" type="button" onClick={() => setConfirming(null)} disabled={pending}>Cancel</button></div>
+    </div>}
+    {result && <div className={result.outcome === 'recovery-prepared' ? 'outcome-panel outcome-success' : 'outcome-panel outcome-error'} role={result.outcome === 'recovery-prepared' ? 'status' : 'alert'}>
+      <p><strong>{result.outcome === 'recovery-prepared' ? 'Prepared (server confirmed).' : 'Not prepared.'}</strong> {result.detail}</p></div>}
+  </div>;
 }

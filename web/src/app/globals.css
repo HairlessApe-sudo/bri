@@ -207,3 +207,4 @@ button:focus-visible,a:focus-visible,input:focus-visible{outline-color:var(--brs
 .footer-base{margin-top:32px;padding-top:20px;border-top:1px solid var(--c-line);color:var(--c-hint);font-size:13px}
 @media(max-width:960px){.site-nav{display:none}.hero-inner,.split{grid-template-columns:1fr}.hero-visual{order:-1}.hero-logo{max-width:300px}.card-grid.four{grid-template-columns:repeat(2,1fr)}.card-grid.three{grid-template-columns:1fr}.hero-inner{padding:48px 0 56px}}
 @media(max-width:640px){.site-container{width:min(1160px,100% - 32px)}.site-actions .site-link{display:none}.site-actions{gap:8px}.site-actions .btn{padding:0 12px;font-size:13px}.site-logo-img{width:84px}.card-grid.two,.card-grid.four,.demo-grid,.demo-interests{grid-template-columns:1fr}.site-section{padding:56px 0}.site-actions .btn-primary{display:none}}
+.topbar-support{padding-left:14px}

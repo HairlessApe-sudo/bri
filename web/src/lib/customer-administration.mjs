@@ -31,12 +31,15 @@ export const eligibilityLabels = Object.freeze({
 // The generic browser proxy forwards none of these; initial-administrator
 // preparation has its own held route handler (see customer-admin-client.mjs).
 export const customerAdministrationContract = Object.freeze([
-  { id: 'customer-directory', capability: 'Customer listing', method: 'GET', path: '/v1/platform/customers', state: 'awaiting-backend' },
-  { id: 'customer-detail', capability: 'Customer details', method: 'GET', path: '/v1/platform/customers/{customer_id}', state: 'awaiting-backend' },
+  { id: 'customer-directory', capability: 'Customer listing', method: 'GET', path: '/v1/platform/customers', state: 'implemented-held', note: 'Name, identifier, activation and administrator counts for every customer. Held until 0005 installation approval (BRI_CUSTOMER_DIRECTORY / BRI_UI_CUSTOMER_DIRECTORY).' },
+  { id: 'customer-detail', capability: 'Customer details', method: 'GET', path: '/v1/platform/customers/{tenant_id}', state: 'implemented-held', note: 'Same fields for one customer. Held with the directory.' },
   { id: 'customer-create', capability: 'Customer creation', method: 'POST', path: '/v1/platform/customers', state: 'implemented-held', note: 'Creates the tenant, organisational root, two-administrator policy and your exact customer-root authority. Held until 0006 installation approval.' },
   { id: 'administrator-preparation', capability: 'Initial administrator preparation', method: 'POST', path: '/v1/platform/customers/{tenant_id}/initial-administrators', state: 'implemented-held', note: 'Backend operation delivered (DEMO-09). Held until the dedicated customer-administration database login is installed and qualified.' },
   { id: 'administrator-eligibility', capability: 'Administrator eligibility status', method: 'GET', path: '/v1/me/workspaces', state: 'available', note: 'Noordlicht only, via the platform workspace context.' },
   { id: 'customer-activation', capability: 'Customer activation', method: 'POST', path: '/v1/platform/customers/{tenant_id}/activation', state: 'implemented-held', note: 'One-way; requires two eligible administrators (each confirmed once). Held until 0006/0007 installation approval.' },
+  { id: 'administrator-recovery', capability: 'Administrator recovery', method: 'POST', path: '/v1/platform/customers/{tenant_id}/recovery-administrators', state: 'implemented-held', note: 'Prepares one replacement account only while the customer is below its administrator minimum (0008). Held with the customer lifecycle.' },
+  { id: 'customer-profile', capability: 'Organisation type and creation date', method: 'GET', path: '/v1/platform/customers', state: 'awaiting-backend', note: 'Stored with every customer but not yet returned by the directory; the interface shows them as soon as the contract includes sector and created_at.' },
+  { id: 'customer-audit', capability: 'Customer audit history', method: 'GET', path: '/v1/platform/customers/{tenant_id}/audit', state: 'awaiting-backend', note: 'Operations are audited in the database; no platform read contract exists yet.' },
   { id: 'administrator-confirmation', capability: 'Administrator self-confirmation', method: 'POST', path: '/v1/customer-administrator/confirmation', state: 'implemented-held', note: 'Performed by each prepared administrator after their own password and authenticator sign-in.' },
 ].map(Object.freeze));
 

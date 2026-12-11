@@ -1,0 +1,22 @@
+export type ContinuityKey = 'onboarding' | 'normal' | 'degraded' | 'recovery-required' | 'unknown';
+export type Tone = 'positive' | 'warning' | 'neutral' | 'pending' | 'danger';
+export type OnboardingCustomer = {
+  id: string; name: string; tenantId: string; kind: string; activation: string; eligibility: string;
+  activationLabel: string; eligibilityLabel: string; source: string;
+  eligibleCount?: number; requiredCount?: number; sector?: string; createdAt?: string;
+};
+export declare const CONTINUITY: Readonly<Record<ContinuityKey, { label: string; tone: Tone; description: string }>>;
+export declare function continuityState(customer: OnboardingCustomer | null | undefined): ContinuityKey;
+export declare function administratorSummary(customer: OnboardingCustomer | null | undefined): string;
+export declare const LIFECYCLE: Readonly<Record<string, { label: string; tone: Tone }>>;
+export declare function lifecycleLabel(customer: OnboardingCustomer | null | undefined): string;
+export declare function lifecycleTone(customer: OnboardingCustomer | null | undefined): Tone;
+export type OnboardingStep = { id: string; title: string; state: 'done' | 'current' | 'blocked'; detail: string; note?: string | null };
+export declare function onboardingSteps(customer: OnboardingCustomer | null | undefined, flags?: { preparation?: boolean; lifecycle?: boolean }): OnboardingStep[];
+export declare function platformIndicators(customers: OnboardingCustomer[], options: { complete: boolean }): { complete: boolean; total: number; active: number; onboarding: number; degraded: number; recoveryRequired: number };
+export declare const STATUS_FILTERS: ReadonlyArray<readonly [string, string]>;
+export declare function filterCustomers<T extends OnboardingCustomer>(customers: T[], options?: { query?: string; status?: string }): T[];
+export declare const ORGANISATION_TYPES: ReadonlyArray<readonly [string, string]>;
+export declare function organisationTypeLabel(sector: string | undefined | null): string | null;
+export declare function suggestIdentifier(name: string): string;
+export declare function formatDate(iso: string | undefined | null): string | null;
