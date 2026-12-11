@@ -24,9 +24,9 @@ export function RecoveryUnavailablePage() {
   </AuthFrame>;
 }
 
-export function AuthUnavailable({ children, message = 'This workspace is running with its isolated synthetic development identity.' }: { children?: React.ReactNode; message?: string }) {
+export function AuthUnavailable({ children, heading = 'Secure sign-in is not enabled here.', message = 'This workspace is running with its isolated synthetic development identity.' }: { children?: React.ReactNode; heading?: string; message?: string }) {
   return <div className="auth-unavailable" role="status">
-    <strong>Secure sign-in is not enabled here.</strong>
+    <strong>{heading}</strong>
     <p>{message}</p>
     {children}
   </div>;

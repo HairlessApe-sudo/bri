@@ -348,7 +348,7 @@ export async function readWorkspaceContext(accessToken, env = process.env, fetch
     if (!accessToken || resolveUiAuthMode(env) !== 'supabase') return { reason: 'auth-unavailable' };
     const base = backendOrigin(env, 'supabase');
     const response = await fetcher(new URL('/v1/me/workspaces', base).toString(), {
-      method: 'GET', headers: { authorization: `Bearer ${accessToken}` },
+      method: 'GET', headers: { ...edgeHeaders(env), authorization: `Bearer ${accessToken}` },
       cache: 'no-store', redirect: 'manual', signal: AbortSignal.timeout(15000),
     });
     if (!response.ok) {
