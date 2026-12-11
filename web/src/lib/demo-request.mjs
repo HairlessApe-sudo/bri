@@ -91,7 +91,7 @@ export function looksAutomated(form, now) {
 /** Delivery configuration; reported by variable name only, never by value. */
 export function readDemoDeliveryConfig(env) {
   if (env.BRI_DEMO_REQUEST_DELIVERY !== 'enabled') return { state: 'disabled' };
-  const required = ['BRI_SMTP_HOST', 'BRI_SMTP_PORT', 'BRI_SMTP_USER', 'BRI_SMTP_PASSWORD', 'BRI_DEMO_REQUEST_FROM', 'BRI_TURNSTILE_SECRET_KEY'];
+  const required = ['BRI_SMTP_HOST', 'BRI_SMTP_PORT', 'BRI_SMTP_USER', 'BRI_SMTP_PASSWORD', 'BRI_DEMO_REQUEST_FROM', 'BRI_TURNSTILE_SECRET_KEY', 'BRI_WEB_ORIGIN'];
   const missing = required.filter(name => !env[name]?.trim());
   if (missing.length) return { state: 'incomplete', missing };
   const problems = [];
@@ -103,12 +103,15 @@ export function readDemoDeliveryConfig(env) {
   if (!MAILBOX.test(from)) problems.push('BRI_DEMO_REQUEST_FROM');
   const recipient = (env.BRI_DEMO_REQUEST_RECIPIENT ?? 'info@brstudios.nl').trim();
   if (!EMAIL.test(recipient)) problems.push('BRI_DEMO_REQUEST_RECIPIENT');
+  let hostname = '';
+  try { const origin = new URL(env.BRI_WEB_ORIGIN.trim()); if (origin.protocol === 'https:') hostname = origin.hostname; } catch { /* reported below */ }
+  if (!hostname) problems.push('BRI_WEB_ORIGIN');
   if (problems.length) return { state: 'invalid', problems };
   return { state: 'ready', config: {
     host: env.BRI_SMTP_HOST.trim(), port, secure: secureRaw === 'true',
     user: env.BRI_SMTP_USER, password: env.BRI_SMTP_PASSWORD, from, recipient,
     turnstileSecret: env.BRI_TURNSTILE_SECRET_KEY,
-    origin: (env.BRI_WEB_ORIGIN ?? '').trim() || 'BRI website',
+    origin: env.BRI_WEB_ORIGIN.trim(), hostname,
   } };
 }
 
@@ -162,7 +165,7 @@ export function createRateLimiter({ limit = 3, windowMs = 10 * 60 * 1000, maxKey
 }
 
 export async function verifyTurnstileToken(token, { secret, remoteIp, fetchImpl = fetch, expectedHostname }) {
-  if (typeof token !== 'string' || !token || token.length > 2048) return false;
+  if (typeof token !== 'string' || !token || token.length > 2048 || !expectedHostname) return false;
   const body = new URLSearchParams({ secret, response: token });
   if (remoteIp) body.set('remoteip', remoteIp);
   try {
@@ -191,8 +194,8 @@ export async function handleDemoRequest(form, { env, now, clientKey, remoteIp, a
   const checked = validateDemoRequest(form);
   if (!checked.ok) return { status: 'invalid', errors: checked.errors, message: 'Please check the highlighted fields.' };
   if (!allow(clientKey, now)) return { status: 'error', message: 'Too many requests from this connection. Please try again later or email info@brstudios.nl.' };
-  const expectedHostname = (() => { try { return new URL(env.BRI_WEB_ORIGIN).hostname; } catch { return undefined; } })();
-  const human = await verifyTurnstile(form.get('cf-turnstile-response'), { secret: delivery.config.turnstileSecret, remoteIp, expectedHostname });
+  // The hostname check is mandatory: readDemoDeliveryConfig requires an https BRI_WEB_ORIGIN.
+  const human = await verifyTurnstile(form.get('cf-turnstile-response'), { secret: delivery.config.turnstileSecret, remoteIp, expectedHostname: delivery.config.hostname });
   if (!human) return { status: 'error', message: 'The security check did not complete. Please try again.' };
   const mail = buildDemoEmail(checked.values, { ...delivery.config, now });
   try {

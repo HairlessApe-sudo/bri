@@ -13,9 +13,9 @@ test('layout/page acquisition is deduplicated within request and exposes no bear
 });
 test('requests do not share authority and customer routes require an explicitly usable scope',async()=>{
  const platform=navigationHarness();
- await assert.rejects(platform.module.requireNavigationContext('customer'),e=>e.where==='/?reason=no-customer-access');
+ await assert.rejects(platform.module.requireNavigationContext('customer'),e=>e.where==='/workspace?reason=no-customer-access');
  const customer=navigationHarness({context:{workspace:'customer',authorization:{platform_administrator:false,customers:[{tenant_id:'a',administrator:false,permissions:[]}]}}});
- await assert.rejects(customer.module.requireNavigationContext('platform'),e=>e.where==='/?reason=access-denied');
+ await assert.rejects(customer.module.requireNavigationContext('platform'),e=>e.where==='/workspace?reason=access-denied');
  assert.equal(customer.calls.context,1);assert.equal(platform.calls.context,1);
 });
 test('provider/native denial and MFA redirect prevent content, before authority acquisition where applicable',async()=>{

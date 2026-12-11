@@ -33,9 +33,10 @@ test('routing: the workspace lives at its own entry route, the homepage is publi
   assert.doesNotMatch(home, /requireNavigationContext|readWorkspace|createSupabase|cookies\(|headers\(|backend-proxy/);
   await read('app/(authenticated)/(workspace)/workspace/page.tsx');
   await assert.rejects(read('app/(authenticated)/(workspace)/page.tsx'));
-  for (const file of ['components/app-shell.tsx', 'components/workspace-navigation.tsx', 'lib/workspace-registry.mjs', 'app/auth/session-unavailable/page.tsx']) {
+  for (const file of ['components/app-shell.tsx', 'components/workspace-navigation.tsx', 'lib/workspace-registry.mjs', 'app/auth/session-unavailable/page.tsx', 'lib/navigation-session.ts', 'lib/auth-flow.mjs', 'app/auth/administrator-confirmation/page.tsx', 'app/login/page.tsx']) {
     const source = await read(file);
     assert.doesNotMatch(source, /href[:=]\s*['"]\/['"]/, `${file} must not send the workspace to the public homepage`);
+    assert.doesNotMatch(source, /redirect\(\s*['"`]\/(?:['"`?])/, `${file} must not redirect to the public homepage`);
   }
 });
 
@@ -131,6 +132,9 @@ test('demo request: configuration problems are named, values never echoed', () =
   const status = demo.readDemoDeliveryConfig({ ...READY_ENV, BRI_SMTP_PORT: 'nope', BRI_DEMO_REQUEST_FROM: 'x\r\nBcc: y@z.org' });
   assert.deepEqual(status, { state: 'invalid', problems: ['BRI_SMTP_PORT', 'BRI_DEMO_REQUEST_FROM'] });
   assert.deepEqual(demo.readDemoDeliveryConfig({ BRI_DEMO_REQUEST_DELIVERY: 'enabled' }).state, 'incomplete');
+  // The Turnstile hostname check can never be skipped silently.
+  assert.deepEqual(demo.readDemoDeliveryConfig({ ...READY_ENV, BRI_WEB_ORIGIN: undefined }), { state: 'incomplete', missing: ['BRI_WEB_ORIGIN'] });
+  assert.deepEqual(demo.readDemoDeliveryConfig({ ...READY_ENV, BRI_WEB_ORIGIN: 'http://bri.brstudios.nl' }), { state: 'invalid', problems: ['BRI_WEB_ORIGIN'] });
 });
 
 test('demo request: Turnstile verification checks success, hostname and action', async () => {
@@ -142,12 +146,14 @@ test('demo request: Turnstile verification checks success, hostname and action',
   assert.equal(await demo.verifyTurnstileToken('t', { ...opts, fetchImpl: reply({ success: false }) }), false);
   assert.equal(await demo.verifyTurnstileToken('', { ...opts, fetchImpl: reply({ success: true }) }), false);
   assert.equal(await demo.verifyTurnstileToken('t', { ...opts, fetchImpl: async () => { throw new Error('down'); } }), false);
+  assert.equal(await demo.verifyTurnstileToken('t', { secret: 's', fetchImpl: reply({ success: true, hostname: 'x', action: 'demo_request' }) }), false, 'no hostname, no pass');
 });
 
 test('demo request: nothing is stored and the action uses no database or BRI API', async () => {
   const action = await read('app/request-demo/actions.ts');
   assert.match(action, /'use server'/);
   assert.doesNotMatch(action, /supabase|DATABASE_URL|backend-proxy|fetch\(|writeFile|cookies\(/i);
+  assert.doesNotMatch(action, /x-real-ip|'x-forwarded-for'/, 'only the platform-set client address header is trusted');
   const lib = await read('lib/demo-request.mjs');
   assert.doesNotMatch(lib, /supabase|insert|writeFile|localStorage/i);
   const formSource = await read('components/demo-request-form.tsx');

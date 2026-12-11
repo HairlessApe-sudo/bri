@@ -47,8 +47,8 @@ export const readNavigationSession = cache(async () => {
 export async function requireNavigationContext(requirement?: 'platform' | 'customer') {
   const session = await readNavigationSession();
   if (session.mode === 'synthetic') return session;
-  if (requirement === 'platform' && !session.context.authorization.platform_administrator) redirect('/?reason=access-denied');
-  if (requirement === 'customer' && session.context.authorization.customers.length !== 1) redirect('/?reason=no-customer-access');
+  if (requirement === 'platform' && !session.context.authorization.platform_administrator) redirect(`${WORKSPACE_HOME}?reason=access-denied`);
+  if (requirement === 'customer' && session.context.authorization.customers.length !== 1) redirect(`${WORKSPACE_HOME}?reason=no-customer-access`);
   return session;
 }
 

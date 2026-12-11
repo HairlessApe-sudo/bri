@@ -20,7 +20,9 @@ async function sendMail(config: DemoDeliveryConfig, mail: DemoMail) {
 
 export async function submitDemoRequest(_previous: DemoRequestState, form: FormData): Promise<DemoRequestState> {
   const h = await headers();
-  const remoteIp = (h.get('x-vercel-forwarded-for') ?? h.get('x-real-ip') ?? h.get('x-forwarded-for') ?? '').split(',')[0].trim() || undefined;
+  // Only Vercel's own header is trusted: it is set by the platform and cannot be supplied
+  // by the client. Without it every request shares one bucket (fails towards limiting).
+  const remoteIp = (h.get('x-vercel-forwarded-for') ?? '').split(',')[0].trim() || undefined;
   // The address is used for abuse control only and kept as an in-memory hash.
   const clientKey = createHash('sha256').update('bri-demo:' + (remoteIp ?? 'unknown')).digest('hex').slice(0, 32);
   return handleDemoRequest(form, {
