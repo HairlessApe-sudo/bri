@@ -7,6 +7,7 @@ import { useState, useEffect } from 'react';
 import { availableWorkspaces, workspaceForPath, parseWorkspaceContext } from '@/lib/workspace-registry.mjs';
 import { WorkspaceNavigation } from '@/components/workspace-navigation';
 import { createSupabaseBrowserClient } from '@/lib/supabase/browser';
+import { BriLogo, SupportLink } from '@/components/brand';
 
 const links = [
   { href: '/workspace', label: 'Dashboard', short: '01' },
@@ -73,7 +74,7 @@ export function AppShell({ children, authMode, workspace = 'customer', navigatio
   const workspaceLabel = selectedWorkspace?.name ?? (platform ? 'Platform workspace' : 'Authenticated workspace');
   return <div className="app-frame">
     <aside className="sidebar">
-      <Link href="/workspace" className="brand" aria-label="BRI workspace"><span className="brand-mark">b</span><span><strong>BRI</strong><small>Knowledge infrastructure</small></span></Link>
+      <Link href="/workspace" className="brand" aria-label="BRI workspace"><BriLogo className="brand-logo" /></Link>
       {navigationContext ? <div className="environment workspace-selector-container"><label htmlFor="workspace-selector">Workspace<select id="workspace-selector" aria-label="Workspace" value={activeWorkspace ?? ''} disabled={loggingOut} onChange={event => {
         const next=workspaces.find(item=>item.id===event.target.value);
         if(!next) return;
@@ -91,10 +92,10 @@ export function AppShell({ children, authMode, workspace = 'customer', navigatio
       <div className="sidebar-bottom"><span className="small-label">{hosted ? 'ACCESS MODEL' : 'LOCAL INSTANCE'}</span><span className="instance-address">{hosted ? 'Server-resolved' : '127.0.0.1'}</span><span className="sidebar-footnote">{hosted ? (platform ? 'This platform view does not grant tenant access.' : 'Tenant membership and permissions are resolved by the BRI API.') : 'Development identity and permissions are selected by the local server configuration.'}</span></div>
     </aside>
     <main className="main-area">
-      <header className="topbar"><span className="breadcrumb">BRI <span>/</span> {selectedWorkspace?.name ?? (platform ? 'Platform' : 'Workspace')}</span><span className="topbar-status"><i /> {hosted ? 'Authenticated' : 'Local environment'}</span>{hosted && <button className="logout-button" type="button" onClick={logout} disabled={loggingOut}>{loggingOut ? 'Signing out…' : 'Sign out'}</button>}</header>
+      <header className="topbar"><span className="breadcrumb">BRI <span>/</span> {selectedWorkspace?.name ?? (platform ? 'Platform' : 'Workspace')}</span><span className="topbar-status"><i /> {hosted ? 'Authenticated' : 'Local environment'}</span><SupportLink className="topbar-support" />{hosted && <button className="logout-button" type="button" onClick={logout} disabled={loggingOut}>{loggingOut ? 'Signing out…' : 'Sign out'}</button>}</header>
       {logoutError && <p className="logout-error" role="alert">{logoutError}</p>}
       <div className="page-content">{children}</div>
-      <footer className="page-footer"><span>BRI · {hosted ? workspaceLabel : 'Synthetic development environment'}</span><span>{hosted ? 'Authorization is enforced by FastAPI and PostgreSQL' : 'All records served by the local FastAPI backend'}</span></footer>
+      <footer className="page-footer"><span>BRI · {hosted ? workspaceLabel : 'Synthetic development environment'} · Black Raven Studios</span><span>{hosted ? 'Authorization is enforced by FastAPI and PostgreSQL' : 'All records served by the local FastAPI backend'}</span></footer>
     </main>
   </div>;
 }

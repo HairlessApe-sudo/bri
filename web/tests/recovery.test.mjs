@@ -115,7 +115,8 @@ test('the client has no operable password recovery entry point', async () => {
   }
   const notice = await readFile(new URL('../src/components/auth-frame.tsx', import.meta.url), 'utf8');
   assert.match(notice, /Password recovery is unavailable/);
-  assert.match(notice, /Contact authorized BRI support/);
+  assert.match(notice, /Contact Black Raven Studios support/);
+  assert.match(notice, /<SupportLink>/); // the existing BRS client portal, not a BRI-run support portal
 });
 
 test('without an in-process contract even the pinned project does no work', async () => {

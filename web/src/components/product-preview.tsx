@@ -8,6 +8,7 @@ import { AdministrationDemo, AccountDemo } from '@/components/demo-administratio
 import { KnowledgeDemo } from '@/components/demo-knowledge';
 import { IntelligenceDemo } from '@/components/demo-intelligence';
 import './demo-workspace.css';
+import { BriLogo } from '@/components/brand';
 
 export const previewSections = ['dashboard', 'organization', 'knowledge', 'intelligence', 'administration', 'account'] as const;
 export type PreviewSection = typeof previewSections[number];
@@ -25,7 +26,7 @@ export function ProductPreview({ section = 'dashboard' }: { section?: PreviewSec
   return <div className="app-frame preview-frame">
     <a className="skip-link" href="#preview-content">Skip to content</a>
     <aside className="sidebar">
-      <Link href="/preview" className="brand" aria-label="BRI preview home"><span className="brand-mark">b</span><span><strong>BRI</strong><small>Knowledge infrastructure</small></span></Link>
+      <Link href="/preview" className="brand" aria-label="BRI preview home"><BriLogo className="brand-logo" /></Link>
       <div className="environment"><span className="preview-dot" />Fictional demonstration</div>
       <p className="nav-label">MUNICIPALITY OF NOORDLICHT</p><WorkspaceNavigation preview />
       <div className="sidebar-bottom"><span className="small-label">ISOLATED PRODUCT WALKTHROUGH</span><span className="instance-address">Fictional data · browser-local actions</span><span className="sidebar-footnote">No account is signed in. No protected data is requested. Preview actions grant no authority.</span><Link className="preview-signin" href="/login">Go to secure sign-in <span>→</span></Link></div>
