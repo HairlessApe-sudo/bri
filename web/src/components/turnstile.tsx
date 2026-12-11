@@ -18,8 +18,9 @@ function loadScript() {
   return loading;
 }
 
-// Supabase Auth verifies the token server-side; the browser never decides.
-export function Turnstile({ siteKey, onToken, resetSignal }: { siteKey: string; onToken: (token: string) => void; resetSignal: number }) {
+// The token is verified server-side (Supabase Auth for login, the demo-request action
+// for demo requests); the browser never decides.
+export function Turnstile({ siteKey, onToken, resetSignal, action = 'login' }: { siteKey: string; onToken: (token: string) => void; resetSignal: number; action?: 'login' | 'demo_request' }) {
   const host = useRef<HTMLDivElement>(null);
   const widget = useRef<string | null>(null);
   useEffect(() => {
@@ -27,12 +28,12 @@ export function Turnstile({ siteKey, onToken, resetSignal }: { siteKey: string; 
     loadScript().then(() => {
       if (cancelled || !host.current || !window.turnstile) return;
       widget.current = window.turnstile.render(host.current, {
-        sitekey: siteKey, action: 'login', appearance: 'interaction-only',
+        sitekey: siteKey, action, appearance: 'interaction-only',
         callback: (token: string) => onToken(token), 'expired-callback': () => onToken(''), 'error-callback': () => onToken(''),
       });
     }).catch(() => onToken(''));
     return () => { cancelled = true; if (widget.current && window.turnstile) window.turnstile.remove(widget.current); widget.current = null; };
-  }, [siteKey, onToken]);
+  }, [siteKey, onToken, action]);
   useEffect(() => { if (resetSignal && widget.current && window.turnstile) { onToken(''); window.turnstile.reset(widget.current); } }, [resetSignal, onToken]);
   return <div ref={host} className="captcha-slot" />;
 }
