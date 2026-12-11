@@ -3,14 +3,18 @@ import { notFound } from 'next/navigation';
 import { ActivationPanel, StatusPill } from '@/components/customer-administration-views';
 import { ActivationControl, AdministratorPreparationForm, RecoveryAdministratorForm } from '@/components/customer-administration-forms';
 import { AwaitingContract, ContinuityPanel, OnboardingStepper, SectionNav } from '@/components/customer-management';
+import { AuditPanel, StructurePanel } from '@/components/customer-insight';
 import { activationReadiness, contractEntry } from '@/lib/customer-administration.mjs';
 import { continuityState, formatDate, lifecycleLabel, lifecycleTone, onboardingSteps, organisationTypeLabel } from '@/lib/customer-onboarding.mjs';
-import { readPlatformCustomers, requireNavigationContext } from '@/lib/navigation-session';
+import { readCustomerAudit, readCustomerStructure, readPlatformCustomers, requireNavigationContext } from '@/lib/navigation-session';
+import { AUDIT_TYPES, insightEnabled } from '@/lib/platform-customers';
 import { lifecycleEnabled, preparationEnabled } from '@/lib/customer-admin-client.mjs';
 export const dynamic = 'force-dynamic';
 
-export default async function CustomerDetailPage({ params }: { params: Promise<{ customerId: string }> }) {
+export default async function CustomerDetailPage({ params, searchParams }: { params: Promise<{ customerId: string }>; searchParams: Promise<Record<string, string | string[] | undefined>> }) {
   const { customerId } = await params;
+  const query = await searchParams;
+  const one = (key: string) => (typeof query[key] === 'string' ? query[key] as string : '');
   const session = await requireNavigationContext('platform');
   if (session.mode === 'synthetic') return <p>Customer administration requires native platform authorization.</p>;
   let rows: Awaited<ReturnType<typeof readPlatformCustomers>> | null = null;
@@ -26,6 +30,20 @@ export default async function CustomerDetailPage({ params }: { params: Promise<{
   const activated = customer.activation === 'activated';
   const continuity = continuityState(customer);
   const created = formatDate(customer.createdAt);
+  const insight = insightEnabled();
+  // Only the supported platform lifecycle types; anything else from the URL means 'all events'.
+  const auditType = (AUDIT_TYPES as readonly string[]).includes(one('type')) ? one('type') : '';
+  const paged = Boolean(one('before'));
+  let structure: Awaited<ReturnType<typeof readCustomerStructure>> | 'unavailable' = null;
+  let audit: Awaited<ReturnType<typeof readCustomerAudit>> = null;
+  let auditUnavailable = false;
+  if (insight) {
+    // Independent reads: one failing never hides the other or invents content.
+    [structure, audit] = await Promise.all([
+      readCustomerStructure(customer.tenantId).catch(() => 'unavailable' as const),
+      readCustomerAudit(customer.tenantId, { type: auditType, before: one('before'), beforeId: one('before_id') }).catch(() => { auditUnavailable = true; return null; }),
+    ]);
+  }
   return <>
     <p className="back-link"><a href="/platform-administration/customers">← Customers</a></p>
     <header className="page-heading"><div><p className="eyebrow">PLATFORM ADMINISTRATION / CUSTOMERS</p>
@@ -61,9 +79,9 @@ export default async function CustomerDetailPage({ params }: { params: Promise<{
       {activated && continuity === 'normal' && <p className="panel-copy">No action needed. Customer administrators manage their own administrator group inside the customer workspace, including suspension.</p>}
     </ContinuityPanel>
 
-    <AwaitingContract id="structure" kicker="ORGANISATION" title="Organisation structure">
-      <p>The customer was created with exactly one organisational root. Platform administrators do not read the customer’s structure: there is no platform read contract for it, and the customer’s own administrators manage structure inside their workspace.</p>
-    </AwaitingContract>
+    {insight ? <StructurePanel result={structure} /> : <AwaitingContract id="structure" kicker="ORGANISATION" title="Organisation structure">
+      <p>Implemented and awaiting installation approval (0009 platform customer insight). It will show the customer’s units and hierarchy — names and types only, no people, documents or knowledge, and no access to the customer’s workspace.</p>
+    </AwaitingContract>}
 
     <section id="lifecycle">
       {activated
@@ -75,8 +93,9 @@ export default async function CustomerDetailPage({ params }: { params: Promise<{
           control={<ActivationControl customer={{ name: customer.name, tenantId: customer.tenantId }} />} />}
     </section>
 
-    <AwaitingContract id="audit" kicker="AUDIT" title="Audit history">
-      <p>Every customer operation (creation, administrator preparation, confirmation, activation, suspension and recovery) is recorded in BRI’s audit log in the database. There is no read contract that exposes those records to platform administrators yet, so none are shown here.</p>
-    </AwaitingContract>
+    {insight ? <AuditPanel page={audit} tenant={customer.tenantId} type={auditType} unavailable={auditUnavailable} paged={paged} />
+      : <AwaitingContract id="audit" kicker="AUDIT" title="Audit history">
+        <p>Implemented and awaiting installation approval (0009 platform customer insight). Every customer operation is already recorded in BRI’s audit log; this view will list creation, administrator preparation, confirmation, activation, suspension and recovery with time, actor role and outcome — never credentials, tokens or request contents.</p>
+      </AwaitingContract>}
   </>;
 }

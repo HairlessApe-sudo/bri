@@ -59,7 +59,7 @@ export function onboardingSteps(customer, flags = {}) {
     { id: 'administrators', title: 'Initial administrators', state: activated || floorMet ? 'done' : 'current',
       detail: activated || floorMet
         ? `Administrator minimum ${eligible !== null ? `met (${eligible} of ${required})` : 'met'}.`
-        : `Prepare ${required} administrator accounts; each signs in with password and authenticator and confirms their own access.${eligible !== null ? ` ${eligible} of ${required} eligible now.` : ''}`,
+        : `Prepare ${required} administrator accounts; each signs in with password and authenticator and confirms their own access.${Number.isSafeInteger(customer?.preparedCount) ? ` ${customer.preparedCount} prepared so far.` : ''}${eligible !== null ? ` ${eligible} of ${required} eligible now.` : ''}`,
       note: activated || floorMet ? null : held('preparation') },
     { id: 'activation', title: 'Readiness and activation', state: activated ? 'done' : floorMet ? 'current' : 'blocked',
       detail: activated ? 'Customer activated.' : floorMet ? 'Prerequisites reported met. Activation is a one-way, audited operation.' : 'Blocked until the administrator minimum is met.',

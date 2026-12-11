@@ -137,11 +137,12 @@ test('platform pages stay behind the platform gate and expose no customer knowle
 
 test('awaiting contracts are labelled, not simulated', () => {
   const detail = read(`${PA}/customers/[customerId]/page.tsx`);
-  assert.match(detail, /<AwaitingContract id="audit"/);
-  assert.match(detail, /<AwaitingContract id="structure"/);
+  // Until the 0009 gate is enabled the sections say so explicitly (DEMO-11 adds the live views).
+  assert.match(detail, /: <AwaitingContract id="audit"/);
+  assert.match(detail, /: <AwaitingContract id="structure"/);
   const ids = customerAdministrationContract.map(entry => entry.id);
   for (const id of ['customer-directory', 'administrator-recovery', 'customer-profile', 'customer-audit']) assert.ok(ids.includes(id), id);
-  assert.equal(customerAdministrationContract.find(e => e.id === 'customer-audit').state, 'awaiting-backend');
+  assert.equal(customerAdministrationContract.find(e => e.id === 'customer-audit').state, 'implemented-held');
 });
 
 test('directory parsing accepts optional sector and creation date only when valid', async () => {

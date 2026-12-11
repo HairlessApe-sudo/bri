@@ -100,3 +100,19 @@
 .admin-button,.solid-link{border-radius:8px}
 @media(max-width:900px){.indicator-grid,.onboarding-stepper{grid-template-columns:1fr 1fr}.continuity-grid{grid-template-columns:1fr}}
 @media(max-width:650px){.indicator-grid,.onboarding-stepper,.wizard-steps{grid-template-columns:1fr}.review-list>div{grid-template-columns:1fr;gap:2px}.customer-table th:nth-child(2),.customer-table td:nth-child(2){display:none}}
+
+/* DEMO-11 platform insight: structure tree and audit history. */
+.structure-summary{display:flex;flex-wrap:wrap;gap:6px;margin:12px 0}
+.structure-tree,.structure-tree ul{list-style:none;margin:0;padding:0}
+.structure-tree ul{margin-left:14px;padding-left:16px;border-left:1px solid #cad5e2}
+.structure-tree li{position:relative;padding:3px 0}
+.structure-tree ul>li:before{content:'';position:absolute;left:-16px;top:18px;width:12px;border-top:1px solid #cad5e2}
+.tree-node{display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap;padding:7px 12px;border:1px solid var(--line);border-radius:8px;background:#fff;font-size:12px}
+.tree-node strong{color:#0f172b;font-weight:600}
+.tree-type{font-size:10px;font-weight:600;letter-spacing:.04em;color:#1d4ed8;background:#eff6ff;border-radius:999px;padding:2px 8px}
+.tree-flag{font-size:10px;color:#8a5a2f}
+.audit-filter{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:12px 0}
+.audit-filter select{height:36px;border:1px solid #d9dde5;border-radius:8px;padding:0 10px;font-size:12px;background:#fff}
+.audit-table td{font-size:12px;vertical-align:top}
+.audit-table time{white-space:nowrap;font-variant-numeric:tabular-nums}
+.audit-pager{display:flex;gap:16px;justify-content:flex-end;margin-top:10px}

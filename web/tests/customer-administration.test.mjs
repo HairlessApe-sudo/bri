@@ -110,7 +110,8 @@ test('customer views show live status and integration boundaries without working
   const done = renderToStaticMarkup(React.createElement(ActivationPanel, { readiness: activationReadiness(findCustomer(platform('activated', 'meets-floor'), 'noordlicht')), contract: contractEntry('customer-activation') }));
   assert.doesNotMatch(done, /Activation control unavailable/);
   const boundaries = renderToStaticMarkup(React.createElement(IntegrationBoundaryTable, { entries: [...customerAdministrationContract] }));
-  assert.match(boundaries, /Awaiting backend/);
+  // Since DEMO-11 every listed capability has a backend; none is shown as available before its gate.
+  assert.doesNotMatch(boundaries, /Awaiting backend/); assert.match(boundaries, /Implemented · held/);
   assert.match(renderToStaticMarkup(React.createElement(EligibilityPanel, { customer, floor: 2 })), /platform authority does not count/);
 });
 

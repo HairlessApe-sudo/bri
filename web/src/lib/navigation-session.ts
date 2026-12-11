@@ -68,3 +68,18 @@ export async function readOwnAccountIdentity() {
     return { id:data.user.id,email:data.user.email ?? null,emailConfirmed:Boolean(data.user.email_confirmed_at) };
   } catch { return null; }
 }
+
+// 0009 insight reads: platform sessions only; the BRI API and database authorize again.
+export async function readCustomerStructure(tenant: string) {
+  const session = await acquire();
+  if (session.mode !== 'supabase' || !session.context.authorization.platform_administrator) return null;
+  const { customerStructure } = await import('./platform-customers');
+  return customerStructure(session.accessToken, tenant);
+}
+
+export async function readCustomerAudit(tenant: string, options: { type?: string; before?: string; beforeId?: string; limit?: number } = {}) {
+  const session = await acquire();
+  if (session.mode !== 'supabase' || !session.context.authorization.platform_administrator) return null;
+  const { customerAudit } = await import('./platform-customers');
+  return customerAudit(session.accessToken, tenant, options);
+}

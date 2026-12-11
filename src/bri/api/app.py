@@ -1003,7 +1003,47 @@ def create_app(
             raise HTTPException(status_code=403, detail='Customer directory denied') from exc
         if customer is not None and not rows:
             raise HTTPException(status_code=404, detail='Customer not found')
+        if os.environ.get('BRI_PLATFORM_INSIGHT') == 'qualified':
+            # 0009: organisation type, creation date and administrators prepared. Optional fields;
+            # if the read is unavailable the directory is still served without them.
+            from bri.api.platform_insight import read_profiles
+            try:
+                profiles = await run_in_threadpool(read_profiles, active_settings.supabase_url, dsn, identity, customer)
+            except (CustomerPreparationDenied, DatabaseUnavailable):
+                profiles = {}
+            rows = [{**row, **profiles.get(row['tenant_id'], {})} for row in rows]
         return JSONResponse(headers={'Cache-Control': 'no-store'}, content=rows if customer is None else rows[0])
+
+    async def platform_insight_response(request, authorization, x_dev_identity, reader, customer, **options):
+        from bri.api.platform_insight import InvalidInsightRequest
+        dsn = os.environ.get('BRI_CUSTOMER_ADMIN_DATABASE_URL')
+        if os.environ.get('BRI_PLATFORM_INSIGHT') != 'qualified' or not dsn:
+            raise HTTPException(status_code=404, detail='Platform customer insight is not enabled')
+        if not re.fullmatch(r'tenant-[a-z0-9](?:[a-z0-9-]{1,50}[a-z0-9])', customer):
+            raise HTTPException(status_code=404, detail='Customer not found')
+        identity = await verify_remote_identity(request, authorization, x_dev_identity, typed=True)
+        try:
+            result = await run_in_threadpool(reader, active_settings.supabase_url, dsn, identity, customer, **options)
+        except CustomerPreparationDenied as exc:
+            raise HTTPException(status_code=403, detail='Platform customer insight denied') from exc
+        except InvalidInsightRequest as exc:
+            raise HTTPException(status_code=422, detail='Invalid request') from exc
+        return JSONResponse(headers={'Cache-Control': 'no-store'}, content=result)
+
+    @app.get('/v1/platform/customers/{customer}/structure', tags=['identity'])
+    async def platform_customer_structure(request: Request, customer: str, authorization: str | None = Header(default=None),
+                                          x_dev_identity: str | None = Header(default=None, alias='X-Dev-Identity')):
+        from bri.api.platform_insight import read_structure
+        return await platform_insight_response(request, authorization, x_dev_identity, read_structure, customer)
+
+    @app.get('/v1/platform/customers/{customer}/audit', tags=['identity'])
+    async def platform_customer_audit(request: Request, customer: str, event_type: str | None = Query(default=None, alias='type', max_length=64),
+                                      before: str | None = Query(default=None, max_length=40), before_id: str | None = Query(default=None, max_length=36),
+                                      limit: int = Query(default=25, ge=1, le=100), authorization: str | None = Header(default=None),
+                                      x_dev_identity: str | None = Header(default=None, alias='X-Dev-Identity')):
+        from bri.api.platform_insight import read_audit
+        return await platform_insight_response(request, authorization, x_dev_identity, read_audit, customer,
+                                               event_type=event_type, before=before, before_id=before_id, limit=limit)
 
     @app.get('/v1/platform/customers', tags=['identity'])
     async def platform_customer_directory(request: Request, authorization: str | None = Header(default=None),

@@ -3,7 +3,7 @@ export type Tone = 'positive' | 'warning' | 'neutral' | 'pending' | 'danger';
 export type OnboardingCustomer = {
   id: string; name: string; tenantId: string; kind: string; activation: string; eligibility: string;
   activationLabel: string; eligibilityLabel: string; source: string;
-  eligibleCount?: number; requiredCount?: number; sector?: string; createdAt?: string;
+  eligibleCount?: number; requiredCount?: number; sector?: string; createdAt?: string; preparedCount?: number;
 };
 export declare const CONTINUITY: Readonly<Record<ContinuityKey, { label: string; tone: Tone; description: string }>>;
 export declare function continuityState(customer: OnboardingCustomer | null | undefined): ContinuityKey;
