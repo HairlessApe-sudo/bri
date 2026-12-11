@@ -9,7 +9,7 @@ import { WorkspaceNavigation } from '@/components/workspace-navigation';
 import { createSupabaseBrowserClient } from '@/lib/supabase/browser';
 
 const links = [
-  { href: '/', label: 'Dashboard', short: '01' },
+  { href: '/workspace', label: 'Dashboard', short: '01' },
   { href: '/organization', label: 'Organisation', short: '02' },
   { href: '/knowledge', label: 'Knowledge Base', short: '03' },
 ];
@@ -73,18 +73,18 @@ export function AppShell({ children, authMode, workspace = 'customer', navigatio
   const workspaceLabel = selectedWorkspace?.name ?? (platform ? 'Platform workspace' : 'Authenticated workspace');
   return <div className="app-frame">
     <aside className="sidebar">
-      <Link href="/" className="brand" aria-label="BRI home"><span className="brand-mark">b</span><span><strong>BRI</strong><small>Knowledge infrastructure</small></span></Link>
+      <Link href="/workspace" className="brand" aria-label="BRI workspace"><span className="brand-mark">b</span><span><strong>BRI</strong><small>Knowledge infrastructure</small></span></Link>
       {navigationContext ? <div className="environment workspace-selector-container"><label htmlFor="workspace-selector">Workspace<select id="workspace-selector" aria-label="Workspace" value={activeWorkspace ?? ''} disabled={loggingOut} onChange={event => {
         const next=workspaces.find(item=>item.id===event.target.value);
         if(!next) return;
-        setLastWorkspace(next.id);router.push(next.navigation[0]?.href ?? '/');
+        setLastWorkspace(next.id);router.push(next.navigation[0]?.href ?? '/workspace');
       }}>{workspaces.map(item=><option key={item.id} value={item.id}>{item.name}</option>)}</select></label></div> : <div className="environment"><span className="environment-dot" />{hosted ? workspaceLabel : 'Synthetic development'}</div>}
       <p className="nav-label">WORKSPACE</p>
       {navigationContext ? <nav aria-label="Main navigation" className="main-nav">
         {selectedWorkspace?.navigation.map((item,index)=>{const current=pathname===item.href||(item.id!=='overview'&&pathname.startsWith(`${item.href}/`));return <Link key={item.id} href={item.href!} aria-current={current?'page':undefined} className={current?'nav-link active':'nav-link'}><span className="nav-index">{String(index+1).padStart(2,'0')}</span>{item.label}<span className="nav-arrow">↗</span></Link>;})}
         <Link href="/account" className={pathname.startsWith('/account')?'nav-link active':'nav-link'} aria-current={pathname==='/account'?'page':undefined}><span className="nav-index">↳</span>My Account</Link>
       </nav> : !platform ? <WorkspaceNavigation /> : <nav aria-label="Main navigation" className="main-nav">
-        {(platform ? [links[0], accountLink] : hosted ? [...links, directoryLink] : links).map((item) => <Link key={item.href} href={item.href} aria-current={pathname === item.href ? 'page' : undefined} className={pathname === item.href || (item.href !== '/' && pathname.startsWith(`${item.href}/`)) ? 'nav-link active' : 'nav-link'}>
+        {(platform ? [links[0], accountLink] : hosted ? [...links, directoryLink] : links).map((item) => <Link key={item.href} href={item.href} aria-current={pathname === item.href ? 'page' : undefined} className={pathname === item.href || (item.href !== '/workspace' && pathname.startsWith(`${item.href}/`)) ? 'nav-link active' : 'nav-link'}>
           <span className="nav-index">{item.short}</span>{item.label}<span className="nav-arrow">↗</span>
         </Link>)}
       </nav>}

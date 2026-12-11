@@ -4,10 +4,11 @@ import vm from 'node:vm';
 const require=createRequire(import.meta.url),ts=require('typescript');
 // One harness represents one RSC request. This tests composition against the
 // documented request-cache seam, not React's internal cache implementation.
-export function navigationHarness({mode='supabase',auth={accessToken:'exact-native-checked-bearer',destination:'/'},context={workspace:'platform',noordlicht:{activation:'not-activated',eligibility:'below-floor'},authorization:{platform_administrator:true,customers:[]}},user=null,error=null,outage=false,throws=false}={}) {
+export function navigationHarness({mode='supabase',auth={accessToken:'exact-native-checked-bearer',destination:'/workspace'},context={workspace:'platform',noordlicht:{activation:'not-activated',eligibility:'below-floor'},authorization:{platform_administrator:true,customers:[]}},user=null,error=null,outage=false,throws=false}={}) {
  const calls={proof:0,context:0,user:0,tokens:[],logs:[]};
  const imports={
   'server-only':{},
+  '@/lib/routes.mjs':{WORKSPACE_HOME:'/workspace'},
   'react':{cache:fn=>{let called=false,result;return(...args)=>{if(!called){called=true;result=fn(...args);}return result;};}},
   'next/navigation':{redirect:where=>{throw Object.assign(new Error('redirect'),{where});}},
   '@/lib/backend-proxy.mjs':{resolveUiAuthMode:()=>mode,readWorkspaceContext:async token=>{calls.context++;calls.tokens.push(token);return context;}},

@@ -64,7 +64,7 @@ test('workspace separates no session, provider failure, and an expired provider 
     },
     mfa: { listFactors: async () => ({ data: { totp: [{ status: 'verified' }] } }) },
   };
-  assert.deepEqual(await authFlow.readWorkspaceAuth(verified), { accessToken: 'signed.token', destination: '/' });
+  assert.deepEqual(await authFlow.readWorkspaceAuth(verified), { accessToken: 'signed.token', destination: '/workspace' });
   assert.deepEqual(await authFlow.readWorkspaceAuth({ ...verified, mfa: { listFactors: async () => ({ data: { totp: [] } }) } }),
     { accessToken: 'signed.token', destination: '/auth/mfa/enroll' });
 });
@@ -120,11 +120,11 @@ test('starts the BRI session only after current AAL2 and verified TOTP are estab
   const admitted = await completeBriAuth({
     currentLevel: 'aal2', nextLevel: 'aal2', hasVerifiedTotp: true, startSession,
   });
-  assert.equal(admitted, '/');
+  assert.equal(admitted, '/workspace');
   assert.equal(starts, 1);
 });
 test('admits only a current AAL2 session into the workspace', () => {
-  assert.equal(resolveMfaRoute({ currentLevel: 'aal2', nextLevel: 'aal2', hasVerifiedTotp: true }), '/');
+  assert.equal(resolveMfaRoute({ currentLevel: 'aal2', nextLevel: 'aal2', hasVerifiedTotp: true }), '/workspace');
   assert.equal(resolveMfaRoute({ currentLevel: 'aal2', nextLevel: 'aal1', hasVerifiedTotp: false }), '/auth/mfa/enroll');
 });
 
@@ -135,7 +135,7 @@ test('verified aal2 TOTP session skips the duplicate provider factor lookup; any
     getClaims: async () => ({ data: { claims: { sub: 'verified', role: 'authenticated', ...claims } } }),
     mfa: { listFactors: async () => { lookups += 1; return { data: { totp: [{ status: 'verified' }] } }; } },
   });
-  assert.deepEqual(await authFlow.readWorkspaceAuth(auth({ aal: 'aal2', amr: [{ method: 'password' }, { method: 'totp' }] })), { accessToken: 'signed.token', destination: '/' });
+  assert.deepEqual(await authFlow.readWorkspaceAuth(auth({ aal: 'aal2', amr: [{ method: 'password' }, { method: 'totp' }] })), { accessToken: 'signed.token', destination: '/workspace' });
   assert.equal(lookups, 0);
   for (const claims of [{ aal: 'aal1', amr: [{ method: 'totp' }] }, { aal: 'aal2', amr: [{ method: 'password' }] }, { aal: 'aal2' }, { aal: 'aal2', amr: 'totp' }]) {
     await authFlow.readWorkspaceAuth(auth(claims));

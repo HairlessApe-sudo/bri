@@ -150,7 +150,7 @@ export function AdministratorConfirmation({ enabled }: { enabled: boolean }) {
     <button className="admin-button" type="button" onClick={() => void submit()} disabled={pending}>{pending ? 'Confirming…' : 'Confirm my administrator access'}</button>
     {result && <div className={result.outcome === 'confirmed' ? 'outcome-panel outcome-success' : 'outcome-panel outcome-error'} role={result.outcome === 'confirmed' ? 'status' : 'alert'}>
       <p><strong>{result.outcome === 'confirmed' ? (result.first ? 'Administrator access confirmed.' : 'Eligibility refreshed.') : 'Not confirmed.'}</strong> {result.detail}</p>
-      {result.outcome === 'confirmed' && <p>Customer <span className="mono">{result.tenantId}</span>. If the customer is already active, continue to <a href="/">your workspace</a>.</p>}
+      {result.outcome === 'confirmed' && <p>Customer <span className="mono">{result.tenantId}</span>. If the customer is already active, continue to <a href="/workspace">your workspace</a>.</p>}
     </div>}
   </div>;
 }

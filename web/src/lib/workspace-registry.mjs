@@ -2,7 +2,7 @@
 export const workspaceRegistry = Object.freeze([
   { id:'platform', name:'Platform Workspace', scope:'operational', implemented:true, requiredPermissions:[], moduleEntitlements:null, licensing:null,
     navigation:[
-      {id:'overview',label:'Overview',href:'/',requiredPermissions:[]},
+      {id:'overview',label:'Overview',href:'/workspace',requiredPermissions:[]},
       {id:'organisation',label:'Organisation',href:'/organization',requiredPermissions:['organisation:read']},
       {id:'knowledge',label:'Knowledge Base',href:'/knowledge',requiredPermissions:['knowledge:read']},
       {id:'decision-support',label:'Decision Support',href:'/intelligence',requiredPermissions:['knowledge:read','ai_question:ask']},

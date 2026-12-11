@@ -4,6 +4,7 @@ import { redirect } from 'next/navigation';
 import { readWorkspaceContext, resolveUiAuthMode } from '@/lib/backend-proxy.mjs';
 import { loginRoute, readWorkspaceAuth } from '@/lib/auth-flow.mjs';
 import { createSupabaseServerClient, supabaseEnvironmentReady } from '@/lib/supabase/server';
+import { WORKSPACE_HOME } from '@/lib/routes.mjs';
 
 // React request-scoped memoization: never a cross-request/user/tenant cache.
 // This resolves current authorization; it never creates or renews a BRI session.
@@ -25,7 +26,7 @@ const acquire = cache(async () => {
     if (auth.reason === 'auth-unavailable') console.warn('[BRI_WORKSPACE_UNAVAILABLE] provider-proof');
     redirect(loginRoute(auth.reason));
   }
-  if (auth.destination !== '/') redirect(auth.destination ?? loginRoute('auth-unavailable'));
+  if (auth.destination !== WORKSPACE_HOME) redirect(auth.destination ?? loginRoute('auth-unavailable'));
   const proofMs = performance.now() - start;
   const context = await readWorkspaceContext(auth.accessToken);
   if (!('authorization' in context)) {

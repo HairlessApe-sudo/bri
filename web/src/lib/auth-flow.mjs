@@ -1,3 +1,4 @@
+import { WORKSPACE_HOME } from './routes.mjs';
 const notices = new Map([
   ['invalid-credentials', 'Email or password could not be verified.'],
   ['mfa-required', 'Verification with your authenticator is required. Check your code or sign in again.'],
@@ -84,7 +85,7 @@ export async function readWorkspaceAuth(auth) {
   // already at the required level. The BRI API re-verifies the live user,
   // verified TOTP factor, aal2 and amr on the same request and fails closed,
   // so the extra provider round trip (listFactors -> getUser) is skipped.
-  if (hasVerifiedTotpSession(verified.claims)) return { accessToken: verified.accessToken, destination: '/' };
+  if (hasVerifiedTotpSession(verified.claims)) return { accessToken: verified.accessToken, destination: WORKSPACE_HOME };
   try {
     const { data, error } = await auth.mfa.listFactors();
     if (error) return { reason: providerFailureReason(error, 'mfa') };
@@ -99,14 +100,14 @@ export async function readWorkspaceAuth(auth) {
 }
 
 export function resolveMfaRoute({ currentLevel, nextLevel, hasVerifiedTotp }) {
-  if (currentLevel === 'aal2' && nextLevel === 'aal2' && hasVerifiedTotp === true) return '/';
+  if (currentLevel === 'aal2' && nextLevel === 'aal2' && hasVerifiedTotp === true) return WORKSPACE_HOME;
   if (hasVerifiedTotp === true) return '/auth/mfa/challenge';
   return '/auth/mfa/enroll';
 }
 
 export async function completeBriAuth({ currentLevel, nextLevel, hasVerifiedTotp, startSession }) {
   const destination = resolveMfaRoute({ currentLevel, nextLevel, hasVerifiedTotp });
-  if (destination === '/') await startSession();
+  if (destination === WORKSPACE_HOME) await startSession();
   return destination;
 }
 
