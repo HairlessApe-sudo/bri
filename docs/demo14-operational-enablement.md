@@ -126,3 +126,50 @@ eight CSV documents, published and granted by the reviewed custody procedure.
 | Noordlicht (fictional) | `tenant-synth-noordlicht` — existence shown by the installer preflight; never re-created | Owner mailbox A | Owner mailbox B |
 | Black Raven Studios (internal) | `tenant-brs` if present, else created live through the platform interface | Owner mailbox C | Owner mailbox D |
 | Platform administrator | — | existing `ray@blackravenstudios.nl` | — |
+
+## 7. Continuation (14:36): tooling defect, connection mechanism, parser removal
+
+**Tooling defect (recorded).** The DEMO-12 wrapper continued after `python3 -m venv` failed (no `ensurepip`), so
+step 1 died on a missing module. Corrected for future runs: the environment is always recreated (`--clear`,
+never reused), `pip` is verified, every pinned requirement version is checked, imports are verified, and the
+run stops before any qualification step otherwise (`BRI_QUALIFY_PYTHON` selects the interpreter). This changes
+no SQL and no harness; a binding PASS obtained with the earlier wrapper remains valid.
+
+**Connection mechanism.** The installer no longer reads `.env.local`. It reuses the verified private libpq
+service file validated by `scripts/demo05/operations/execution.py` (mode 0600, exact Supabase host/user pairs,
+session pooler or direct host, port 5432, `verify-full`, absolute CA, private passfile, no options/defaults,
+inherited `PG*` removed) and checks after connecting: database `postgres`, exact session/current user,
+PostgreSQL 17, TLS. Services: `--owner-service bri-demo04-owner` (user `postgres.bwqdyibvuecgthtatrtv` on the
+session pooler) and `--migrator-service` = the existing `bri_migrator` service (e.g. `bri-demo05-migrator`).
+
+**Restricted login creation (not authorized yet).** Interactive `psql` (prepared 17.12) through the same service;
+the password is typed only at the `\password` prompt and leaves as a SCRAM verifier:
+
+```
+T=$HOME/.local/share/bri-tools/postgresql17/root/usr
+env -i HOME="$HOME" PATH=/usr/bin:/bin LD_LIBRARY_PATH="$T/lib/x86_64-linux-gnu" \
+  PGSERVICEFILE="$HOME/.config/bri/pg_service.conf" "$T/lib/postgresql/17/bin/psql" 'service=bri-demo04-owner' -X
+```
+```
+BEGIN;
+SET LOCAL password_encryption = 'scram-sha-256';
+CREATE ROLE bri_customer_admin_api LOGIN NOINHERIT NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+\password bri_customer_admin_api
+SELECT rolcanlogin, rolinherit, rolsuper, rolcreatedb, rolcreaterole, rolreplication, rolbypassrls
+  FROM pg_roles WHERE rolname = 'bri_customer_admin_api';          -- t f f f f f f
+SELECT g.rolname, m.rolname, a.admin_option, a.inherit_option, a.set_option
+  FROM pg_auth_members a JOIN pg_roles r ON r.oid = a.roleid JOIN pg_roles m ON m.oid = a.member
+  JOIN pg_roles g ON g.oid = a.grantor WHERE r.rolname = 'bri_customer_admin_api';   -- supabase_admin | postgres | t | f | f
+COMMIT;   -- only if both results match exactly; otherwise ROLLBACK;
+```
+Partial failure: everything is one transaction. Any error (role already exists, mismatched password entry,
+unexpected result) → `ROLLBACK;` and nothing persists. If the role turns out to exist from an earlier attempt,
+stop and report its readback; do not drop or alter it without review. The password is then stored by the Owner
+in the private passfile/credential store and later in Railway `BRI_CUSTOMER_ADMIN_DATABASE_URL` (same host form
+as the existing `DATABASE_URL`), never in chat or the repository.
+
+**black-raven-parser removal.** No BRI dependency: no repository code, web/backend configuration or Vercel
+variable references it; Railway `bri-app` has no variable or private-network reference to it (19 variables,
+none parser-related); the only mention is the historical note in `deploy/BRI-BRSTUDIOS-DEPLOYMENT.md` that it
+was left untouched. The Railway project `black-raven-parser` is still listed in the workspace (the service was
+removed). No BRI functionality is affected.

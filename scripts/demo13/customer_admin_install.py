@@ -1,8 +1,10 @@
 """Pinned hosted installation of customer administration (IAM 0003-0008); 0009 separately.
 
-Run by the Owner in WSL from a clean checkout of the reviewed revision. Credentials are read
-only from the existing private BRI/.env.local (MIGRATION_DATABASE_URL for postgres,
-BRI_MIGRATION_ROLE_DATABASE_URL for bri_migrator); they are never printed or logged.
+Run by the Owner in WSL from a clean checkout of the reviewed revision. Connections use the
+existing verified private libpq service file (mode 0600, TLS verify-full, absolute CA, private
+passfile; validated by scripts/demo05/operations/execution.py before any connection):
+--owner-service (e.g. bri-demo04-owner, user postgres) and --migrator-service (user bri_migrator).
+Credentials stay in the passfile; nothing is read into this process or printed.
 
   package                         print the manifest and its digest (no connection)
   preflight                       read-only checks of the exact hosted state (no writes)
@@ -26,7 +28,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT), str(ROOT / 'src')]
 
-from scripts.demo03_readonly_readiness import PROJECT, connect, environment  # noqa: E402
+from scripts.demo03_readonly_readiness import PROJECT  # noqa: E402
+from scripts.demo05.operations.execution import service_environment  # noqa: E402
 from scripts.demo08 import customer_iam_install as iam  # noqa: E402
 
 FOLDER = ROOT / 'db/iam_changes'
@@ -50,6 +53,23 @@ PROBES = {
     '0008': "EXISTS(SELECT FROM pg_proc WHERE pronamespace='bri'::regnamespace AND proname='customer_platform_authority')",
     '0009': "EXISTS(SELECT FROM pg_proc WHERE pronamespace='bri'::regnamespace AND proname='read_platform_customer_profiles')",
 }
+
+
+def service_connect(service_file, service, role):
+    """Connect through the validated private service only; inherited PG* settings are ignored."""
+    import psycopg
+    env = service_environment(Path(service_file), service, role)
+    saved = dict(os.environ)
+    try:
+        os.environ.clear(); os.environ.update(env)
+        conn = psycopg.connect(f'service={service}', options='-c default_transaction_read_only=on', autocommit=True)
+    finally:
+        os.environ.clear(); os.environ.update(saved)
+    who = conn.execute("SELECT current_database(), session_user, current_user, current_setting('server_version_num')::int / 10000").fetchone()
+    if who != ('postgres', role, role, 17) or not conn.pgconn.ssl_in_use:
+        conn.close()
+        raise RuntimeError(f'Unexpected session for service {service}')
+    return conn
 
 
 def manifest(steps):
@@ -114,27 +134,30 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     modes = parser.add_subparsers(dest='mode', required=True)
     modes.add_parser('package')
-    modes.add_parser('preflight')
-    for name in ('install', 'install-insight', 'install-ai-controls'):
-        modes.add_parser(name).add_argument('--approve-install', required=True)
+    for name in ('preflight', 'install', 'install-insight', 'install-ai-controls'):
+        sub = modes.add_parser(name)
+        sub.add_argument('--service-file', required=True)
+        sub.add_argument('--owner-service', required=True)
+        sub.add_argument('--migrator-service', required=True)
+        if name != 'preflight':
+            sub.add_argument('--approve-install', required=True)
     args = parser.parse_args()
     core, insight, ai = manifest(CORE), manifest(INSIGHT), manifest(AI_CONTROLS)
     if args.mode == 'package':
         print(json.dumps({'accepted_iam_manifest': ACCEPTED_IAM_MANIFEST, 'core': core, 'insight_0009': insight,
                           'ai_gateway_controls': ai}, indent=2))
         return 0
-    if any(n.startswith('PG') or n in ('SSLKEYLOGFILE', 'LD_PRELOAD', 'LD_AUDIT') for n in os.environ):
-        print('STOP: unset PG*/SSLKEYLOGFILE/LD_* variables first')
+    if any(n in ('SSLKEYLOGFILE', 'LD_PRELOAD', 'LD_AUDIT') for n in os.environ):
+        print('STOP: unset SSLKEYLOGFILE/LD_* variables first')
         return 2
     expected = {'install': core['sha256'], 'install-insight': insight['sha256'],
                 'install-ai-controls': ai['sha256']}.get(args.mode)
-    if expected and not hmac.compare_digest(args.approve_install, expected):
+    if expected and not hmac.compare_digest(getattr(args, 'approve_install', ''), expected):
         print('STOP: approval digest does not match the reviewed package')
         return 2
     try:
-        values = environment()
-        with connect(values, 'MIGRATION_DATABASE_URL', 'postgres') as owner, \
-             connect(values, 'BRI_MIGRATION_ROLE_DATABASE_URL', 'bri_migrator') as migrator:
+        with service_connect(args.service_file, args.owner_service, 'postgres') as owner, \
+             service_connect(args.service_file, args.migrator_service, 'bri_migrator') as migrator:
             result = preflight(owner, migrator)
             print(json.dumps(result))
             if args.mode == 'preflight':

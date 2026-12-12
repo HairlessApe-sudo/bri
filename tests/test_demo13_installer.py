@@ -31,7 +31,8 @@ class Installer(unittest.TestCase):
         self.assertNotEqual(inst.manifest(inst.CORE)['sha256'], inst.manifest(inst.INSIGHT)['sha256'])
 
     def test_wrong_digest_refused_before_any_connection(self):
-        r = subprocess.run([sys.executable, str(ROOT / 'scripts/demo13/customer_admin_install.py'), 'install', '--approve-install', '0' * 64],
+        r = subprocess.run([sys.executable, str(ROOT / 'scripts/demo13/customer_admin_install.py'), 'install', '--service-file', '/nonexistent',
+                            '--owner-service', 'x', '--migrator-service', 'y', '--approve-install', '0' * 64],
                            capture_output=True, text=True, env={'PATH': '/usr/bin:/bin'})
         self.assertEqual(r.returncode, 2)
         self.assertIn('approval digest does not match', r.stdout)
@@ -39,3 +40,11 @@ class Installer(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class ServiceMechanism(unittest.TestCase):
+    def test_uses_validated_private_service_not_env_local(self):
+        src = (ROOT / 'scripts/demo13/customer_admin_install.py').read_text()
+        self.assertIn('service_environment(Path(service_file), service, role)', src)
+        self.assertNotIn('.env.local\')', src)
+        self.assertNotIn('environment()', src)
