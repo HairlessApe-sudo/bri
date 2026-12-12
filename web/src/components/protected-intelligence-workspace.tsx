@@ -10,7 +10,7 @@ import {searchStatusInfo} from '@/lib/protected-knowledge.mjs';
 
 type Brief = Awaited<ReturnType<typeof loadBrief>>;
 const base='/api/bri/v1';
-export function ProtectedIntelligenceWorkspace() {
+export function ProtectedIntelligenceWorkspace({ ask }: { ask?: React.ReactNode } = {}) {
  const [profileId,setProfileId]=useState(profiles[0].id);
  const [question,setQuestion]=useState('');
  const [scopeId,setScopeId]=useState('');
@@ -48,7 +48,8 @@ export function ProtectedIntelligenceWorkspace() {
  }
  function submit(event:FormEvent){event.preventDefault();void run();}
  return <>
-  <PageHeading eyebrow="WORKSPACE / DECISION SUPPORT" title="Decision Support" description="Submit a question and receive an evidence brief grounded in authorized, approved knowledge with source references." />
+  <PageHeading eyebrow="WORKSPACE / INTELLIGENCE" title="Intelligence" description="Ask questions of your organisation’s approved knowledge and build evidence-based reports. Every answer is limited to knowledge you are authorized to read and cites its sources." />
+  {ask}
   <section className="content-panel intelligence-form">
    <p className="section-kicker">DETERMINISTIC EVIDENCE BRIEFS · not AI</p>
    <h2>Choose an Intelligence Profile</h2>
@@ -88,7 +89,5 @@ export function ProtectedIntelligenceWorkspace() {
     <div className="export-row"><button type="button" onClick={()=>void run('json')}>Revalidate and export (JSON)</button><button type="button" onClick={()=>void run('markdown')}>Revalidate and export report (Markdown)</button></div>
     <p className="field-hint">Export rereads the exact records first. Any denial or version change hides the brief instead of exporting stale evidence.</p>
   </section>;})()}
-  <section className="content-panel ai-panel" aria-labelledby="ai-analysis-title"><div className="panel-toolbar"><div><p className="section-kicker">GOVERNED AI ANALYSIS</p><h2 id="ai-analysis-title">AI-assisted analysis</h2></div><span className="status-pill status-neutral">Not available</span></div>
-    <p className="panel-copy">AI-assisted analysis is not connected in this environment. No question or evidence is sent to an external AI service. When qualified, it will run only through BRI’s privacy shield on approved evidence, and its output will be labelled separately from the deterministic brief above.</p></section>
  </>;
 }

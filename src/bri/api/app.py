@@ -1487,6 +1487,38 @@ def create_app(
                 return _source_response(item)
         raise HTTPException(status_code=404, detail="Source reference not found")
 
+    @app.post(
+        "/v1/intelligence/answers",
+        tags=["knowledge"],
+        summary="Answer a question from the caller's authorized knowledge in one exact scope",
+    )
+    def answer_question_with_evidence(
+        body: dict,
+        principal: Principal = Depends(current_principal),
+        session: TenantSession = Depends(tenant_session),
+    ):
+        from bri.api import questions
+        if questions.mode() == "off":
+            raise HTTPException(status_code=404, detail="Question answering is not enabled")
+        require_permission(principal, "knowledge:read")
+        from bri.intelligence import PROFILES
+        if not isinstance(body, dict) or set(body) != {"question", "scope_node_id", "profile_id"}:
+            raise HTTPException(status_code=422, detail="Invalid question request")
+        question, scope_id, profile_id = body["question"], body["scope_node_id"], body["profile_id"]
+        if (not isinstance(question, str) or not question.strip() or len(question) > 512
+                or not isinstance(scope_id, str) or not 1 <= len(scope_id) <= 128
+                or profile_id not in PROFILES):
+            raise HTTPException(status_code=422, detail="Invalid question request")
+        if scope_id not in _authorized_scopes(principal, "knowledge:read") or session.tenant_id is None:
+            raise HTTPException(status_code=403, detail="Scope not authorized")
+        try:
+            result = questions.service().answer(
+                principal=principal, tenant_id=session.tenant_id, scope_id=scope_id, profile_id=profile_id,
+                question=question.strip(), read_items=lambda: read_authorized_knowledge(session, principal))
+        except questions.ConfigurationError as exc:
+            raise HTTPException(status_code=503, detail="Question answering is not configured") from exc
+        return JSONResponse(headers={"Cache-Control": "no-store"}, content=result)
+
     def trusted_configuration_context(
         request: Request,
         principal: Principal = Depends(current_principal),

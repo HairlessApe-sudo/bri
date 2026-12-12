@@ -38,6 +38,13 @@ _SYSTEM = (
     "{\"schema_version\":\"1\",\"status\":\"abstained\",\"claims\":[]}. Never add analysis, advice, "
     "recommendations or text that is not in a document."
 )
+def _system_for(request: dict) -> str:
+    if request.get('contract') == 'answer-v2':
+        from bri.intelligence.answers import SYSTEM_PROMPT
+        return SYSTEM_PROMPT
+    return _SYSTEM
+
+
 _HOST = re.compile(r'^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$')
 APPROVAL_ENV = 'BRI_AI_EXTERNAL_EXECUTION'
 
@@ -119,7 +126,7 @@ class GatewayProviderAdapter:
         sent = _encode(request)
         body = {'model': self.approval.model, 'temperature': 0,
                 'response_format': {'type': 'json_object'},
-                'messages': [{'role': 'system', 'content': _SYSTEM},
+                'messages': [{'role': 'system', 'content': _system_for(request)},
                              {'role': 'user', 'content': sent.decode('utf-8')}]}
         with httpx.Client(transport=self.transport, timeout=self.timeout_seconds,
                           follow_redirects=False, trust_env=False) as client:

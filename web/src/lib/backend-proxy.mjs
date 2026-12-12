@@ -370,3 +370,12 @@ export async function readProxySessionToken(auth, directory) {
   const { data, error: claimsError } = await auth.getClaims(token);
   if (!claimsError && data?.claims?.sub && data.claims.aal === 'aal2') return token;
 }
+
+/**
+ * Fixed backend URL for the question-answering route (server-only callers).
+ * @param {Record<string, string | undefined>} [env]
+ * @returns {string}
+ */
+export function intelligenceAnswersUrl(env = process.env) {
+  return new URL('/v1/intelligence/answers', backendOrigin(env, resolveUiAuthMode(env))).toString();
+}

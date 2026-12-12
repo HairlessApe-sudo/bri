@@ -37,7 +37,7 @@ const {ProtectedIntelligenceWorkspace}=await import('../src/components/protected
 test('failed brief does not remove question and exact-scope controls needed for correction',()=>{
  states=['decision-support','correctable question','unit',0,null,false,new Error('Evidence changed during follow-through')];
  const html=renderToStaticMarkup(createElement(ProtectedIntelligenceWorkspace));
- assert.match(html,/<h1>Decision Support<\/h1>/);
+ assert.match(html,/<h1>Intelligence<\/h1>/);
  assert.match(html,/Evidence changed during follow-through/);
  assert.match(html,/id="intelligence-question"/);
  assert.match(html,/>correctable question<\/textarea>/);

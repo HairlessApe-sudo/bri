@@ -36,6 +36,9 @@ test('decision support view labels deterministic output, offers no AI or recomme
   const source = readFileSync(new URL('../src/components/protected-intelligence-workspace.tsx', import.meta.url), 'utf8');
   assert.match(source, /Deterministic · not AI/);
   assert.match(source, /does not generate a recommendation/);
-  assert.match(source, /AI-assisted analysis is not connected/);
+  // DEMO-12: AI questions live in the separate Ask BRI panel, gated and labelled there.
+  const ask = readFileSync(new URL('../src/components/ask-bri.tsx', import.meta.url), 'utf8');
+  assert.match(ask, /awaiting approval of an AI provider/);
+  assert.match(ask, /Test mode · not AI/);
   assert.doesNotMatch(source, /fetch\([^)]*(openai|anthropic|gateway)/i);
 });
