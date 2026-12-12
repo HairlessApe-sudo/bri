@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 import secrets
 import threading
 from datetime import date, datetime, timedelta, timezone
@@ -118,6 +119,10 @@ class QuestionService:
                 pricing_version=os.environ.get('BRI_AI_PRICING_VERSION', 'owner-configured'),
                 max_input_bytes=32768, max_output_bytes=16384, max_evidence=6, max_output_units=16384)
             self._daily_limit = _decimal('BRI_AI_DAILY_BUDGET_EUR', '2')
+            # Spending controls need real prices: zero or missing rates would make every cap ineffective.
+            if (self._config.input_rate <= 0 or self._config.output_rate <= 0 or self._config.max_cost <= 0
+                    or self._daily_limit <= 0):
+                raise ConfigurationError('BRI_AI_PRICES')
         else:
             raise ConfigurationError('BRI_AI_ANSWERS')
 
@@ -185,11 +190,15 @@ class QuestionService:
         finally:
             if self._mode == 'gateway':
                 self._budget.settle(reserved, result.cost if result is not None else None)
+        supplied = result.supplied or tuple(e.excerpt for e in result.evidence)
+        # 'text' is exactly what the provider received, so every quote can be checked against it;
+        # masked values are counted per category so the evidence limitation is visible.
         evidence = [{'citation': f'E{i + 1}', 'record_id': e.record_id, 'title': picked_title,
                      'source_id': e.source_id, 'source_version_id': e.source_version_id,
                      'source_version': e.source_version, 'source_location': e.source_location,
-                     'content_sha256': e.content_sha256, 'text': e.excerpt}
-                    for i, (e, picked_title) in enumerate(zip(result.evidence, [p.title for p in picked]))]
+                     'content_sha256': e.content_sha256, 'text': text,
+                     'masked': _masked_counts(text) if text != e.excerpt else {}}
+                    for i, (e, picked_title, text) in enumerate(zip(result.evidence, [p.title for p in picked], supplied))]
         provider = {k: result.provenance.get(k) for k in ('provider', 'model', 'generation', 'pricing_version', 'shield_masked')} \
             if result.provenance else None
         return {**base, 'status': result.status, 'reason': result.reason,
@@ -201,6 +210,16 @@ class QuestionService:
 
 _service: QuestionService | None = None
 _lock = threading.Lock()
+
+
+_MASK_TOKEN = re.compile(r'\[([A-Z_]+)_REDACTED\]')
+
+
+def _masked_counts(text: str) -> dict:
+    counts: dict = {}
+    for match in _MASK_TOKEN.finditer(text):
+        counts[match.group(1)] = counts.get(match.group(1), 0) + 1
+    return counts
 
 
 def service() -> QuestionService:

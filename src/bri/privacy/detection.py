@@ -14,6 +14,15 @@ from bri.privacy.models import Detection, DetectionCategory, TenantSignature
 
 
 _BSN_CANDIDATE = re.compile(r"(?<![0-9])[0-9](?:[ \t.-]?[0-9]){7,8}(?![0-9])")
+# A candidate written in a calendar layout (4-2-2 or 2-2-4 digit groups joined by one
+# consistent separator) is a date, not a BSN: BSNs are never written in those groupings.
+# Compact digits (e.g. 20270331) stay ambiguous and are still checked, conservatively.
+_GROUPED_DATE = re.compile(
+    r"(?P<a>[0-9]{4})(?P<s>[-./ ])(?P<b>[0-9]{2})(?P=s)(?P<c>[0-9]{2})|"
+    r"(?P<d>[0-9]{2})(?P<t>[-./ ])(?P<e>[0-9]{2})(?P=t)(?P<f>[0-9]{4})"
+)
+# An explicit identifier label keeps even a date-shaped value protected.
+_BSN_LABEL = re.compile(r"(?i)(?:\bbsn|burger[ \t-]?service[ \t-]?nummer|sofi[ \t-]?nummer)\b[^\n0-9]{0,12}$")
 _EMAIL = re.compile(
     r"(?<![\w.+-])[\w.!#$%&'*+/=?^`{|}~-]+@(?:[\w-]+\.)+[\w-]{2,63}(?![\w.-])",
     re.UNICODE,
@@ -94,6 +103,8 @@ class SignatureDetector:
         if self._jurisdiction == "NL":
             for match in _BSN_CANDIDATE.finditer(text):
                 digits = re.sub(r"[^0-9]", "", match.group(0))
+                if _is_calendar_date(match.group(0)) and not _BSN_LABEL.search(text[max(0, match.start() - 40):match.start()]):
+                    continue
                 if _valid_bsn(digits):
                     findings.add(Detection(DetectionCategory.BSN, match.start(), match.end()))
 
@@ -205,6 +216,23 @@ def _international_phone_spans(text: str) -> tuple[tuple[int, int], ...]:
         else:
             index += 1
     return tuple(spans)
+
+
+def _is_calendar_date(candidate: str) -> bool:
+    match = _GROUPED_DATE.fullmatch(candidate)
+    if match is None:
+        return False
+    if match.group("a"):
+        year, month, day = match.group("a"), match.group("b"), match.group("c")
+    else:
+        day, month, year = match.group("d"), match.group("e"), match.group("f")
+    if not 1800 <= int(year) <= 2199:
+        return False
+    try:
+        date(int(year), int(month), int(day))
+    except ValueError:
+        return False
+    return True
 
 
 def _valid_bsn(digits: str) -> bool:

@@ -49,3 +49,4 @@
 .ask-export{height:34px;padding:0 14px;border:1px solid #2563eb;background:#fff;color:#1d4ed8;font-size:11px;font-weight:600;border-radius:8px;cursor:pointer}
 .ask-export:hover{background:#eff6ff}
 @media(max-width:700px){.ask-row{grid-template-columns:1fr}}
+.ask-masked{display:block;color:#8a4b00;font-size:11px;margin-top:2px}

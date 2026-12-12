@@ -108,6 +108,9 @@ class AnalysisResult:
     usage: tuple[int, int] | None
     provenance: dict = field(repr=False)
     reason: str | None = None
+    # answer-v2: the exact document texts supplied to the provider (after Privacy Shield
+    # masking), against which every quote was verified.
+    supplied: tuple = field(default=(), repr=False)
     seal: str = field(default='', repr=False)
 
 
@@ -319,7 +322,8 @@ class AnalysisService:
                 raise _Abstain('invalid_output') from None
             return AnalysisResult(answer['status'], (answer,), evidence, request, cost,
                                   (reply.input_units, reply.output_units),
-                                  {**provenance, 'contract': 'answer-v2', 'shield_masked': masked})
+                                  {**provenance, 'contract': 'answer-v2', 'shield_masked': masked},
+                                  supplied=tuple(supplied[f'E{i + 1}'] for i in range(len(evidence))))
         if not isinstance(output, dict) or set(output) != {'schema_version', 'status', 'claims'} or output['schema_version'] != '1' or type(output['claims']) is not list:
             raise _Abstain('invalid_output')
         if output['status'] == 'abstained' and output['claims'] == []:

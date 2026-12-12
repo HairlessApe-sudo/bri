@@ -245,6 +245,14 @@ if __name__ == '__main__':
     unittest.main()
 
 
+class GatewayPricing(unittest.TestCase):
+    def test_gateway_refuses_to_start_without_positive_prices_and_caps(self):
+        for key in ('BRI_AI_INPUT_EUR_PER_MB', 'BRI_AI_OUTPUT_EUR_PER_MB', 'BRI_AI_MAX_COST_EUR', 'BRI_AI_DAILY_BUDGET_EUR'):
+            env = gateway_env(**{key: '0'})
+            with patch.dict(os.environ, env), self.assertRaises(questions.ConfigurationError):
+                questions.QuestionService(transport=model_reply(lambda p: {}))
+
+
 class ShieldMasking(unittest.TestCase):
     def test_flagged_values_never_reach_the_provider_and_quotes_check_against_masked_text(self):
         seen = []
@@ -266,3 +274,31 @@ class ShieldMasking(unittest.TestCase):
         self.assertEqual(result['status'], 'answered', result.get('reason'))
         self.assertTrue(seen and '111222333' not in seen[0])
         self.assertNotIn('111222333', result['answer']['findings'][0]['quote'])
+        # Citation integrity: each quote occurs in the evidence text returned, which is exactly
+        # the text the provider received; the masked value is counted, the original never shown.
+        sent = {d['citation']: d['text'] for d in json.loads(seen[0])['untrusted_documents']}
+        for ev in result['evidence']:
+            self.assertEqual(ev['text'], sent[ev['citation']])
+        for finding in result['answer']['findings']:
+            self.assertTrue(any(finding['quote'] in sent[c] for c in finding['citations']))
+        cited = next(e for e in result['evidence'] if e['citation'] == result['answer']['findings'][0]['citations'][0])
+        self.assertEqual(cited['masked'], {'BSN': 1})
+        self.assertNotIn('111222333', json.dumps(result))
+
+    def test_dates_reach_the_provider_unmasked(self):
+        seen = []
+        def compose(payload):
+            seen.append(payload)
+            doc = next(d for d in payload['untrusted_documents'] if '2026-10-20' in d['text'])
+            line = next(l for l in doc['text'].split('\n') if '2026-10-20' in l)
+            quote = line[line.index('2026-10-20') - 3:][:120]
+            return {'schema_version': '2', 'status': 'answered', 'summary': 'Dated decision found.',
+                    'findings': [{'text': 'The board decided on 2026-10-20.', 'citations': [doc['citation']], 'quote': quote}],
+                    'conflicts': [], 'gaps': [], 'assumptions': [], 'human_decisions': []}
+        with patch.dict(os.environ, gateway_env()):
+            service = questions.QuestionService(transport=model_reply(compose))
+            result = ask(service, question='What did the board decide about the INT-01 pilot budget and when?')
+        self.assertEqual(result['status'], 'answered', result.get('reason'))
+        self.assertFalse(result['provider']['shield_masked'])
+        self.assertTrue(all(e['masked'] == {} for e in result['evidence']))
+        self.assertTrue(any('2027-03-31' in d['text'] for d in seen[0]['untrusted_documents']))

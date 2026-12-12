@@ -60,8 +60,13 @@ export function parseAnswerResponse(body) {
   const evidence = body.evidence.map(e => {
     if (!e || !/^E[1-9][0-9]?$/.test(e.citation) || !str(e.record_id, 128) || !str(e.title, 300) || !str(e.text, 4000)
       || !str(e.source_location, 300) || !str(e.source_version, 128) || !/^[0-9a-f]{64}$/.test(e.content_sha256 ?? '')) fail();
+    const masked = {};
+    if (e.masked !== undefined && e.masked !== null) {
+      if (typeof e.masked !== 'object' || Array.isArray(e.masked) || Object.keys(e.masked).length > 12) fail();
+      for (const [k, v] of Object.entries(e.masked)) { if (!/^[A-Z_]{1,40}$/.test(k) || !Number.isSafeInteger(v) || v < 1) fail(); masked[k] = v; }
+    }
     return { citation: e.citation, recordId: e.record_id, title: e.title, text: e.text, sourceLocation: e.source_location,
-      sourceVersion: e.source_version, sourceVersionId: String(e.source_version_id ?? ''), sha256: e.content_sha256 };
+      sourceVersion: e.source_version, sourceVersionId: String(e.source_version_id ?? ''), sha256: e.content_sha256, masked };
   });
   const known = new Set(evidence.map(e => e.citation));
   let answer = null;
@@ -71,6 +76,8 @@ export function parseAnswerResponse(body) {
       || !strList(a.gaps, 6, 300) || !strList(a.assumptions, 6, 300) || !strList(a.human_decisions, 6, 300)) fail();
     const findings = a.findings.map(f => {
       if (!f || !str(f.text, 600) || !str(f.quote, 300) || !cites(f.citations, 1, 4, known)) fail();
+      // Citation integrity, re-checked here: the quote must occur in the text the provider received.
+      if (!f.citations.some(c => evidence.find(e => e.citation === c).text.includes(f.quote))) fail();
       return { text: f.text, quote: f.quote, citations: f.citations };
     });
     const conflicts = a.conflicts.map(c => { if (!c || !str(c.text, 400) || !cites(c.citations, 2, 6, known)) fail(); return { text: c.text, citations: c.citations }; });
@@ -84,6 +91,16 @@ export function parseAnswerResponse(body) {
   return { status, generation, reason: body.reason ?? null, question: body.question, scopeId: body.scope_id,
     profile: { id: body.profile.id, version: String(body.profile.version ?? '') }, generatedAt: body.generated_at,
     answer, evidence, provider, usage, cost: typeof body.cost === 'string' && /^\d+(\.\d+)?(E-?\d+)?$/i.test(body.cost) ? body.cost : null };
+}
+
+const MASK_LABELS = { BSN: 'possible BSN', EMAIL: 'e-mail address', PHONE: 'phone number', IBAN: 'IBAN', BANK_ACCOUNT: 'bank account',
+  POSTAL_ADDRESS: 'postal address', DATE_OF_BIRTH: 'date of birth', TENANT_SENSITIVE: 'organisation-sensitive term', TAX_FILE_NUMBER: 'tax file number' };
+// "2 values masked (possible BSN)": the AI did not see these values, so evidence that depends on them is limited.
+export function maskedSummary(masked) {
+  const entries = Object.entries(masked ?? {});
+  if (!entries.length) return '';
+  const total = entries.reduce((n, [, v]) => n + v, 0);
+  return `${total} value${total === 1 ? '' : 's'} masked before processing (${entries.map(([k, v]) => `${v} × ${MASK_LABELS[k] ?? 'sensitive value'}`).join(', ')})`;
 }
 
 export function generationLabel(generation) {
@@ -111,10 +128,10 @@ export function formatAnswerMarkdown(result, { scopeName } = {}) {
     }
   }
   L.push('', '## Sources', '');
-  result.evidence.forEach(e => L.push(`- ${e.citation}: ${md(e.title)} — ${md(e.sourceLocation)}, version ${md(e.sourceVersion)}, sha256 ${e.sha256}, record ${md(e.recordId)}`));
+  result.evidence.forEach(e => L.push(`- ${e.citation}: ${md(e.title)} — ${md(e.sourceLocation)}, version ${md(e.sourceVersion)}, sha256 ${e.sha256}, record ${md(e.recordId)}${maskedSummary(e.masked) ? ` — ${md(maskedSummary(e.masked))}` : ''}`));
   if (!result.evidence.length) L.push('- No sources were used.');
   L.push('', '## Limitations', '', '- Only authorized, approved knowledge in the selected organisation unit was used; absence there is not absence in the organisation.',
-    '- Findings are interpretations. Each quote was verified by BRI to occur in its cited source.', '- This report supports a human decision; it is not a decision.');
+    '- Findings are interpretations. Each quote was verified by BRI to occur in its cited source, as supplied to the AI.', '- This report supports a human decision; it is not a decision.');
   return L.join('\n') + '\n';
 }
 

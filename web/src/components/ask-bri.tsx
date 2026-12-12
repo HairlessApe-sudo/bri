@@ -4,7 +4,7 @@ import Link from 'next/link';
 import { useRef, useState, type FormEvent } from 'react';
 import { useRemote } from '@/components/data-state';
 import type { OrganizationStructure } from '@/lib/api';
-import { ANSWER_PROFILES, REASONS, answerReportJson, formatAnswerMarkdown, generationLabel, type AnswerResult } from '@/lib/ai-answers.mjs';
+import { ANSWER_PROFILES, REASONS, answerReportJson, formatAnswerMarkdown, generationLabel, type AnswerResult, maskedSummary } from '@/lib/ai-answers.mjs';
 import './ask-bri.css';
 
 type Mode = 'deterministic' | 'gateway' | 'off';
@@ -122,11 +122,12 @@ function AnswerView({ result, profileName, scopeName }: { result: AnswerResult; 
       {a.assumptions.length > 0 && <section className="ask-block"><h3>Assumptions</h3><ul>{a.assumptions.map((x, i) => <li key={i}>{x}</li>)}</ul></section>}
       {a.humanDecisions.length > 0 && <section className="ask-block ask-human"><h3>For a human to decide</h3><ul>{a.humanDecisions.map((x, i) => <li key={i}>{x}</li>)}</ul></section>}
     </div>}
-    {result.provider?.masked && <p className="ask-note" role="note">The Privacy Shield masked some values before processing. Quotes were verified against the masked text.</p>}
+    {result.provider?.masked && <p className="ask-note" role="note">The Privacy Shield masked some values before the AI saw them. The AI could not use those values, and quotes were verified against the text it actually received (shown under each source).</p>}
     {result.evidence.length > 0 && <section className="ask-block"><h3>Sources supplied to the answer</h3>
       <ul className="ask-evidence">{result.evidence.map(e => <li key={e.citation} id={`evidence-${e.citation}`}>
         <div><strong>{e.citation}</strong> {e.title}</div>
         <small>{e.sourceLocation} · version {e.sourceVersion} · sha256 {e.sha256.slice(0, 12)}…</small>
+        {maskedSummary(e.masked) && <small className="ask-masked">{maskedSummary(e.masked)}</small>}
         <details><summary>Text supplied</summary><p className="ask-evidence-text">{e.text}</p></details>
         <span className="ask-links"><Link href={`/knowledge/${encodeURIComponent(e.recordId)}`}>Open record</Link><Link href={`/sources/${encodeURIComponent(e.recordId)}`}>Source and provenance</Link></span>
       </li>)}</ul></section>}

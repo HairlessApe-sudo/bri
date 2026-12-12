@@ -65,3 +65,16 @@ test('Ask BRI never presents deterministic output as AI and keeps evidence inspe
   assert.match(ui, /This answer supports a human decision; it is not a decision\./);
   assert.doesNotMatch(ui, /dangerouslySetInnerHTML/);
 });
+
+test('DEMO-13: masked values are counted per source and quotes must occur in the supplied text', async () => {
+  const { parseAnswerResponse, maskedSummary, formatAnswerMarkdown } = await import('../src/lib/ai-answers.mjs');
+  const ev = { citation: 'E1', record_id: 'rec-1', title: 'NL-11', text: 'Contact [BSN_REDACTED] for the 2027-03-31 envelope.', source_location: 'nl-11.csv', source_version: 'v1', source_version_id: 'sv1', content_sha256: 'a'.repeat(64), masked: { BSN: 1 } };
+  const base = { question: 'Q?', scope_id: 's', generated_at: '2026-12-12T09:00:00Z', profile: { id: 'decision-support', version: '1.1.0' }, status: 'answered', generation: 'external-model', reason: null, evidence: [ev],
+    answer: { status: 'answered', summary: 'S', findings: [{ text: 'T', citations: ['E1'], quote: 'Contact [BSN_REDACTED] for the 2027-03-31' }], conflicts: [], gaps: [], assumptions: [], human_decisions: [] }, provider: { provider: 'p', model: 'm', shield_masked: true }, usage: null, cost: null };
+  const r = parseAnswerResponse(base);
+  assert.deepEqual(r.evidence[0].masked, { BSN: 1 });
+  assert.equal(maskedSummary(r.evidence[0].masked), '1 value masked before processing (1 × possible BSN)');
+  assert.match(formatAnswerMarkdown(r), /possible BSN/);
+  assert.throws(() => parseAnswerResponse({ ...base, answer: { ...base.answer, findings: [{ text: 'T', citations: ['E1'], quote: 'Contact 111222333' }] } }));
+  assert.throws(() => parseAnswerResponse({ ...base, evidence: [{ ...ev, masked: { bsn: 'x' } }] }));
+});
