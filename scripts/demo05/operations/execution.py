@@ -103,7 +103,7 @@ END $appointment$;
 # gate patch inside its own transaction, so an ingestion migration can never commit
 # an obsolete "two eligible administrators" gate. No-op before 0008 is installed.
 GOVERNANCE_GATE_PATCH = 'db/iam_changes/0008_governance_gate_patch.sql'
-GOVERNANCE_GATE_PATCH_SHA256 = '972147a2c62bc7fe6b66ec0c94e8820538ac8ea80c265b868bc8500d0d8c4878'
+GOVERNANCE_GATE_PATCH_SHA256 = '549f1b03d409e47971e0cb69868821433495b529e5d6b57179b64f53ad4b5528'
 
 
 def governance_gate_patch():

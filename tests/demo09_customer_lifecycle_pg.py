@@ -29,7 +29,10 @@ ROOT = Path(__file__).resolve().parents[1]
 ISSUER = 'https://bwqdyibvuecgthtatrtv.supabase.co/auth/v1'
 BINDING = os.environ.get('BRI_QUALIFY_AM7') == '1'
 PG17 = Path.home() / '.local/share/bri-tools/postgresql17/root/usr'
-AM7 = Path.home() / '.local/share/bri-dev-02-am15'
+# Original AM7 supplemental artifacts (not in git). BRI_AM7_REFERENCE_DIR replays them on the
+# default server too (faithful but non-binding); binding = PostgreSQL 17 + these artifacts.
+AM7 = Path(os.environ.get('BRI_AM7_REFERENCE_DIR', str(Path.home() / '.local/share/bri-dev-02-am15')))
+REAL_AM7 = BINDING or 'BRI_AM7_REFERENCE_DIR' in os.environ
 BIN = PG17 / 'lib/postgresql/17/bin' if BINDING else Path(os.environ.get('BRI_TEST_PG_BIN', '/usr/lib/postgresql/16/bin'))
 
 
@@ -86,8 +89,9 @@ def replay(cluster):
     migration = cluster.connect('bri_migrator')
     manifest = json.loads((ROOT / 'architecture/demo04-migration-manifest.json').read_text())
     prefix = manifest['baseline']
-    if BINDING:
-        assert migration.execute("SELECT current_setting('server_version_num')::int / 10000").fetchone() == (17,)
+    if REAL_AM7:
+        if BINDING:
+            assert migration.execute("SELECT current_setting('server_version_num')::int / 10000").fetchone() == (17,)
         for row in prefix:  # identical to Hermes's accepted PG17 AM7 replay (tests/demo09_iam_pg17.py)
             sql = ((AM7 if row.get('source') == 'supplemental-reference' else ROOT) / row['path']).read_bytes()
             assert hashlib.sha256(sql).hexdigest() == row['sha256'], row['path']
@@ -98,15 +102,19 @@ def replay(cluster):
                         migration.execute('UPDATE bri.schema_migrations SET checksum=%s WHERE version=%s AND checksum IS NULL', (prior['sha256'], prior['version']))
                     migration.execute('INSERT INTO bri.schema_migrations(version,checksum) VALUES (%s,%s)', (row['version'], row['sha256']))
         assert migration.execute('SELECT bri.am7_prefix_matches(true)').fetchone() == (True,)
-        print('PASS binding prefix: PostgreSQL 17 + exact AM7 supplemental artifacts (%d files)' % len(prefix))
-    for row in ([] if BINDING else prefix):
+        if BINDING:
+            print('PASS binding prefix: PostgreSQL 17 + exact AM7 supplemental artifacts (%d files)' % len(prefix))
+        else:
+            print('NOTE non-binding: original AM7 artifacts on PostgreSQL %s' %
+                  migration.execute("SELECT current_setting('server_version')").fetchone()[0])
+    for row in ([] if REAL_AM7 else prefix):
         if row.get('source') == 'supplemental-reference':
             continue
         sql = (ROOT / row['path']).read_bytes()
         assert hashlib.sha256(sql).hexdigest() == row['sha256'], row['path']
         with migration.transaction():
             migration.execute(sql.decode(), prepare=False)
-    if not BINDING:
+    if not REAL_AM7:
         migration.execute("CREATE FUNCTION bri.am7_prefix_matches(boolean) RETURNS boolean LANGUAGE sql AS 'SELECT true'; "
                       "CREATE TABLE bri.am7_permit(id int); CREATE TABLE bri.am7_consumed(operation text); "
                       "REVOKE ALL ON FUNCTION bri.am7_prefix_matches(boolean) FROM PUBLIC; "
@@ -320,6 +328,8 @@ def qualify():
         expect_error(dedicated, create, args('tenant-after-revoke', s=sid), '42501'); checks.append('revoked platform session denied')
         checks += qualify_api(cluster, owner, platform_uid, actor)
         checks += provider_edge(owner, migration)
+        if REAL_AM7:
+            checks += am7_recognition(migration)
         for line in checks:
             print('PASS', line)
         print(f'Customer lifecycle qualification passed ({len(checks)} checks)')
@@ -422,6 +432,42 @@ def suspension_and_recovery(owner, migration, dedicated, app, platform_uid, acto
     assert gated == (2,)
     checks.append('0008 re-run is idempotent; readback: no count gate on ordinary work, activation/minimum guards kept')
     return checks
+
+
+AM7_BODIES = {
+    'bri.am7_noordlicht(jsonb,timestamptz)': 'd6e7e1bc7047183d2fab525fd63ee5f7c7296d3e6ebe1ca0d85316cf059d9667',
+    'bri.am7_admin_execute(uuid,jsonb)': '4b32e68791523fa4b88c0efeda78e6f71fe23a66f8763aaf6b7712d968ff066c',
+    'bri.read_am7_noordlicht_status(uuid,uuid,text,uuid)': 'c847eff86188caa41fbc999785e8fbdefcb730a081f271e73aa8a3307fd91b91',
+}
+
+
+def am7_recognition(migration):
+    """0008 recognises the original AM7 functions only by exact body and restricted EXECUTE."""
+    readback = (ROOT / 'db/iam_changes/0008_administrator_suspension_recovery_readback.sql').read_text()
+    patch = (ROOT / 'db/iam_changes/0008_governance_gate_patch.sql').read_text()
+    for signature, digest in AM7_BODIES.items():
+        found = migration.execute("SELECT encode(sha256(convert_to(prosrc,'UTF8')),'hex') FROM pg_proc WHERE oid=to_regprocedure(%s)",
+                                  (signature,)).fetchone()
+        assert found == (digest,), (signature, found)  # unchanged by the 0008 patch
+    modified = migration.execute("SELECT pg_get_functiondef(to_regprocedure('bri.read_am7_noordlicht_status(uuid,uuid,text,uuid)'))").fetchone()[0]
+    assert "'meets-floor'" in modified
+    variants = (modified.replace("'meets-floor'", "'meets-floor' ", 1),
+                'GRANT EXECUTE ON FUNCTION bri.am7_admin_execute(uuid,jsonb) TO bri_app',
+                'GRANT EXECUTE ON FUNCTION bri.am7_noordlicht(jsonb,timestamptz) TO PUBLIC')
+    for variant in variants:
+        for sql in (readback, patch):
+            migration.execute('BEGIN')
+            try:
+                migration.execute(variant)
+                try:
+                    migration.execute(sql, prepare=False)
+                    raise AssertionError(f'accepted modified AM7 state: {variant[:60]}')
+                except psycopg.errors.RaiseException:
+                    pass
+            finally:
+                migration.execute('ROLLBACK')
+    return ['original AM7 Noordlicht functions recognised by exact body hash; bodies unchanged by 0008',
+            'changed AM7 body, or EXECUTE granted to bri_app/PUBLIC, is rejected by the 0008 scan and readback']
 
 
 def provider_edge(owner, migration):

@@ -173,3 +173,50 @@ variable references it; Railway `bri-app` has no variable or private-network ref
 none parser-related); the only mention is the historical note in `deploy/BRI-BRSTUDIOS-DEPLOYMENT.md` that it
 was left untouched. The Railway project `black-raven-parser` is still listed in the workspace (the service was
 removed). No BRI functionality is affected.
+
+## 8. Binding run of 0c3e6d5: 0008 diagnosis and correction
+
+**Accepted from the 13:32 log (unchanged files, still valid):** recovery evidence; PG17 AM7 baseline (33 files,
+checksums equal); amended IAM manifest `4323a11e…`; provider-grant compatibility; preparation and directory checks
+(0003/0004, harness `tests/demo09_iam_pg17.py` unchanged since).
+
+**Diagnosis.** 0008's fail-closed scan rejects any `bri` function that mentions both `governance_eligible` and
+`min_emergency_admins` unless it is a patched `count >= minimum` gate or on its reviewed list. With the original
+AM7 artifacts (SHA-256 verified against the baseline manifest; no credentials inside), three functions hit it —
+none matches the `>=` gate pattern, so the patch cannot rewrite them:
+
+| Function | Origin | Behaviour | EXECUTE |
+|---|---|---|---|
+| `bri.am7_noordlicht(jsonb, timestamptz)` (invoker) | AM7 0044 | one-off Noordlicht activation / recovery bootstrap: requires policy minimum = 2 and **exactly two** eligible accounts before activation | revoked from PUBLIC and `bri_app` (owner/migrator only) |
+| `bri.am7_admin_execute(uuid, jsonb)` (definer) | AM7 0045 | single-use, Owner-permit administrator withdraw/replace/grant for Noordlicht; after replace/grant asserts exactly two eligible; **withdrawal has no count condition** | revoked from PUBLIC and `bri_app`; needs an `am7_permit` row and the retired executor login |
+| `bri.read_am7_noordlicht_status(uuid, uuid, text, uuid)` (definer, STABLE) | AM7 0047 | platform-admin read-only aggregate: `meets-floor` / `below-floor` | `bri_app` (read-only, no authority) |
+
+None gates suspension, revocation or an ordinary customer operation: the first is an activation precondition
+(same category as the reviewed `guard_client_activation`), the second is an Owner-permit tool whose withdrawal path
+is count-free and whose grant/replace result check is stricter (fail-closed), the third has no authorization
+effect. The PG16 substitutes (stub `am7_prefix_matches`, no 0044–0047) did not contain them, which is why only the
+binding run found it.
+
+**Correction (no historical migration changed, scan kept).** In the 0008 scan, its byte-identical gate patch and
+the 0008 readback, these three are exempt only when **both** the exact signature and the exact SHA-256 of the
+stored body equal the accepted AM7 definitions, and the two executors remain non-executable by `bri_app`/PUBLIC.
+Any changed body, new grant, other function or new gate still stops the migration. Bodies are verified unchanged
+after 0008. Security effect: no privilege, gate or path is added or relaxed; the AM7 tools keep their stricter
+two-administrator conditions; the governed 0005–0008 lifecycle remains the only route for degraded operation,
+suspension and recovery. Recommended later (not now): retire the AM7 Noordlicht tooling once the governed lifecycle
+is live.
+
+**Fidelity.** The harnesses accept `BRI_AM7_REFERENCE_DIR` and then replay the original AM7 artifacts on any
+server (non-binding, labelled `NOTE non-binding`); binding remains PostgreSQL 17 + the same artifacts. Claude keeps a
+private, uncommitted copy, so AM7-faithful runs no longer need the Owner. On PG16 with the original AM7: lifecycle
+64 checks (incl. AM7 recognition and 4 rejected variants), pool 8, 0009 16, AI controls 10 — all pass (non-binding).
+
+**Changed files:** `db/iam_changes/0008_administrator_suspension_recovery.sql`, `…_readback.sql`,
+`0008_governance_gate_patch.sql` (byte-identical gate), `scripts/demo05/operations/execution.py` (gate pin
+`549f1b03…`), `tests/demo09_customer_lifecycle_pg.py`, `scripts/demo09/owner_qualification.sh` (optional reuse of
+accepted recovery evidence).
+
+**Digests:** IAM manifest `4323a11ec9a5dfedb1d28dc857454deddfb6fd118d50db78f1bfb2af30ec3644` (unchanged);
+core 0005–0008 `b9663fbfc19584a109c226fbfdf0652d15e77351575d94f0532a566c420f532e`
+(0008 `b443710c…`, 0008 readback `434947d2…`); 0009 `2dcc946a511c49b2e1692f2b2dd6a1701adcd742e28170f91f6ecc8d29b65a96`
+(unchanged); AI controls `92cb609c852cb4c1feea19b5bb45edceb184e6c05bcc7e9775826c02586b80c1`.
