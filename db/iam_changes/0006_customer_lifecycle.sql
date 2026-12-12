@@ -236,7 +236,9 @@ BEGIN
  OR EXISTS (SELECT FROM unnest(allowed) f WHERE has_function_privilege('bri_app',f,'EXECUTE') OR NOT has_function_privilege(admin_role,f,'EXECUTE'))
  OR has_function_privilege('bri_app','bri.customer_lifecycle_actor(uuid,uuid,text,timestamptz)'::regprocedure,'EXECUTE')
  OR has_function_privilege(admin_role,'bri.customer_lifecycle_actor(uuid,uuid,text,timestamptz)'::regprocedure,'EXECUTE')
- OR EXISTS (SELECT FROM pg_auth_members WHERE member=admin_role::regrole OR roleid=admin_role::regrole)
+ OR EXISTS (SELECT FROM pg_auth_members m WHERE (m.member=admin_role::regrole OR m.roleid=admin_role::regrole)
+   -- Only the provider-managed creator edge is allowed (see docs/demo14-provider-role-edge.md).
+   AND NOT coalesce(m.roleid=admin_role::regrole AND m.member=(SELECT oid FROM pg_roles WHERE rolname='postgres') AND m.grantor=(SELECT oid FROM pg_roles WHERE rolname='supabase_admin') AND m.admin_option AND NOT m.inherit_option AND NOT m.set_option,false))
  OR EXISTS (SELECT FROM pg_roles WHERE rolname=admin_role AND
     (NOT rolcanlogin OR rolinherit OR rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls))
  OR EXISTS (SELECT FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace

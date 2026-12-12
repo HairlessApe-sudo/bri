@@ -33,6 +33,10 @@ AM7 = Path.home() / '.local/share/bri-dev-02-am15'
 BIN = PG17 / 'lib/postgresql/17/bin' if BINDING else Path(os.environ.get('BRI_TEST_PG_BIN', '/usr/lib/postgresql/16/bin'))
 
 
+PROVIDER_EDGES = ('; '.join(f'GRANT {r} TO postgres WITH ADMIN TRUE, INHERIT FALSE, SET FALSE'
+                             for r in ('bri_app', 'bri_migrator', 'bri_customer_admin_api')))
+
+
 class Cluster:
     def __enter__(self):
         self.tmp = tempfile.mkdtemp(prefix='bri-lifecycle-pg-')
@@ -42,8 +46,12 @@ class Cluster:
             os.chmod(self.tmp, 0o700)
             shutil.chown(self.tmp, 'postgres')
         extra = ['-L', str(PG17 / 'share/postgresql/17')] if BINDING else []
-        self._run('initdb', '-D', str(self.data), *extra, '--no-locale', '-E', 'UTF8', '-U', 'postgres', '-A', 'trust')
+        # Hosted model: the bootstrap superuser is supabase_admin, so a membership granted by the
+        # platform appears with grantor supabase_admin, exactly like the hosted provider edge.
+        self._run('initdb', '-D', str(self.data), *extra, '--no-locale', '-E', 'UTF8', '-U', 'supabase_admin', '-A', 'trust')
         self._run('pg_ctl', '-D', str(self.data), '-l', f'{self.tmp}/log', '-o', f"-k {self.tmp} -c listen_addresses=''", '-w', 'start')
+        with psycopg.connect(host=self.tmp, dbname='postgres', user='supabase_admin', autocommit=True) as bootstrap:
+            bootstrap.execute('CREATE ROLE postgres SUPERUSER LOGIN')
         return self
 
     def _run(self, name, *args):
@@ -66,10 +74,12 @@ class Cluster:
 
 def replay(cluster):
     setup = cluster.connect('postgres')
-    setup.execute('CREATE ROLE supabase_admin NOLOGIN; CREATE ROLE anon NOLOGIN; CREATE ROLE authenticated NOLOGIN; '
+    setup.execute('CREATE ROLE anon NOLOGIN; CREATE ROLE authenticated NOLOGIN; '
                   'CREATE ROLE service_role NOLOGIN; CREATE ROLE bri_app LOGIN NOINHERIT; CREATE ROLE bri_migrator LOGIN NOINHERIT; '
                   'CREATE ROLE bri_customer_admin_api LOGIN NOINHERIT; CREATE SCHEMA bri AUTHORIZATION bri_migrator; '
                   'CREATE SCHEMA auth AUTHORIZATION supabase_admin; GRANT USAGE ON SCHEMA bri TO bri_app')
+    # Provider-managed creator edges as on hosted Supabase (ADMIN only, no INHERIT/SET, grantor supabase_admin).
+    setup.execute(PROVIDER_EDGES)
     setup.execute('CREATE TABLE auth.users(id uuid PRIMARY KEY,email text,email_confirmed_at timestamptz,raw_app_meta_data jsonb,'
                   'is_anonymous boolean,deleted_at timestamptz,banned_until timestamptz); REVOKE ALL ON SCHEMA auth FROM PUBLIC; '
                   'REVOKE ALL ON TABLE auth.users FROM PUBLIC')
@@ -104,7 +114,7 @@ def replay(cluster):
     sys.path[:0] = [str(ROOT), str(ROOT / 'src')]
     from scripts.demo07.bootstrap import package
     from scripts.demo08.customer_iam_install import artifacts, install, manifest as iam_manifest
-    assert iam_manifest(artifacts())['sha256'] == 'b7dd838903d9668b2e04888c04ff0bcaef695ac04063a46fe2dd319f8012354c'
+    assert iam_manifest(artifacts())['sha256'] == '4323a11ec9a5dfedb1d28dc857454deddfb6fd118d50db78f1bfb2af30ec3644'
     owner = cluster.connect('postgres')
     folder = ROOT / 'db/iam_changes'
     owner.execute((folder / '0001_owner_identity_reader.sql').read_text(), prepare=False)
@@ -309,6 +319,7 @@ def qualify():
         owner.execute('UPDATE bri.auth_sessions SET revoked_at=clock_timestamp() WHERE session_id=%s', (sid,))
         expect_error(dedicated, create, args('tenant-after-revoke', s=sid), '42501'); checks.append('revoked platform session denied')
         checks += qualify_api(cluster, owner, platform_uid, actor)
+        checks += provider_edge(owner, migration)
         for line in checks:
             print('PASS', line)
         print(f'Customer lifecycle qualification passed ({len(checks)} checks)')
@@ -411,6 +422,40 @@ def suspension_and_recovery(owner, migration, dedicated, app, platform_uid, acto
     assert gated == (2,)
     checks.append('0008 re-run is idempotent; readback: no count gate on ordinary work, activation/minimum guards kept')
     return checks
+
+
+def provider_edge(owner, migration):
+    """The exact provider creator edge is accepted; any other membership still fails every readback."""
+    # The 0004 guard and the 0004/0006 readbacks ran during replay with the edge present; their
+    # function lists end at their own stage, so only the final (0008) readback is re-run here.
+    # All five predicates are byte-identical (tests/test_demo14_provider_edge.py).
+    readbacks = [ROOT / 'db/iam_changes/0008_administrator_suspension_recovery_readback.sql']
+    edge = owner.execute("SELECT g.rolname, a.admin_option, a.inherit_option, a.set_option FROM pg_auth_members a "
+                         "JOIN pg_roles r ON r.oid=a.roleid JOIN pg_roles m ON m.oid=a.member JOIN pg_roles g ON g.oid=a.grantor "
+                         "WHERE r.rolname='bri_customer_admin_api'").fetchall()
+    assert edge == [('supabase_admin', True, False, False)], edge
+    for path in readbacks:
+        migration.execute(path.read_text(), prepare=False)
+    variants = (
+        'GRANT bri_customer_admin_api TO postgres WITH INHERIT TRUE',
+        'GRANT bri_customer_admin_api TO postgres WITH SET TRUE',
+        'CREATE ROLE edge_probe NOLOGIN; GRANT bri_customer_admin_api TO edge_probe WITH INHERIT FALSE, SET FALSE',
+        'CREATE ROLE edge_probe NOLOGIN; GRANT edge_probe TO bri_customer_admin_api WITH INHERIT FALSE, SET FALSE',
+    )
+    for variant in variants:
+        for path in readbacks:
+            owner.execute('BEGIN')
+            try:
+                owner.execute(variant)
+                try:
+                    owner.execute(path.read_text(), prepare=False)
+                    raise AssertionError(f'{path.name} accepted: {variant}')
+                except psycopg.errors.RaiseException:
+                    pass
+            finally:
+                owner.execute('ROLLBACK')
+    return ['provider creator edge (ADMIN only, grantor supabase_admin) accepted by 0004 install guard and 0004/0006/0008 readbacks',
+            f'any other membership on the customer administration login rejected ({len(variants)} variants, final readback)']
 
 
 def qualify_api(cluster, owner, platform_uid, actor):

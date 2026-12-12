@@ -4,7 +4,7 @@ import Link from 'next/link';
 import { useRef, useState, type FormEvent } from 'react';
 import { useRemote } from '@/components/data-state';
 import type { OrganizationStructure } from '@/lib/api';
-import { ANSWER_PROFILES, REASONS, answerReportJson, formatAnswerMarkdown, generationLabel, type AnswerResult, maskedSummary } from '@/lib/ai-answers.mjs';
+import { ANSWER_PROFILES, REASONS, answerReportJson, formatAnswerMarkdown, generationLabel, type AnswerResult, maskedSummary, isAiOff } from '@/lib/ai-answers.mjs';
 import './ask-bri.css';
 
 type Mode = 'deterministic' | 'gateway' | 'off';
@@ -103,13 +103,14 @@ function AnswerView({ result, profileName, scopeName }: { result: AnswerResult; 
   const stem = `bri-${result.profile.id}-report-${result.generatedAt.slice(0, 10)}`;
   return <div className="ask-result" aria-live="polite">
     <div className="ask-meta">
-      <span className={`ask-badge ask-badge-${result.generation}`}>{generationLabel(result.generation)}</span>
+      {a && <span className={`ask-badge ask-badge-${result.generation}`}>{generationLabel(result.generation)}</span>}
       <span>{profileName} v{result.profile.version}</span><span>{scopeName ?? result.scopeId}</span>
       <time dateTime={result.generatedAt}>{new Date(result.generatedAt).toLocaleString('en-GB', { timeZone: 'Europe/Amsterdam' })}</time>
-      {result.provider?.model && <span>Model: {result.provider.model}</span>}
+      {result.provider?.service && <span>{result.provider.service}{result.provider.configVersion ? ` · configuration ${result.provider.configVersion}` : ''}</span>}
       {result.usage && <span>{(result.usage.inputBytes / 1024).toFixed(1)} KB in · {(result.usage.outputBytes / 1024).toFixed(1)} KB out{result.cost ? ` · est. €${Number(result.cost).toFixed(4)}` : ''}</span>}
     </div>
-    {result.status === 'abstained' && <div className="ask-outcome ask-outcome-warning" role="alert"><strong>No answer shown.</strong> {reason}</div>}
+    {result.status === 'abstained' && isAiOff(result.reason) && <div className="ask-outcome ask-outcome-neutral" role="status"><strong>AI is turned off.</strong> {reason}</div>}
+    {result.status === 'abstained' && !isAiOff(result.reason) && <div className="ask-outcome ask-outcome-warning" role="alert"><strong>{result.reason === 'ai_unavailable' ? 'AI unavailable.' : 'No answer shown.'}</strong> {reason}</div>}
     {result.status === 'insufficient_evidence' && <div className="ask-outcome ask-outcome-neutral" role="status"><strong>Insufficient evidence.</strong> {a?.summary ?? reason}</div>}
     {a && result.status === 'answered' && <>
       <section className="ask-block ask-interpretation"><h3>Answer <small>{result.generation === 'external-model' ? 'AI interpretation of the cited evidence' : 'deterministic quotes, no interpretation'}</small></h3><p>{a.summary}</p></section>
@@ -131,10 +132,10 @@ function AnswerView({ result, profileName, scopeName }: { result: AnswerResult; 
         <details><summary>Text supplied</summary><p className="ask-evidence-text">{e.text}</p></details>
         <span className="ask-links"><Link href={`/knowledge/${encodeURIComponent(e.recordId)}`}>Open record</Link><Link href={`/sources/${encodeURIComponent(e.recordId)}`}>Source and provenance</Link></span>
       </li>)}</ul></section>}
-    <div className="ask-exports">
+    {!isAiOff(result.reason) && <div className="ask-exports">
       <button type="button" className="ask-export" onClick={() => download(`${stem}.md`, 'text/markdown;charset=utf-8', formatAnswerMarkdown(result, { scopeName }))}>Export report (Markdown)</button>
       <button type="button" className="ask-export" onClick={() => download(`${stem}.json`, 'application/json', JSON.stringify(answerReportJson(result), null, 2))}>Export report (JSON)</button>
-    </div>
+    </div>}
     <p className="ask-note">This answer supports a human decision; it is not a decision. Only authorized, approved knowledge in the selected unit was used.</p>
   </div>;
 }

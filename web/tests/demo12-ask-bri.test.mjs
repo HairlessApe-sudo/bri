@@ -12,7 +12,7 @@ const response = (over = {}) => ({
     conflicts: [{ text: 'Levels differ.', citations: ['E1', 'E2'] }], gaps: ['No PO.'], assumptions: ['Excl. VAT.'], human_decisions: ['Director decides.'] },
   evidence: [{ citation: 'E1', record_id: 'rec-1', title: 'NL-11', text: 'EUR 90000 envelope', source_location: 'nl-11.csv lines 2-4', source_version: 'v1', source_version_id: 'sv1', content_sha256: sha },
     { citation: 'E2', record_id: 'rec-2', title: 'NL-05', text: 'Board reserved EUR 90000', source_location: 'nl-05.csv', source_version: 'v1', source_version_id: 'sv2', content_sha256: sha }],
-  usage: { input_bytes: 2048, output_bytes: 512 }, cost: '0.0041', provider: { provider: 'gateway', model: 'provider/model-x', generation: 'external-model', shield_masked: false }, ...over });
+  usage: { input_bytes: 2048, output_bytes: 512 }, cost: '0.0041', provider: { service: 'BRI AI', config_version: 'bri-ai-test-1', generation: 'external-model', shield_masked: false }, ...over });
 
 test('question input is strict', () => {
   assert.deepEqual(parseQuestion({ question: '  Which budget?  ', scope_node_id: 'org-noordlicht-policy', profile_id: 'decision-support' }),
@@ -25,7 +25,7 @@ test('question input is strict', () => {
 test('responses are accepted only when citations resolve to supplied evidence', () => {
   const ok = parseAnswerResponse(response());
   assert.equal(ok.answer.findings[0].citations[0], 'E1');
-  assert.equal(ok.provider.model, 'provider/model-x');
+  assert.equal(ok.provider.service, 'BRI AI');
   for (const broken of [
     response({ answer: { ...response().answer, findings: [{ text: 't', citations: ['E9'], quote: 'q' }] } }),
     response({ answer: { ...response().answer, conflicts: [{ text: 'c', citations: ['E1'] }] } }),
@@ -77,4 +77,21 @@ test('DEMO-13: masked values are counted per source and quotes must occur in the
   assert.match(formatAnswerMarkdown(r), /possible BSN/);
   assert.throws(() => parseAnswerResponse({ ...base, answer: { ...base.answer, findings: [{ text: 'T', citations: ['E1'], quote: 'Contact 111222333' }] } }));
   assert.throws(() => parseAnswerResponse({ ...base, evidence: [{ ...ev, masked: { bsn: 'x' } }] }));
+});
+
+test('DEMO-14: users see BRI AI and its configuration, never the provider or model; AI off is not an error', async () => {
+  const { parseAnswerResponse, formatAnswerMarkdown, isAiOff, REASONS } = await import('../src/lib/ai-answers.mjs');
+  const ev = { citation: 'E1', record_id: 'rec-1', title: 'NL-11', text: 'Budget EUR 90000.', source_location: 'nl-11.csv', source_version: 'v1', source_version_id: 'sv1', content_sha256: 'a'.repeat(64) };
+  const body = { question: 'Q?', scope_id: 's', generated_at: '2026-12-12T09:00:00Z', profile: { id: 'decision-support', version: '1.1.0' }, status: 'answered', generation: 'external-model', reason: null, evidence: [ev],
+    answer: { status: 'answered', summary: 'S', findings: [{ text: 'T', citations: ['E1'], quote: 'Budget EUR 90000' }], conflicts: [], gaps: [], assumptions: [], human_decisions: [] },
+    provider: { service: 'BRI AI', config_version: 'bri-ai-2026-12', generation: 'external-model', shield_masked: false, provider: 'openai', model: 'secret-model' }, usage: null, cost: '0.0032' };
+  const r = parseAnswerResponse(body);
+  assert.deepEqual(r.provider, { service: 'BRI AI', configVersion: 'bri-ai-2026-12', masked: false });
+  const md = formatAnswerMarkdown(r);
+  assert.match(md, /BRI AI, configuration bri\\-ai\\-2026\\-12/);
+  assert.doesNotMatch(md + JSON.stringify(r), /secret-model|openai/);
+  assert.equal(isAiOff('ai_disabled'), true);
+  assert.equal(isAiOff('ai_unavailable'), false);
+  assert.match(REASONS.ai_disabled, /turned off for your organisation/);
+  assert.match(REASONS.custom_ai_unavailable, /does not switch to BRI AI/);
 });

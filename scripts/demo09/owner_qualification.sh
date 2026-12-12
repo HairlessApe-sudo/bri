@@ -8,7 +8,7 @@ PY="${PYTHON:-python3}"
 export PYTHONPATH=.:src:tests
 echo '== 1/4 recovery evidence (read-only)';      "$PY" -m scripts.demo09.verify_recovery_evidence "$EVIDENCE"
 echo '== 2/4 accepted PG17 AM7 + IAM manifest';    "$PY" -m tests.demo09_iam_pg17
-echo '== 3/4 PG17 AM7 + directory + lifecycle + governance (0005/0006/0007)'
+echo '== 3/4 PG17 AM7 + directory + lifecycle + governance + suspension/recovery (0005/0006/0007/0008)'
 BRI_QUALIFY_AM7=1 "$PY" -m tests.demo09_customer_lifecycle_pg
 echo '== 4/4 pooled runtime on PG17'
 BRI_QUALIFY_AM7=1 "$PY" -m tests.demo09_pool_pg

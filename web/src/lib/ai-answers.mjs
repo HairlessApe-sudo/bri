@@ -15,7 +15,11 @@ export const REASONS = Object.freeze({
   invalid_output: 'The generated answer did not meet BRI’s evidence rules (for example a quote that is not in the cited source), so it was withheld.',
   provider_abstained: 'The answer service declined to answer from this evidence.',
   egress_not_approved: 'External AI processing is not approved in this environment.',
-  daily_budget_reached: 'The daily AI budget for this environment has been reached.',
+  daily_budget_reached: 'The daily AI budget has been reached. Try again tomorrow.',
+  monthly_budget_reached: 'The monthly AI budget has been reached.',
+  ai_disabled: 'AI is turned off for your organisation. Knowledge search, records, sources and the deterministic evidence briefs remain available.',
+  ai_unavailable: 'BRI AI is temporarily unavailable. Nothing was sent. Knowledge search and the deterministic evidence briefs remain available.',
+  custom_ai_unavailable: 'Your organisation is set to use its own AI configuration, which is not available yet. BRI does not switch to BRI AI on your organisation’s behalf.',
   cost_limit: 'The question would exceed the per-question cost limit.',
   input_limit: 'The relevant evidence is too large for one question. Narrow the question or the organisation unit.',
   output_limit: 'The generated answer was too long and was withheld.',
@@ -84,8 +88,10 @@ export function parseAnswerResponse(body) {
     answer = { status: a.status, summary: a.summary, findings, conflicts, gaps: a.gaps, assumptions: a.assumptions, humanDecisions: a.human_decisions };
   }
   if (status === 'answered' && (!answer || !answer.findings.length)) fail();
+  // Users see the service (BRI AI) and its configuration version; provider and model stay in the restricted audit.
   const provider = body.provider && typeof body.provider === 'object'
-    ? { provider: String(body.provider.provider ?? ''), model: String(body.provider.model ?? ''), masked: body.provider.shield_masked === true } : null;
+    ? { service: str(body.provider.service, 64) ? body.provider.service : '', configVersion: str(body.provider.config_version, 64) ? body.provider.config_version : '',
+        masked: body.provider.shield_masked === true } : null;
   const usage = body.usage && Number.isSafeInteger(body.usage.input_bytes) && Number.isSafeInteger(body.usage.output_bytes)
     ? { inputBytes: body.usage.input_bytes, outputBytes: body.usage.output_bytes } : null;
   return { status, generation, reason: body.reason ?? null, question: body.question, scopeId: body.scope_id,
@@ -103,6 +109,11 @@ export function maskedSummary(masked) {
   return `${total} value${total === 1 ? '' : 's'} masked before processing (${entries.map(([k, v]) => `${v} × ${MASK_LABELS[k] ?? 'sensitive value'}`).join(', ')})`;
 }
 
+// AI switched off by policy (organisation or platform) is not an error and is shown differently.
+export function isAiOff(reason) {
+  return reason === 'ai_disabled' || reason === 'custom_ai_unavailable';
+}
+
 export function generationLabel(generation) {
   return generation === 'external-model' ? 'AI-generated interpretation' : 'Deterministic test response — not AI';
 }
@@ -113,7 +124,7 @@ export function formatAnswerMarkdown(result, { scopeName } = {}) {
   const profile = ANSWER_PROFILES.find(p => p.id === result.profile.id);
   const L = [`# ${md(profile.name)} report`, '', `- Question: ${md(result.question)}`, `- Organisation unit: ${md(scopeName ?? result.scopeId)}`,
     `- Intelligence profile: ${md(profile.name)} v${md(result.profile.version)}`, `- Generated: ${md(result.generatedAt)}`,
-    `- Method: ${md(generationLabel(result.generation))}${result.provider?.model ? ` (${md(result.provider.model)})` : ''}`, ''];
+    `- Method: ${md(generationLabel(result.generation))}${result.provider?.service ? ` (${md(result.provider.service)}${result.provider.configVersion ? `, configuration ${md(result.provider.configVersion)}` : ''})` : ''}`, ''];
   if (!result.answer) {
     L.push('## Outcome', '', md(REASONS[result.reason] ?? 'No answer was produced.'), '');
   } else {

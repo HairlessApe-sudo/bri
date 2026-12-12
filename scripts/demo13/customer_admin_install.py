@@ -8,6 +8,7 @@ BRI_MIGRATION_ROLE_DATABASE_URL for bri_migrator); they are never printed or log
   preflight                       read-only checks of the exact hosted state (no writes)
   install --approve-install D     core 0003-0008 in the qualified order; D = core digest
   install-insight --approve-install D   optional 0009 after core; D = insight digest
+  install-ai-controls --approve-install D   AI Gateway controls (db/ai_changes/0001) after core
 
 The order and transaction boundaries are exactly those of the binding qualification
 (tests/demo09_customer_lifecycle_pg.replay and tests/demo11_platform_insight_pg).
@@ -36,7 +37,11 @@ CORE = (('0005_customer_directory.sql', 'apply'),
         ('0008_administrator_suspension_recovery.sql', 'apply'),
         ('0008_administrator_suspension_recovery_readback.sql', 'readback'))
 INSIGHT = (('0009_platform_customer_insight.sql', 'apply'), ('0009_platform_customer_insight_readback.sql', 'readback'))
-ACCEPTED_IAM_MANIFEST = 'b7dd838903d9668b2e04888c04ff0bcaef695ac04063a46fe2dd319f8012354c'
+# AI Gateway controls (db/ai_changes); separate, needed only before paid inference.
+AI_CONTROLS = (('../ai_changes/0001_ai_gateway_controls.sql', 'apply'),
+               ('0008_administrator_suspension_recovery_readback.sql', 'readback'))
+# DEMO-14 amendment of b7dd8389…: accepts only the provider-managed creator edge on the login.
+ACCEPTED_IAM_MANIFEST = '4323a11ec9a5dfedb1d28dc857454deddfb6fd118d50db78f1bfb2af30ec3644'
 PROBES = {
     '0003': "to_regprocedure('bri_iam_owner.customer_identity_matches(uuid,text)') IS NOT NULL",
     '0004': "to_regprocedure('bri.prepare_initial_customer_admins(text,uuid,uuid,text,timestamptz,uuid,text,uuid,text,uuid)') IS NOT NULL",
@@ -63,7 +68,10 @@ def restricted_login_ok(owner):
     return owner.execute(
         "SELECT EXISTS(SELECT FROM pg_roles r WHERE rolname='bri_customer_admin_api' AND rolcanlogin "
         "AND NOT (rolsuper OR rolinherit OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls) "
-        "AND NOT EXISTS(SELECT FROM pg_auth_members WHERE member=r.oid OR roleid=r.oid))").fetchone()[0]
+        "AND NOT EXISTS(SELECT FROM pg_auth_members m WHERE (m.member=r.oid OR m.roleid=r.oid) "
+        "AND NOT coalesce(m.roleid=r.oid AND m.member=(SELECT oid FROM pg_roles WHERE rolname='postgres') "
+        "AND m.grantor=(SELECT oid FROM pg_roles WHERE rolname='supabase_admin') "
+        "AND m.admin_option AND NOT m.inherit_option AND NOT m.set_option,false)))").fetchone()[0]
 
 
 def preflight(owner, migrator):
@@ -85,7 +93,11 @@ def preflight(owner, migrator):
         plan = 'core already installed'
     else:
         raise RuntimeError(f'Partial installation {found}: reconcile, do not install')
-    return {'state': found, 'plan': plan}
+    # Existing customers (ids only), so the onboarding roster never duplicates a tenant.
+    tenants = [row[0] for row in owner.execute(
+        "SELECT tenant_id FROM bri.tenants WHERE tenant_id IN ('tenant-synth-noordlicht','tenant-brs') "
+        "OR tenant_id LIKE 'tenant-%' ORDER BY tenant_id LIMIT 50").fetchall()]
+    return {'state': found, 'plan': plan, 'existing_tenants': tenants}
 
 
 def apply(migrator, steps):
@@ -103,17 +115,19 @@ def main():
     modes = parser.add_subparsers(dest='mode', required=True)
     modes.add_parser('package')
     modes.add_parser('preflight')
-    for name in ('install', 'install-insight'):
+    for name in ('install', 'install-insight', 'install-ai-controls'):
         modes.add_parser(name).add_argument('--approve-install', required=True)
     args = parser.parse_args()
-    core, insight = manifest(CORE), manifest(INSIGHT)
+    core, insight, ai = manifest(CORE), manifest(INSIGHT), manifest(AI_CONTROLS)
     if args.mode == 'package':
-        print(json.dumps({'accepted_iam_manifest': ACCEPTED_IAM_MANIFEST, 'core': core, 'insight_0009': insight}, indent=2))
+        print(json.dumps({'accepted_iam_manifest': ACCEPTED_IAM_MANIFEST, 'core': core, 'insight_0009': insight,
+                          'ai_gateway_controls': ai}, indent=2))
         return 0
     if any(n.startswith('PG') or n in ('SSLKEYLOGFILE', 'LD_PRELOAD', 'LD_AUDIT') for n in os.environ):
         print('STOP: unset PG*/SSLKEYLOGFILE/LD_* variables first')
         return 2
-    expected = {'install': core['sha256'], 'install-insight': insight['sha256']}.get(args.mode)
+    expected = {'install': core['sha256'], 'install-insight': insight['sha256'],
+                'install-ai-controls': ai['sha256']}.get(args.mode)
     if expected and not hmac.compare_digest(args.approve_install, expected):
         print('STOP: approval digest does not match the reviewed package')
         return 2
@@ -133,10 +147,15 @@ def main():
                     iam.install(owner, migrator, iam.artifacts())
                     print('committed accepted IAM 0003/0004 (+readback)')
                 apply(migrator, CORE)
-            else:
+            elif args.mode == 'install-insight':
                 if result['plan'] != 'core already installed' or result['state']['0009']:
                     raise RuntimeError('0009 requires installed core and no prior 0009')
                 apply(migrator, INSIGHT)
+            else:
+                if result['plan'] != 'core already installed' or owner.execute(
+                        "SELECT to_regclass('bri.ai_spend') IS NOT NULL").fetchone()[0]:
+                    raise RuntimeError('AI controls require installed core and no prior installation')
+                apply(migrator, AI_CONTROLS)
             print(json.dumps({'after': state(owner)}))
     except Exception as exc:
         print(f'STOP ({type(exc).__name__}: {exc}): keep runtime flags off; reconcile exact state without retry.')

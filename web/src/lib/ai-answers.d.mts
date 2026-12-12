@@ -8,7 +8,7 @@ export type AnswerResult = {
   status: 'answered' | 'insufficient_evidence' | 'abstained'; generation: 'deterministic' | 'external-model'; reason: string | null;
   question: string; scopeId: string; profile: { id: string; version: string }; generatedAt: string;
   answer: null | { status: string; summary: string; findings: { text: string; quote: string; citations: string[] }[]; conflicts: { text: string; citations: string[] }[]; gaps: string[]; assumptions: string[]; humanDecisions: string[] };
-  evidence: AnswerEvidence[]; provider: null | { provider: string; model: string; masked: boolean }; usage: null | { inputBytes: number; outputBytes: number }; cost: string | null;
+  evidence: AnswerEvidence[]; provider: null | { service: string; configVersion: string; masked: boolean }; usage: null | { inputBytes: number; outputBytes: number }; cost: string | null;
 };
 export declare function parseAnswerResponse(body: unknown): AnswerResult;
 export declare function generationLabel(generation: string): string;
@@ -16,3 +16,4 @@ export declare function formatAnswerMarkdown(result: AnswerResult, options?: { s
 export declare function answerReportJson(result: AnswerResult): Record<string, unknown>;
 
 export function maskedSummary(masked: Record<string, number>): string;
+export function isAiOff(reason: string | null): boolean;

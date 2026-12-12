@@ -96,6 +96,9 @@ class ProviderReply:
     input_units: int
     output_units: int
     usage_kind: str = 'observed_utf8_bytes'
+    # Provider-reported (prompt, completion) tokens, used only to reconcile spend after the call;
+    # limits never trust them.
+    billed_tokens: tuple[int, int] | None = None
 
 
 @dataclass(frozen=True)
@@ -302,7 +305,7 @@ class AnalysisService:
             'billing': 'local accounting only; no provider bill' if type(adapter) is DeterministicAdapter
                        else 'local byte accounting; provider bills separately',
             'generation': 'deterministic' if type(adapter) is DeterministicAdapter else 'external-model',
-            **({'egress': 'completed'} if external else {})}
+            **({'egress': 'completed', 'billed_tokens': reply.billed_tokens} if external else {})}
         accounting.update(cost=cost, usage=(reply.input_units, reply.output_units), provenance=provenance)
         self._fresh_execute(request, evidence, 'after')
         # Bytes actually sent: the attested (possibly masked) payload; identical to `encoded` when unmasked.

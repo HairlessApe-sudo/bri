@@ -3,7 +3,8 @@
 DO $$ BEGIN
  IF NOT EXISTS (SELECT FROM pg_roles role_entry WHERE rolname='bri_customer_admin_api' AND rolcanlogin
     AND NOT (rolsuper OR rolinherit OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls)
-    AND NOT EXISTS (SELECT FROM pg_auth_members WHERE member=role_entry.oid OR roleid=role_entry.oid)) THEN
+    AND NOT EXISTS (SELECT FROM pg_auth_members m WHERE (m.member=role_entry.oid OR m.roleid=role_entry.oid)
+      AND NOT coalesce(m.roleid=role_entry.oid AND m.member=(SELECT oid FROM pg_roles WHERE rolname='postgres') AND m.grantor=(SELECT oid FROM pg_roles WHERE rolname='supabase_admin') AND m.admin_option AND NOT m.inherit_option AND NOT m.set_option,false))) THEN
   RAISE EXCEPTION 'Restricted customer administration login required';
  END IF;
 END $$;

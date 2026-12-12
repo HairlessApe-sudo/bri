@@ -47,6 +47,10 @@ def _system_for(request: dict) -> str:
 
 _HOST = re.compile(r'^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$')
 APPROVAL_ENV = 'BRI_AI_EXTERNAL_EXECUTION'
+# Supported request fields that make the provider itself stop generating at the limit.
+# OpenAI Chat Completions: max_completion_tokens (includes reasoning tokens); generic
+# OpenAI-compatible gateways: max_tokens.
+OUTPUT_LIMIT_PARAMS = ('max_completion_tokens', 'max_tokens')
 
 
 def _is_ip(host: str) -> bool:
@@ -92,6 +96,11 @@ class GatewayProviderAdapter:
     endpoint: str = ''
     timeout_seconds: float = 30.0
     max_response_bytes: int = 65536
+    # Every request carries an explicit provider-enforced output-token limit.
+    max_output_tokens: int = 1024
+    output_limit_param: str = 'max_completion_tokens'
+    # Reasoning models reject 'temperature'; None omits it (model capability, set per configuration).
+    temperature: float | None = 0.0
     transport: httpx.BaseTransport | None = field(default=None, repr=False)
 
     def __post_init__(self):
@@ -103,6 +112,11 @@ class GatewayProviderAdapter:
             raise ValueError('invalid_api_key')
         if not 1 <= self.timeout_seconds <= 120 or not 1024 <= self.max_response_bytes <= 1 << 20:
             raise ValueError('invalid_limits')
+        if (type(self.max_output_tokens) is not int or not 64 <= self.max_output_tokens <= 16384
+                or self.output_limit_param not in OUTPUT_LIMIT_PARAMS):
+            raise ValueError('output_limit_required')
+        if self.temperature is not None and (type(self.temperature) is not float or not 0 <= self.temperature <= 1):
+            raise ValueError('invalid_temperature')
 
     def _check_endpoint(self):
         parts = urlsplit(self.endpoint)
@@ -124,7 +138,9 @@ class GatewayProviderAdapter:
         self._check_endpoint()
         deadline = time.monotonic() + self.timeout_seconds
         sent = _encode(request)
-        body = {'model': self.approval.model, 'temperature': 0,
+        body = {'model': self.approval.model,
+                **({'temperature': self.temperature} if self.temperature is not None else {}),
+                self.output_limit_param: self.max_output_tokens,
                 'response_format': {'type': 'json_object'},
                 'messages': [{'role': 'system', 'content': _system_for(request)},
                              {'role': 'user', 'content': sent.decode('utf-8')}]}
@@ -151,4 +167,9 @@ class GatewayProviderAdapter:
             raise RuntimeError('provider_malformed') from None
         if not isinstance(output, dict):
             raise RuntimeError('provider_malformed')
-        return ProviderReply(output, len(sent), len(_encode(output)))
+        usage = envelope.get('usage') if isinstance(envelope, dict) else None
+        billed = None
+        if isinstance(usage, dict) and all(type(usage.get(k)) is int and 0 <= usage[k] < 10**8
+                                           for k in ('prompt_tokens', 'completion_tokens')):
+            billed = (usage['prompt_tokens'], usage['completion_tokens'])
+        return ProviderReply(output, len(sent), len(_encode(output)), billed_tokens=billed)

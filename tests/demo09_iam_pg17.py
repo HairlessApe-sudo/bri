@@ -27,7 +27,8 @@ def run():
                    'LD_LIBRARY_PATH':str(BINROOT/'lib/x86_64-linux-gnu')}
             return subprocess.run([str(BINROOT/'lib/postgresql/17/bin'/name),*args], env=env,
                                   check=True, timeout=30, capture_output=True, text=True)
-        cli('initdb','-D',data,'-L',str(BINROOT/'share/postgresql/17'),'--no-locale','--encoding=UTF8','-U','postgres','-A','trust')
+        # Hosted model: bootstrap superuser supabase_admin grants the provider creator edge.
+        cli('initdb','-D',data,'-L',str(BINROOT/'share/postgresql/17'),'--no-locale','--encoding=UTF8','-U','supabase_admin','-A','trust')
         cert, key = str(Path(tmp)/'server.crt'), str(Path(tmp)/'server.key')
         subprocess.run(['/usr/bin/openssl','req','-x509','-newkey','rsa:2048','-nodes','-days','1',
                         '-subj','/CN=localhost','-addext','subjectAltName=DNS:localhost','-keyout',key,'-out',cert],
@@ -41,8 +42,12 @@ def run():
         try:
             def conn(role):
                 return psycopg.connect(host='localhost', hostaddr='127.0.0.1',port=port, dbname='postgres', user=role, sslmode='verify-full', sslrootcert=cert, gssencmode='disable',autocommit=True)
+            with conn('supabase_admin') as bootstrap:
+                bootstrap.execute('CREATE ROLE postgres SUPERUSER LOGIN')
             with conn('postgres') as owner, conn('postgres') as setup:
-                setup.execute('CREATE ROLE supabase_admin NOLOGIN; CREATE ROLE anon NOLOGIN; CREATE ROLE authenticated NOLOGIN; CREATE ROLE service_role NOLOGIN; CREATE ROLE bri_app LOGIN NOINHERIT; CREATE ROLE bri_migrator LOGIN NOINHERIT CONNECTION LIMIT 2; CREATE ROLE bri_customer_admin_api LOGIN NOINHERIT; CREATE SCHEMA bri AUTHORIZATION bri_migrator; CREATE SCHEMA auth AUTHORIZATION supabase_admin; GRANT USAGE ON SCHEMA bri TO bri_app')
+                setup.execute('CREATE ROLE anon NOLOGIN; CREATE ROLE authenticated NOLOGIN; CREATE ROLE service_role NOLOGIN; CREATE ROLE bri_app LOGIN NOINHERIT; CREATE ROLE bri_migrator LOGIN NOINHERIT CONNECTION LIMIT 2; CREATE ROLE bri_customer_admin_api LOGIN NOINHERIT; CREATE SCHEMA bri AUTHORIZATION bri_migrator; CREATE SCHEMA auth AUTHORIZATION supabase_admin; GRANT USAGE ON SCHEMA bri TO bri_app')
+                from tests.demo09_customer_lifecycle_pg import PROVIDER_EDGES
+                setup.execute(PROVIDER_EDGES)
                 setup.execute('CREATE TABLE auth.users(id uuid PRIMARY KEY,email text,email_confirmed_at timestamptz,raw_app_meta_data jsonb,is_anonymous boolean,deleted_at timestamptz,banned_until timestamptz); REVOKE ALL ON SCHEMA auth FROM PUBLIC; REVOKE ALL ON TABLE auth.users FROM PUBLIC; GRANT USAGE ON SCHEMA public TO anon,authenticated,service_role')
                 with conn('bri_migrator') as migration:
                     uid = replay(owner, migration)
