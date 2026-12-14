@@ -5,6 +5,7 @@
 # No credential is read, printed or logged: connections use the existing private libpq service
 # file + passfile (validated before use); the login password is typed only at psql's \password.
 # Live mutations happen only in: login (role creation), install-core, install-insight.
+# reconcile-login is read-only: it records an earlier committed login phase after verifying the role in the database.
 # Install: scripts/demo14/commission.sh and scripts/demo14/services.py into one private directory.
 set -Eeuo pipefail
 umask 077
@@ -24,8 +25,8 @@ HANDOVER=/mnt/c/Users/black/Documents/BRS/BRI/handover
 LOG="$HANDOVER/demo14-commission.log"
 
 phase="${1:-}"
-case "$phase" in check|baseline|login|preflight|install-core|install-insight|verify) ;;
-  *) echo "usage: $0 check|baseline|login|preflight|install-core|install-insight|verify" >&2; exit 2 ;; esac
+case "$phase" in check|baseline|login|reconcile-login|preflight|install-core|install-insight|verify) ;;
+  *) echo "usage: $0 check|baseline|login|reconcile-login|preflight|install-core|install-insight|verify" >&2; exit 2 ;; esac
 
 mkdir -p "$STATE" "$HANDOVER"; chmod 700 "$STATE"
 log()  { printf '%s [%s] %s\n' "$(date -u +%FT%TZ)" "$phase" "$*" | tee -a "$LOG"; }
@@ -56,6 +57,21 @@ HELPER_SHA256=32f2bfd50fb63ce38bc2daff145eaa85c44019e59d8ef113ad59f17c1be1a8dc
 MIGRATOR=$("$PY" "$HELPER" resolve "$SVC" "$OWNER") || stop "service file validation failed (see message above)"
 installer() { "$PY" scripts/demo13/customer_admin_install.py "$@" --service-file "$SVC" --owner-service "$OWNER" --migrator-service "$MIGRATOR"; }
 last_json() { grep '^{' "$1" | tail -1; }
+# Read-only: prints "exists|attributes_ok|provider_edge_only" for bri_customer_admin_api, e.g. t|t|t.
+role_readback() {
+  env -i HOME="$HOME" PATH=/usr/bin:/bin LD_LIBRARY_PATH="$PGLIB" PGSERVICEFILE="$SVC" \
+    "$PGBIN/psql" "service=$OWNER" -X -q -A -t -v ON_ERROR_STOP=1 -c 'BEGIN TRANSACTION READ ONLY' -c "
+SELECT EXISTS (SELECT FROM pg_roles WHERE rolname = 'bri_customer_admin_api') AS role_exists,
+       coalesce((SELECT rolcanlogin AND NOT rolinherit AND NOT rolsuper AND NOT rolcreatedb AND NOT rolcreaterole
+                        AND NOT rolreplication AND NOT rolbypassrls
+                   FROM pg_roles WHERE rolname = 'bri_customer_admin_api'), false) AS attributes_ok,
+       (SELECT count(*) = 1 AND coalesce(bool_and(r.rolname = 'bri_customer_admin_api' AND m.rolname = 'postgres'
+                 AND g.rolname = 'supabase_admin' AND a.admin_option AND NOT a.inherit_option AND NOT a.set_option), false)
+          FROM pg_auth_members a JOIN pg_roles r ON r.oid = a.roleid JOIN pg_roles m ON m.oid = a.member
+          JOIN pg_roles g ON g.oid = a.grantor
+         WHERE r.rolname = 'bri_customer_admin_api' OR m.rolname = 'bri_customer_admin_api') AS provider_edge_only" \
+    -c 'ROLLBACK'
+}
 
 case "$phase" in
 check)
@@ -83,6 +99,7 @@ baseline)
   complete ;;
 login)
   need baseline
+  [ ! -e "$STATE/login.out" ] || stop "an earlier login attempt exists; run reconcile-login (read-only) instead of repeating it"
   cat > "$STATE/login.sql" <<'SQL'
 \set ON_ERROR_STOP on
 BEGIN;
@@ -99,19 +116,36 @@ SELECT count(*) = 1 AND coalesce(bool_and(r.rolname = 'bri_customer_admin_api' A
  WHERE r.rolname = 'bri_customer_admin_api' OR m.rolname = 'bri_customer_admin_api' \gset
 \echo readback flags_ok=:flags_ok provider_edge_only=:edge_ok
 \prompt 'Type COMMIT to keep the role (anything else rolls back): ' decision
+\echo
 SELECT :'decision' = 'COMMIT' AND :'flags_ok'::boolean AND :'edge_ok'::boolean AS do_commit \gset
 \if :do_commit
 COMMIT;
-\echo ROLE COMMITTED
+\echo BRI_LOGIN_OUTCOME=COMMITTED
 \else
 ROLLBACK;
-\echo ROLE NOT CREATED (rolled back)
+\echo BRI_LOGIN_OUTCOME=ROLLED_BACK
 \endif
 SQL
   env -i HOME="$HOME" PATH=/usr/bin:/bin LD_LIBRARY_PATH="$PGLIB" PGSERVICEFILE="$SVC" \
     "$PGBIN/psql" "service=$OWNER" -X -q -f "$STATE/login.sql" | tee "$STATE/login.out" | tee -a "$LOG"
-  grep -qx 'ROLE COMMITTED' "$STATE/login.out" || stop "restricted login not created (rolled back); review before any retry"
+  # The marker must be on its own line AND the committed role must read back correctly from the database.
+  grep -qx 'BRI_LOGIN_OUTCOME=COMMITTED' "$STATE/login.out" || stop "restricted login not committed; run reconcile-login (read-only) before anything else"
+  [ "$(role_readback)" = 't|t|t' ] || stop "role readback after commit does not match; review before any retry"
+  log "role readback: exists, attributes and provider-only membership verified"
   complete ;;
+reconcile-login)
+  [ ! -f "$STATE/login.ok" ] || stop "login phase already completed"
+  # For an earlier login phase whose transaction committed but whose outcome was misread
+  # (DEMO-14: prompt and marker on one line). Read-only: never creates, alters or drops the role.
+  need baseline
+  [ -f "$STATE/login.out" ] || stop "no earlier login attempt recorded"
+  grep -qE '(^|: )(ROLE COMMITTED|BRI_LOGIN_OUTCOME=COMMITTED)$' "$STATE/login.out" \
+    || stop "the earlier login attempt did not commit; do not reconcile"
+  readback=$(role_readback)
+  log "role readback (exists|attributes|provider-only membership): $readback"
+  [ "$readback" = 't|t|t' ] || stop "role state does not match the qualified requirements; review"
+  : > "$STATE/login.ok"; log "login phase reconciled from database evidence (no change made)"
+  exit 0 ;;
 preflight)
   need login
   installer preflight | tee "$STATE/preflight.out" | tee -a "$LOG"
