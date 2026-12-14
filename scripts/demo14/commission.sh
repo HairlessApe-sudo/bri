@@ -16,6 +16,7 @@ REV=90ce5f9649d9ab8efa2c38c400acda2847bd4700
 CORE_DIGEST=6d12dcc5bf79e7a114d4aba9d298df1982c5fea409584b91d78a0905f8c654e9
 INSIGHT_DIGEST=2dcc946a511c49b2e1692f2b2dd6a1701adcd742e28170f91f6ecc8d29b65a96
 IAM_DIGEST=255eaff15b37f2fa5cf55900eeb15d5132b0fd71952af9bd7eb2a179a4844f7a
+AUTHORITY_DIGEST=aa5d365e9d1c302dd1e552712020a49c947cc2cffc52efe887fdd14141e083c8
 WT="$HOME/.local/share/bri-demo08/demo12-qualification"
 SVC="$HOME/.config/bri/pg_service.conf"
 OWNER=bri-demo04-owner
@@ -27,8 +28,8 @@ HANDOVER=/mnt/c/Users/black/Documents/BRS/BRI/handover
 LOG="$HANDOVER/demo14-commission.log"
 
 phase="${1:-}"
-case "$phase" in check|baseline|login|reconcile-login|preflight|install-core|install-insight|verify|resume) ;;
-  *) echo "usage: $0 check|baseline|login|reconcile-login|preflight|install-core|install-insight|verify|resume" >&2; exit 2 ;; esac
+case "$phase" in check|baseline|login|reconcile-login|preflight|install-core|install-insight|verify|resume|install-authority) ;;
+  *) echo "usage: $0 check|baseline|login|reconcile-login|preflight|install-core|install-insight|verify|resume|install-authority" >&2; exit 2 ;; esac
 
 mkdir -p "$STATE" "$HANDOVER"; chmod 700 "$STATE"
 log()  { printf '%s [%s] %s\n' "$(date -u +%FT%TZ)" "$phase" "$*" | tee -a "$LOG"; }
@@ -103,12 +104,12 @@ check)
   log "revision $REV, owner service $OWNER, migrator service $MIGRATOR"
   env -i LD_LIBRARY_PATH="$PGLIB" "$PGBIN/pg_dump" --version | grep -q ' 17\.' || stop "PostgreSQL 17 tools missing"
   "$PY" scripts/demo13/customer_admin_install.py package > "$STATE/package.json"
-  "$PY" - "$STATE/package.json" "$IAM_DIGEST" "$CORE_DIGEST" "$INSIGHT_DIGEST" <<'PY' | tee -a "$LOG"
+  "$PY" - "$STATE/package.json" "$IAM_DIGEST" "$CORE_DIGEST" "$INSIGHT_DIGEST" "$AUTHORITY_DIGEST" <<'PY' | tee -a "$LOG"
 import json, sys
 d = json.load(open(sys.argv[1]))
-got = (d['accepted_iam_manifest'], d['core']['sha256'], d['insight_0009']['sha256'])
-assert got == tuple(sys.argv[2:5]), got
-print('package digests verified: IAM', got[0][:12], 'core', got[1][:12], '0009', got[2][:12])
+got = (d['accepted_iam_manifest'], d['core']['sha256'], d['insight_0009']['sha256'], d['platform_authority_0010']['sha256'])
+assert got == tuple(sys.argv[2:6]), got
+print('package digests verified: IAM', got[0][:12], 'core', got[1][:12], '0009', got[2][:12], '0010', got[3][:12])
 PY
   complete ;;
 baseline)
@@ -200,6 +201,17 @@ install-insight)
   need install-core
   qualified || stop "no binding qualification PASS log for $REV with the A5 checks in $HANDOVER"
   installer install-insight --approve-install "$INSIGHT_DIGEST" | tee "$STATE/install-insight.out" | tee -a "$LOG"
+  complete ;;
+install-authority)
+  # Release 1 permanent correction (DB-3). Requires the database at core + 0009 (Phase A complete) and a
+  # binding qualification PASS log for REV that includes the end-to-end customer workflow.
+  rm -f "$STATE/check.ok"; "$0" check || stop "package check failed"
+  qualified || stop "no binding qualification PASS log for $REV in $HANDOVER"
+  grep -q '^Customer administration end-to-end workflow passed' "$(ls -1t "$HANDOVER"/demo12-qualification-*.log | head -1)" \
+    || stop "the newest binding log lacks the end-to-end customer workflow"
+  installer install-authority --approve-install "$AUTHORITY_DIGEST" | tee "$STATE/install-authority.out" | tee -a "$LOG"
+  grep -q '^Installed\.' "$STATE/install-authority.out" || stop "0010 not installed (see output); nothing further runs"
+  rm -f "$STATE/verify.ok"; "$0" verify || stop "verification after 0010 failed"
   complete ;;
 verify)
   need install-core

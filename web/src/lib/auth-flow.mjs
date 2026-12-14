@@ -170,3 +170,14 @@ export async function verifyTotpChallenge(mfa, code, recovery = false) {
     : new SafeAuthError(providerFailureReason(verified.error, 'mfa'));
   return recovery ? '/auth/update-password' : null;
 }
+
+// Inline step-up (customer administration): the API accepts a TOTP verification at most 15 minutes old
+// (provider event time in amr). Ask for a code before sending when the newest TOTP event is older than
+// `windowSeconds` (default 14 minutes, one minute of margin) or missing. A UX gate only: the API re-checks.
+export function totpFreshness(claims, now = Date.now() / 1000, windowSeconds = 840) {
+  if (claims?.aal !== 'aal2' || !Array.isArray(claims.amr)) return 'stale';
+  const times = claims.amr.filter(entry => entry && (entry.method === 'totp' || entry.method === 'mfa/totp')
+    && Number.isSafeInteger(entry.timestamp) && entry.timestamp > 0 && entry.timestamp <= now + 30).map(entry => entry.timestamp);
+  if (!times.length) return 'stale';
+  return now - Math.max(...times) <= windowSeconds ? 'fresh' : 'stale';
+}

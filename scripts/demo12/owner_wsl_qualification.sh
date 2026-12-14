@@ -58,5 +58,7 @@ echo '== B: 0009 platform customer insight on PG17 (separate extension)'
 BRI_QUALIFY_AM7=1 .venv/bin/python -m tests.demo11_platform_insight_pg
 echo '== C: AI Gateway controls (db/ai_changes/0001) on PG17 (separate extension)'
 BRI_QUALIFY_AM7=1 .venv/bin/python -m tests.demo14_ai_controls_pg
+echo '== D: 0010 platform customer authority + end-to-end customer administration workflow on PG17'
+BRI_QUALIFY_AM7=1 .venv/bin/python -m tests.demo14_customer_workflow_pg
 echo "== DEMO-12 qualification PASSED for $(git rev-parse HEAD)"
 echo "log: $LOG"

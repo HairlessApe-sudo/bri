@@ -1117,9 +1117,15 @@ def create_app(
             raise HTTPException(status_code=409, detail='Customer already exists') from exc
         except CustomerPreparationDenied as exc:
             raise HTTPException(status_code=403, detail='Customer creation denied') from exc
-        # The creator's new customer-root authority ends their current sessions by design.
+        # Report what actually happened to the caller's session: before db/iam_changes/0010 creation added a
+        # customer membership (and the 0008 triggers ended the session); from 0010 on it does not.
+        try:
+            still_active = await run_in_threadpool(active_database.auth_session_is_active,
+                                                   identity.auth_user_id, identity.session_id)
+        except DatabaseUnavailable:
+            still_active = False
         return JSONResponse(status_code=201, headers={'Cache-Control': 'no-store'},
-                            content={'tenant_id': tenant, 'status': 'created', 'reauthentication_required': True})
+                            content={'tenant_id': tenant, 'status': 'created', 'reauthentication_required': not still_active})
 
     @app.post('/v1/platform/customers/{customer}/activation', tags=['identity'])
     async def activate_platform_customer(request: Request, customer: str,

@@ -239,7 +239,8 @@ def a5_continuation():
             raise AssertionError('A5 readback accepted the provider objects')
         except psycopg.errors.RaiseException as exc:
             assert 'Customer administration effective ACL verification failed' in str(exc), exc
-        assert inst.state(owner) == {'0003': True, '0004': False, '0005': False, '0006': False, '0008': False, '0009': False}
+        assert inst.state(owner) == {'0003': True, '0004': False, '0005': False, '0006': False, '0008': False, '0009': False,
+                                     '0010': False}
         inst.reader_matches_0003(owner)
         assert inst.login_relation_exposure(owner) == []
         assert inst.login_function_exposure(owner) == []

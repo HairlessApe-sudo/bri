@@ -4,9 +4,10 @@ import { useState, type FormEvent } from 'react';
 import './customer-administration.css';
 import { lifecycleOutcomes, parseCreationPayload, type CreationPayload, type LifecycleOutcome } from '@/lib/customer-admin-client.mjs';
 import { ORGANISATION_TYPES, organisationTypeLabel, suggestIdentifier } from '@/lib/customer-onboarding.mjs';
+import { useAuthenticatorStepUp, withStepUp } from '@/components/authenticator-step-up';
 
 const STEPS = ['Organisation details', 'Organisation root', 'Initial administrators', 'Review and create'] as const;
-type Response = { outcome: LifecycleOutcome; detail: string; field?: string; message?: string; receipt?: { tenantId?: string } };
+type Response = { outcome: LifecycleOutcome; detail: string; field?: string; message?: string; receipt?: { tenantId?: string; reauthenticationRequired?: boolean } };
 type Problem = { field?: string; message: string } | null;
 
 const STEP_FOR_FIELD: Record<string, number> = { display_name: 0, tenant_id: 0, sector: 0, root_name: 1 };
@@ -21,6 +22,7 @@ export function CustomerOnboardingWizard({ enabled }: { enabled: boolean }) {
   const [problem, setProblem] = useState<Problem>(null);
   const [pending, setPending] = useState(false);
   const [result, setResult] = useState<Response | null>(null);
+  const { ensureFresh, prompt } = useAuthenticatorStepUp();
 
   const slug = (identifierEdited ? identifier : suggestIdentifier(name)).trim().toLowerCase();
   const draft = () => ({ tenant_id: `tenant-${slug}`, display_name: name, sector, root_name: rootName.trim() || name.trim() });
@@ -50,8 +52,9 @@ export function CustomerOnboardingWizard({ enabled }: { enabled: boolean }) {
     const payload = parseCreationPayload(draft());
     setPending(true); setResult(null);
     try {
-      const response = await fetch('/api/platform/customers', { method: 'POST', credentials: 'same-origin',
-        headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload) });
+      const response = await withStepUp(ensureFresh, () => fetch('/api/platform/customers', { method: 'POST', credentials: 'same-origin',
+        headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload) }));
+      if (!response) return;
       let body: Response | null = null;
       try { body = await response.json(); } catch { body = null; }
       const verified = response.status === 201 && body?.outcome === 'created' && body.receipt?.tenantId === payload.tenant_id;
@@ -67,12 +70,13 @@ export function CustomerOnboardingWizard({ enabled }: { enabled: boolean }) {
   const err = (field: string) => problem?.field === field ? problem.message : undefined;
   const invalid = (field: string) => problem?.field === field ? true : undefined;
   const created = result?.outcome === 'created' ? result.receipt?.tenantId ?? null : null;
+  const reauthenticate = result?.receipt?.reauthenticationRequired === true;
 
   if (created) return <div className="wizard-done" role="status">
     <div className="outcome-panel outcome-success"><p><strong>Customer created (server confirmed): <span className="mono">{created}</span>.</strong> {lifecycleOutcomes.created}</p></div>
     <h3>Next steps</h3>
     <ol className="next-steps">
-      <li>Sign in again. Your session ended because your platform authority now includes this customer.</li>
+      {reauthenticate && <li>Sign in again. Your session ended during creation.</li>}
       <li>Make sure two customer administrator accounts exist in BRI sign-in (Supabase Auth), each with its own email address. They may belong to the same person.</li>
       <li>On the customer’s page, prepare both accounts as initial administrators.</li>
       <li>Each account signs in with password and authenticator and confirms its own administrator access.</li>
@@ -120,7 +124,7 @@ export function CustomerOnboardingWizard({ enabled }: { enabled: boolean }) {
       </fieldset>}
 
       {step === 2 && <fieldset><legend>Step 3 · Initial administrators</legend>
-        <p className="wizard-copy">Administrators are prepared on the customer’s page after creation, because creating the customer ends your current session. What will be needed:</p>
+        <p className="wizard-copy">Administrators are prepared on the customer’s page after creation. What will be needed:</p>
         <ul className="requirement-list">
           <li><strong>Two administrator accounts.</strong> Existing BRI sign-in accounts, each with its own email address. They may belong to the same person.</li>
           <li><strong>Not your platform account.</strong> Platform authority never counts towards the customer’s minimum.</li>
@@ -137,7 +141,7 @@ export function CustomerOnboardingWizard({ enabled }: { enabled: boolean }) {
           <div><dt>Organisation root</dt><dd>{rootName.trim() || name.trim() || '—'}</dd></div>
           <div><dt>Administrator minimum</dt><dd>2 eligible accounts before activation</dd></div>
         </dl>
-        <p className="wizard-copy">Creation is audited and cannot be undone from the interface. It requires authenticator verification within the last 15 minutes, and your session ends afterwards so you sign in with the new authority. Activation is a separate step.</p>
+        <p className="wizard-copy">Creation is audited and cannot be undone from the interface. It requires an authenticator verification within the last 15 minutes; if yours is older, BRI asks for a code here without losing your input. You stay signed in and do not become a member of the customer. Activation is a separate step.</p>
       </fieldset>}
 
       {problem && !problem.field && <p className="field-error" role="alert">{problem.message}</p>}
@@ -147,6 +151,7 @@ export function CustomerOnboardingWizard({ enabled }: { enabled: boolean }) {
         {step === 3 && <button type="button" className="admin-button" onClick={() => void create()} disabled={!enabled || pending}>{pending ? 'Creating…' : 'Create customer'}</button>}
       </div>
     </form>
+    {prompt}
     {result && result.outcome !== 'created' && <div className="outcome-panel outcome-error" role="alert"><p><strong>Not created.</strong> {result.message ?? result.detail}</p></div>}
   </div>;
 }

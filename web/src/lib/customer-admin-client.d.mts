@@ -16,7 +16,7 @@ export type CreationPayload = { tenant_id: string; display_name: string; sector:
 export const LIFECYCLE_FLAG: string;
 export function lifecycleEnabled(env?: Record<string, string | undefined>): boolean;
 export function parseCreationPayload(value: unknown): CreationPayload;
-export function parseCreationReceipt(status: number, body: unknown, tenant: string): { tenantId: string; reauthenticationRequired: true } | null;
+export function parseCreationReceipt(status: number, body: unknown, tenant: string): { tenantId: string; reauthenticationRequired: boolean } | null;
 export function parseActivationReceipt(status: number, body: unknown, tenant: string): { tenantId: string } | null;
 export function parseConfirmationReceipt(status: number, body: unknown): { tenantId: string; firstConfirmation: boolean } | null;
 export const lifecycleOutcomes: Readonly<Record<LifecycleOutcome, string>>;
