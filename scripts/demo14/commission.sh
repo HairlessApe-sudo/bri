@@ -5,6 +5,7 @@
 # No credential is read, printed or logged: connections use the existing private libpq service
 # file + passfile (validated before use); the login password is typed only at psql's \password.
 # Live mutations happen only in: login (role creation), install-core, install-insight.
+# Install: scripts/demo14/commission.sh and scripts/demo14/services.py into one private directory.
 set -Eeuo pipefail
 umask 077
 
@@ -44,22 +45,15 @@ cd "$WT" || stop "worktree $WT missing"
 [ -z "$(git status --porcelain)" ] || stop "worktree has local changes"
 PY="$WT/.venv/bin/python"; [ -x "$PY" ] || stop "verified Python environment missing"
 export PYTHONPATH=.:src
-# Validates both services (private 0600 file, exact host/user, verify-full, absolute CA, private
-# passfile, no options) and resolves the single bri_migrator service by its user. Prints the name only.
-MIGRATOR=$("$PY" - "$SVC" "$OWNER" <<'PY'
-import configparser, sys
-from pathlib import Path
-from scripts.demo05.operations.execution import service_environment
-path, owner = Path(sys.argv[1]), sys.argv[2]
-config = configparser.ConfigParser(interpolation=None); config.read(path)
-names = [s for s in config.sections()
-         if config[s].get('user') in ('bri_migrator', 'bri_migrator.bwqdyibvuecgthtatrtv')]
-if len(names) != 1:
-    sys.exit(f'expected exactly one bri_migrator service, found {len(names)}')
-service_environment(path, owner, 'postgres'); service_environment(path, names[0], 'bri_migrator')
-print(names[0])
-PY
-) || stop "service file validation failed"
+# Service discovery: scripts/demo14/services.py, installed next to this script and pinned by hash.
+# It validates both services (private 0600 file, exact host/user for this project, verify-full,
+# absolute CA, private passfile, no options) and resolves exactly one bri_migrator service
+# (pooler user bri_migrator.<ref> or direct user bri_migrator); BRI_MIGRATOR_SERVICE picks one of
+# several. It prints the service name only.
+HELPER="$(dirname "$(readlink -f "$0")")/services.py"
+HELPER_SHA256=32f2bfd50fb63ce38bc2daff145eaa85c44019e59d8ef113ad59f17c1be1a8dc
+[ "$(sha256sum "$HELPER" 2>/dev/null | cut -d' ' -f1)" = "$HELPER_SHA256" ] || stop "services.py missing or not the reviewed version"
+MIGRATOR=$("$PY" "$HELPER" resolve "$SVC" "$OWNER") || stop "service file validation failed (see message above)"
 installer() { "$PY" scripts/demo13/customer_admin_install.py "$@" --service-file "$SVC" --owner-service "$OWNER" --migrator-service "$MIGRATOR"; }
 last_json() { grep '^{' "$1" | tail -1; }
 
