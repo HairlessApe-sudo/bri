@@ -77,7 +77,7 @@ export function CustomerCreationForm({ enabled }: { enabled: boolean }) {
       <p className="mono">{entry.method} {entry.path}</p></div>}
     {created ? <div className="outcome-panel outcome-success" role="status">
         <p><strong>Customer created (server confirmed): <span className="mono">{created}</span>.</strong> {lifecycleOutcomes.created}</p>
-        <p>Next: invite the two administrator accounts, then prepare them on the customer’s page.</p>
+        <p>Next: make sure the two administrator accounts exist in BRI sign-in, then prepare them on the customer’s page.</p>
         <p><a className="text-link" href={`/platform-administration/customers/${encodeURIComponent(created)}`}>Open the customer (sign in again if asked) →</a></p></div>
     : <form className="admin-form" onSubmit={review} noValidate aria-busy={pending}>
       <fieldset disabled={pending}><legend>Customer</legend>

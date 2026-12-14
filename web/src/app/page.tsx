@@ -35,7 +35,7 @@ const capabilities: { title: string; status: Status; text: string; points: strin
   {
     title: 'Governance, security and traceability', status: 'available',
     text: 'Every customer has an isolated workspace. Access is explicit, administration is governed, and actions are recorded.',
-    points: ['Mandatory two-factor authentication', 'Tenant isolation enforced in the database', 'Explicit membership, roles and knowledge access', 'Four-eyes administrator governance and audit trail'],
+    points: ['Mandatory two-factor authentication', 'Tenant isolation enforced in the database', 'Explicit membership, roles and knowledge access', 'Two-account administrator governance and audit trail'],
   },
 ];
 
@@ -134,7 +134,7 @@ export default function HomePage() {
             <div><dt>Isolated workspaces</dt><dd>Each organisation has its own workspace; isolation is enforced by the database itself, not only by the application.</dd></div>
             <div><dt>Strong sign-in</dt><dd>Every user signs in with a password and a mandatory authenticator code.</dd></div>
             <div><dt>Explicit access</dt><dd>Membership, roles and access to knowledge are granted explicitly and can be withdrawn.</dd></div>
-            <div><dt>Governed administration</dt><dd>Sensitive administrative changes require a second administrator.</dd></div>
+            <div><dt>Governed administration</dt><dd>Sensitive administrative changes require approval from a second administrator account. Who controls each account is the customer’s decision.</dd></div>
             <div><dt>Traceable evidence</dt><dd>Records keep their source and a content fingerprint; answers and briefs cite them.</dd></div>
             <div><dt>Human decisions</dt><dd>BRI supports decisions. The final decision always remains with the authorised person.</dd></div>
           </dl>
