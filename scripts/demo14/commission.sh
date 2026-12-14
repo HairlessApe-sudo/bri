@@ -182,6 +182,8 @@ print('plan:', r['plan']); print('existing tenants:', ', '.join(r['existing_tena
 for t, label in (('tenant-synth-noordlicht', 'Noordlicht'), ('tenant-brs', 'Black Raven Studios')):
     print(f'{label}:', 'EXISTS - do not create' if t in r['existing_tenants'] else 'absent')
 assert r['plan'] in ('iam-0003-0004 + core', 'iam-0004 + core', 'core'), r['plan']
+for m in r['runtime_prerequisites_missing']:
+    print('RUNTIME PREREQUISITE MISSING (verify will fail until provided):', m)
 PY
   complete ;;
 install-core)
@@ -208,6 +210,11 @@ import json, sys
 r = json.load(open(sys.argv[1]))
 assert r['plan'] == 'core already installed', r['plan']
 print('core installed; 0009 installed:', r['state']['0009']); print('state:', r['state'])
+missing = r['runtime_prerequisites_missing']
+for m in missing:
+    print('RUNTIME PREREQUISITE MISSING:', m)
+assert not missing, 'runtime prerequisites missing: the customer administration runtime would deny every request'
+print('runtime prerequisites: issuer pinned, platform superadmin, governance fence, customer policies - OK')
 PY
   complete ;;
 esac

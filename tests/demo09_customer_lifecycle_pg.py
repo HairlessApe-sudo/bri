@@ -271,7 +271,11 @@ def qualify():
     with Cluster() as cluster:
         owner, migration, platform_uid = replay(cluster)
         dedicated, app = cluster.connect('bri_customer_admin_api'), cluster.connect('bri_app')
+        from scripts.demo13.customer_admin_install import runtime_prerequisites
+        # Hosted Release 1 finding: no migration pins the Auth issuer. The preflight must report it.
+        assert runtime_prerequisites(owner) == ['Auth issuer pinned in bri.provider_event_source'], runtime_prerequisites(owner)
         owner.execute('INSERT INTO bri.provider_event_source(issuer) VALUES (%s)', (ISSUER,))
+        assert runtime_prerequisites(owner) == []
         actor = owner.execute('SELECT principal_id FROM bri.iam_installation').fetchone()[0]
         sid = uuid4()
         owner.execute('INSERT INTO bri.auth_sessions(auth_user_id,principal_id,session_id) VALUES (%s,%s,%s)', (platform_uid, actor, sid))
@@ -290,6 +294,7 @@ def qualify():
         assert app.execute("SELECT has_function_privilege('bri.later_definer()','EXECUTE')").fetchone() == (False,)
         migration.execute('DROP FUNCTION bri.later_definer()')
         checks.append('later bri_migrator functions are not executable by default (explicit grants only)')
+        checks.append('runtime prerequisites: missing Auth issuer pin reported by preflight; complete after pinning')
         for spoof in ('Black\u061cRaven', 'Black\U000e0041Raven'):
             expect_error(dedicated, create, ('tenant-spoof', spoof, 'internal', 'Root', platform_uid, sid, ISSUER, now, uuid4()), '42501')
         bidi = ('tenant-spoof', 'Black\u202eRaven', 'internal', 'Root', platform_uid, sid, ISSUER, now, uuid4())

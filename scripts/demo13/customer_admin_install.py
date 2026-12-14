@@ -19,6 +19,7 @@ Any failure stops immediately: keep runtime flags off and reconcile, never retry
 """
 import argparse
 import hashlib
+import re
 import hmac
 import json
 import os
@@ -128,6 +129,35 @@ def login_function_exposure(owner):
     return [row[0] for row in owner.execute(sql).fetchall()]
 
 
+ISSUER_PATTERN = r'^https://[a-z0-9]{20}\.supabase\.co/auth/v1$'
+
+
+def runtime_prerequisites(owner):
+    """Read-only. Production data the qualified functions require but no migration creates (the harnesses
+    supply them). Returns the list of missing prerequisites; empty means the runtime can work."""
+    missing = []
+    issuers = [r[0] for r in owner.execute(
+        "SELECT DISTINCT i.auth_issuer FROM bri.platform_superadmins g JOIN bri.auth_principals p USING(principal_id) "
+        "JOIN bri.auth_identity_links i USING(principal_id) WHERE g.status='active' AND p.status='active' "
+        "AND p.deletion_requested_at IS NULL AND i.status='active' AND i.provider_type='native' "
+        "AND i.auth_subject=i.auth_user_id::text ORDER BY 1").fetchall()]
+    if not issuers:
+        missing.append('active native platform superadmin')
+    elif len(issuers) > 1 or not re.match(ISSUER_PATTERN, issuers[0]):
+        missing.append(f'single Supabase Auth issuer for platform superadmins (found {len(issuers)})')
+    pinned = [r[0] for r in owner.execute('SELECT issuer FROM bri.provider_event_source').fetchall()]
+    if len(issuers) == 1 and pinned != issuers:
+        missing.append('Auth issuer pinned in bri.provider_event_source' + (' (pinned issuer differs)' if pinned else ''))
+    if owner.execute('SELECT count(*) FROM bri.client_governance_fence WHERE id').fetchone() != (1,):
+        missing.append('bri.client_governance_fence row')
+    orphaned = [r[0] for r in owner.execute(
+        'SELECT t.tenant_id FROM bri.tenants t WHERE NOT EXISTS (SELECT FROM bri.tenant_admin_policies p '
+        'WHERE p.tenant_id=t.tenant_id) ORDER BY 1').fetchall()]
+    if orphaned:  # the directory joins tenant_admin_policies: such a customer would silently not be listed
+        missing.append(f'tenant_admin_policies for {orphaned[:10]}')
+    return missing
+
+
 def preflight(owner, migrator):
     """Read-only. Returns the plan; raises on anything outside the reviewed starting points."""
     iam.verify_predecessor_catalog(owner, migrator)  # PG17, migrator privileges, bootstrap, AM7 checksums
@@ -165,7 +195,8 @@ def preflight(owner, migrator):
     tenants = [row[0] for row in owner.execute(
         "SELECT tenant_id FROM bri.tenants WHERE tenant_id IN ('tenant-synth-noordlicht','tenant-brs') "
         "OR tenant_id LIKE 'tenant-%' ORDER BY tenant_id LIMIT 50").fetchall()]
-    return {'state': found, 'plan': plan, 'existing_tenants': tenants}
+    return {'state': found, 'plan': plan, 'existing_tenants': tenants,
+            'runtime_prerequisites_missing': runtime_prerequisites(owner)}
 
 
 def _reader_body() -> str:
