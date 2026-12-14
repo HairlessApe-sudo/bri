@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # DEMO-14 Phase A commissioning — run by the Owner in WSL, one phase at a time, in this order:
 #   check -> baseline -> login -> preflight -> install-core -> install-insight -> verify
-# resume = preflight -> install-core -> install-insight -> verify in one run (DEMO-14 A5 recovery), and only
+# resume = check -> preflight -> install-core -> install-insight -> verify in one run (DEMO-14 A5 recovery), and only
 # after a binding qualification log for REV with every A5 check is present in the handover folder.
 # Each phase refuses to start unless the previous one completed; any failure stops at once.
 # No credential is read, printed or logged: connections use the existing private libpq service
@@ -94,8 +94,8 @@ case "$phase" in
 resume)
   need login
   qualified || stop "no binding qualification PASS log for $REV with the A5 checks in $HANDOVER"
-  for p in preflight install-core install-insight verify; do
-    if [ -f "$STATE/$p.ok" ] && [ "$p" != preflight ] && [ "$p" != verify ]; then log "$p already complete"; continue; fi
+  for p in check preflight install-core install-insight verify; do
+    if [ -f "$STATE/$p.ok" ] && [ "$p" != check ] && [ "$p" != preflight ] && [ "$p" != verify ]; then log "$p already complete"; continue; fi
     "$0" "$p" || stop "phase $p failed; nothing further runs"
   done
   log "PHASE A DATABASE COMMISSIONING COMPLETE"; exit 0 ;;
