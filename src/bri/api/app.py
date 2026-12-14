@@ -905,6 +905,29 @@ def create_app(
             raise HTTPException(status_code=403, detail="Session revocation was not confirmed")
         return Response(status_code=204)
 
+    def platform_status_after_customer_creation(identity, principal) -> tuple[str, str] | None:
+        """Release 1: the AM7 aggregate refuses any platform administrator holding a tenant membership, but
+        0006 customer creation gives the creator a 'platform_superadmin' membership in the new customer. For
+        exactly that shape, confirm platform authority database-side through the qualified 0005 directory
+        function (same identity, session, issuer, superadmin and pending-credential checks, run as the
+        restricted customer administration login) and derive the same Noordlicht summary from it. Any other
+        membership type, a disabled directory or a denial keeps the original refusal."""
+        dsn = os.environ.get('BRI_CUSTOMER_ADMIN_DATABASE_URL')
+        if not principal.platform_superadmin or os.environ.get('BRI_CUSTOMER_DIRECTORY') != 'qualified' or not dsn:
+            return None
+        if not principal.role_bindings or any(kind != 'platform_superadmin' for _, kind in principal.role_bindings):
+            return None
+        from bri.api.customer_directory import read_platform_customers
+        try:
+            rows = read_platform_customers(active_settings.supabase_url, dsn, identity, 'tenant-synth-noordlicht')
+        except CustomerPreparationDenied:
+            return None
+        if not rows:
+            return ('not-activated', 'unavailable')
+        row = rows[0]
+        return ('activated' if row['activated'] else 'not-activated',
+                'meets-floor' if row['eligible_administrators'] >= row['required_administrators'] else 'below-floor')
+
     async def _workspace_response(
         request: Request,
         navigation: bool = False,
@@ -958,6 +981,8 @@ def create_app(
                     status = active_database.read_noordlicht_status(
                         identity.auth_user_id, identity.session_id, identity.issuer, principal.subject_id,
                     )
+                    if status is None:
+                        status = platform_status_after_customer_creation(identity, principal)
                     if status is None:
                         raise HTTPException(status_code=403, detail="Platform access could not be confirmed")
                     activation, eligibility = status
