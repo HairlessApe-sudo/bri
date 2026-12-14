@@ -1,0 +1,154 @@
+#!/usr/bin/env bash
+# DEMO-14 Phase A commissioning — run by the Owner in WSL, one phase at a time, in this order:
+#   check -> baseline -> login -> preflight -> install-core -> install-insight -> verify
+# Each phase refuses to start unless the previous one completed; any failure stops at once.
+# No credential is read, printed or logged: connections use the existing private libpq service
+# file + passfile (validated before use); the login password is typed only at psql's \password.
+# Live mutations happen only in: login (role creation), install-core, install-insight.
+set -Eeuo pipefail
+umask 077
+
+REV=a75139700853363db5d73d2ee39fa95124b598fc
+CORE_DIGEST=b9663fbfc19584a109c226fbfdf0652d15e77351575d94f0532a566c420f532e
+INSIGHT_DIGEST=2dcc946a511c49b2e1692f2b2dd6a1701adcd742e28170f91f6ecc8d29b65a96
+IAM_DIGEST=4323a11ec9a5dfedb1d28dc857454deddfb6fd118d50db78f1bfb2af30ec3644
+WT="$HOME/.local/share/bri-demo08/demo12-qualification"
+SVC="$HOME/.config/bri/pg_service.conf"
+OWNER=bri-demo04-owner
+PGROOT="$HOME/.local/share/bri-tools/postgresql17/root/usr"
+PGBIN="$PGROOT/lib/postgresql/17/bin"
+PGLIB="$PGROOT/lib/x86_64-linux-gnu"
+STATE="$HOME/.local/state/bri-demo14-commission"
+HANDOVER=/mnt/c/Users/black/Documents/BRS/BRI/handover
+LOG="$HANDOVER/demo14-commission.log"
+
+phase="${1:-}"
+case "$phase" in check|baseline|login|preflight|install-core|install-insight|verify) ;;
+  *) echo "usage: $0 check|baseline|login|preflight|install-core|install-insight|verify" >&2; exit 2 ;; esac
+
+mkdir -p "$STATE" "$HANDOVER"; chmod 700 "$STATE"
+log()  { printf '%s [%s] %s\n' "$(date -u +%FT%TZ)" "$phase" "$*" | tee -a "$LOG"; }
+stop() { log "STOP: $*"; exit 1; }
+trap 'log "STOP: command failed at line $LINENO; nothing further runs (no automatic retry)"' ERR
+need() { [ -f "$STATE/$1.ok" ] || stop "phase '$1' has not completed"; }
+complete() { : > "$STATE/$phase.ok"; log "PHASE COMPLETE"; }
+[ ! -f "$STATE/$phase.ok" ] || [ "$phase" = check ] || [ "$phase" = preflight ] || [ "$phase" = verify ] \
+  || stop "phase already completed; it is not repeated"
+
+# Common, every phase: exact clean qualified worktree, verified environment, no inherited overrides.
+for v in $(compgen -e); do
+  case "$v" in PG*|SSLKEYLOGFILE|LD_PRELOAD|LD_AUDIT|LD_LIBRARY_PATH) stop "unset $v first" ;; esac
+done
+cd "$WT" || stop "worktree $WT missing"
+[ "$(git rev-parse HEAD)" = "$REV" ] || stop "worktree is not at $REV"
+[ -z "$(git status --porcelain)" ] || stop "worktree has local changes"
+PY="$WT/.venv/bin/python"; [ -x "$PY" ] || stop "verified Python environment missing"
+export PYTHONPATH=.:src
+# Validates both services (private 0600 file, exact host/user, verify-full, absolute CA, private
+# passfile, no options) and resolves the single bri_migrator service by its user. Prints the name only.
+MIGRATOR=$("$PY" - "$SVC" "$OWNER" <<'PY'
+import configparser, sys
+from pathlib import Path
+from scripts.demo05.operations.execution import service_environment
+path, owner = Path(sys.argv[1]), sys.argv[2]
+config = configparser.ConfigParser(interpolation=None); config.read(path)
+names = [s for s in config.sections()
+         if config[s].get('user') in ('bri_migrator', 'bri_migrator.bwqdyibvuecgthtatrtv')]
+if len(names) != 1:
+    sys.exit(f'expected exactly one bri_migrator service, found {len(names)}')
+service_environment(path, owner, 'postgres'); service_environment(path, names[0], 'bri_migrator')
+print(names[0])
+PY
+) || stop "service file validation failed"
+installer() { "$PY" scripts/demo13/customer_admin_install.py "$@" --service-file "$SVC" --owner-service "$OWNER" --migrator-service "$MIGRATOR"; }
+last_json() { grep '^{' "$1" | tail -1; }
+
+case "$phase" in
+check)
+  log "revision $REV, owner service $OWNER, migrator service $MIGRATOR"
+  env -i LD_LIBRARY_PATH="$PGLIB" "$PGBIN/pg_dump" --version | grep -q ' 17\.' || stop "PostgreSQL 17 tools missing"
+  "$PY" scripts/demo13/customer_admin_install.py package > "$STATE/package.json"
+  "$PY" - "$STATE/package.json" "$IAM_DIGEST" "$CORE_DIGEST" "$INSIGHT_DIGEST" <<'PY' | tee -a "$LOG"
+import json, sys
+d = json.load(open(sys.argv[1]))
+got = (d['accepted_iam_manifest'], d['core']['sha256'], d['insight_0009']['sha256'])
+assert got == tuple(sys.argv[2:5]), got
+print('package digests verified: IAM', got[0][:12], 'core', got[1][:12], '0009', got[2][:12])
+PY
+  complete ;;
+baseline)
+  need check
+  [ ! -e "$STATE/backup" ] || stop "$STATE/backup already exists; review it, do not overwrite"
+  # ops requires an interactive terminal, so its own output is not piped; success is logged below.
+  "$PY" -B scripts/demo05/operations.py backup --service-file "$SVC" --service "$OWNER" --pg-bin "$PGBIN" --out "$STATE/backup"
+  log "application backup written (private)"
+  "$PY" -B scripts/demo05/operations.py rehearse-recovery --backup "$STATE/backup" --pg-bin "$PGBIN"
+  log "isolated recovery rehearsal completed"
+  "$PY" -m scripts.demo09.verify_recovery_evidence "$STATE/backup" | tee -a "$LOG"
+  chmod -R go-rwx "$STATE"
+  complete ;;
+login)
+  need baseline
+  cat > "$STATE/login.sql" <<'SQL'
+\set ON_ERROR_STOP on
+BEGIN;
+SET LOCAL password_encryption = 'scram-sha-256';
+CREATE ROLE bri_customer_admin_api LOGIN NOINHERIT NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+\password bri_customer_admin_api
+SELECT coalesce(bool_and(rolcanlogin AND NOT rolinherit AND NOT rolsuper AND NOT rolcreatedb AND NOT rolcreaterole
+       AND NOT rolreplication AND NOT rolbypassrls), false) AS flags_ok
+  FROM pg_roles WHERE rolname = 'bri_customer_admin_api' \gset
+SELECT count(*) = 1 AND coalesce(bool_and(r.rolname = 'bri_customer_admin_api' AND m.rolname = 'postgres'
+       AND g.rolname = 'supabase_admin' AND a.admin_option AND NOT a.inherit_option AND NOT a.set_option), false) AS edge_ok
+  FROM pg_auth_members a JOIN pg_roles r ON r.oid = a.roleid JOIN pg_roles m ON m.oid = a.member
+  JOIN pg_roles g ON g.oid = a.grantor
+ WHERE r.rolname = 'bri_customer_admin_api' OR m.rolname = 'bri_customer_admin_api' \gset
+\echo readback flags_ok=:flags_ok provider_edge_only=:edge_ok
+\prompt 'Type COMMIT to keep the role (anything else rolls back): ' decision
+SELECT :'decision' = 'COMMIT' AND :'flags_ok'::boolean AND :'edge_ok'::boolean AS do_commit \gset
+\if :do_commit
+COMMIT;
+\echo ROLE COMMITTED
+\else
+ROLLBACK;
+\echo ROLE NOT CREATED (rolled back)
+\endif
+SQL
+  env -i HOME="$HOME" PATH=/usr/bin:/bin LD_LIBRARY_PATH="$PGLIB" PGSERVICEFILE="$SVC" \
+    "$PGBIN/psql" "service=$OWNER" -X -q -f "$STATE/login.sql" | tee "$STATE/login.out" | tee -a "$LOG"
+  grep -qx 'ROLE COMMITTED' "$STATE/login.out" || stop "restricted login not created (rolled back); review before any retry"
+  complete ;;
+preflight)
+  need login
+  installer preflight | tee "$STATE/preflight.out" | tee -a "$LOG"
+  last_json "$STATE/preflight.out" > "$STATE/preflight.json"
+  "$PY" - "$STATE/preflight.json" <<'PY' | tee -a "$LOG"
+import json, sys
+r = json.load(open(sys.argv[1]))
+print('plan:', r['plan']); print('existing tenants:', ', '.join(r['existing_tenants']) or 'none')
+for t, label in (('tenant-synth-noordlicht', 'Noordlicht'), ('tenant-brs', 'Black Raven Studios')):
+    print(f'{label}:', 'EXISTS - do not create' if t in r['existing_tenants'] else 'absent')
+assert r['plan'] in ('iam-0003-0004 + core', 'core'), r['plan']
+PY
+  complete ;;
+install-core)
+  need preflight
+  installer install --approve-install "$CORE_DIGEST" | tee "$STATE/install-core.out" | tee -a "$LOG"
+  grep -q '"core already installed"' <(installer preflight) || stop "core state not confirmed after installation"
+  complete ;;
+install-insight)
+  need install-core
+  installer install-insight --approve-install "$INSIGHT_DIGEST" | tee "$STATE/install-insight.out" | tee -a "$LOG"
+  complete ;;
+verify)
+  need install-core
+  installer preflight | tee "$STATE/verify.out" | tee -a "$LOG"
+  last_json "$STATE/verify.out" > "$STATE/verify.json"
+  "$PY" - "$STATE/verify.json" <<'PY' | tee -a "$LOG"
+import json, sys
+r = json.load(open(sys.argv[1]))
+assert r['plan'] == 'core already installed', r['plan']
+print('core installed; 0009 installed:', r['state']['0009']); print('state:', r['state'])
+PY
+  complete ;;
+esac
