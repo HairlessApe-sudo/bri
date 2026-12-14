@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # DEMO-14 Phase A commissioning — run by the Owner in WSL, one phase at a time, in this order:
 #   check -> baseline -> login -> preflight -> install-core -> install-insight -> verify
+# resume = preflight -> install-core -> install-insight -> verify in one run (DEMO-14 A5 recovery), and only
+# after a binding qualification log for REV with every A5 check is present in the handover folder.
 # Each phase refuses to start unless the previous one completed; any failure stops at once.
 # No credential is read, printed or logged: connections use the existing private libpq service
 # file + passfile (validated before use); the login password is typed only at psql's \password.
@@ -11,9 +13,9 @@ set -Eeuo pipefail
 umask 077
 
 REV=a75139700853363db5d73d2ee39fa95124b598fc
-CORE_DIGEST=b9663fbfc19584a109c226fbfdf0652d15e77351575d94f0532a566c420f532e
+CORE_DIGEST=6d12dcc5bf79e7a114d4aba9d298df1982c5fea409584b91d78a0905f8c654e9
 INSIGHT_DIGEST=2dcc946a511c49b2e1692f2b2dd6a1701adcd742e28170f91f6ecc8d29b65a96
-IAM_DIGEST=4323a11ec9a5dfedb1d28dc857454deddfb6fd118d50db78f1bfb2af30ec3644
+IAM_DIGEST=255eaff15b37f2fa5cf55900eeb15d5132b0fd71952af9bd7eb2a179a4844f7a
 WT="$HOME/.local/share/bri-demo08/demo12-qualification"
 SVC="$HOME/.config/bri/pg_service.conf"
 OWNER=bri-demo04-owner
@@ -25,8 +27,8 @@ HANDOVER=/mnt/c/Users/black/Documents/BRS/BRI/handover
 LOG="$HANDOVER/demo14-commission.log"
 
 phase="${1:-}"
-case "$phase" in check|baseline|login|reconcile-login|preflight|install-core|install-insight|verify) ;;
-  *) echo "usage: $0 check|baseline|login|reconcile-login|preflight|install-core|install-insight|verify" >&2; exit 2 ;; esac
+case "$phase" in check|baseline|login|reconcile-login|preflight|install-core|install-insight|verify|resume) ;;
+  *) echo "usage: $0 check|baseline|login|reconcile-login|preflight|install-core|install-insight|verify|resume" >&2; exit 2 ;; esac
 
 mkdir -p "$STATE" "$HANDOVER"; chmod 700 "$STATE"
 log()  { printf '%s [%s] %s\n' "$(date -u +%FT%TZ)" "$phase" "$*" | tee -a "$LOG"; }
@@ -73,7 +75,30 @@ SELECT EXISTS (SELECT FROM pg_roles WHERE rolname = 'bri_customer_admin_api') AS
     -c 'ROLLBACK'
 }
 
+# Binding qualification gate: the newest PASS log for REV containing every DEMO-14 A5 check.
+qualified() {
+  local f
+  for f in $(ls -1t "$HANDOVER"/demo12-qualification-*.log 2>/dev/null); do
+    grep -qx "== DEMO-12 qualification PASSED for $REV" "$f" || continue
+    for line in 'PASS Supabase provider objects simulated' 'PASS provider views unreadable' \
+                'PASS corrected readback still rejects 8' 'PASS A5 reproduced' 'PASS preflight forecast' \
+                'PASS continuation from "0003 committed"' 'PASS binding prefix: PostgreSQL 17'; do
+      grep -q "^$line" "$f" || return 1
+    done
+    log "binding qualification of $REV: $(basename "$f")"; return 0
+  done
+  return 1
+}
+
 case "$phase" in
+resume)
+  need login
+  qualified || stop "no binding qualification PASS log for $REV with the A5 checks in $HANDOVER"
+  for p in preflight install-core install-insight verify; do
+    if [ -f "$STATE/$p.ok" ] && [ "$p" != preflight ] && [ "$p" != verify ]; then log "$p already complete"; continue; fi
+    "$0" "$p" || stop "phase $p failed; nothing further runs"
+  done
+  log "PHASE A DATABASE COMMISSIONING COMPLETE"; exit 0 ;;
 check)
   log "revision $REV, owner service $OWNER, migrator service $MIGRATOR"
   env -i LD_LIBRARY_PATH="$PGLIB" "$PGBIN/pg_dump" --version | grep -q ' 17\.' || stop "PostgreSQL 17 tools missing"
@@ -156,16 +181,22 @@ r = json.load(open(sys.argv[1]))
 print('plan:', r['plan']); print('existing tenants:', ', '.join(r['existing_tenants']) or 'none')
 for t, label in (('tenant-synth-noordlicht', 'Noordlicht'), ('tenant-brs', 'Black Raven Studios')):
     print(f'{label}:', 'EXISTS - do not create' if t in r['existing_tenants'] else 'absent')
-assert r['plan'] in ('iam-0003-0004 + core', 'core'), r['plan']
+assert r['plan'] in ('iam-0003-0004 + core', 'iam-0004 + core', 'core'), r['plan']
 PY
   complete ;;
 install-core)
   need preflight
+  qualified || stop "no binding qualification PASS log for $REV with the A5 checks in $HANDOVER"
+  # Keep the evidence of the A5 attempt (0003 committed, 0004 rolled back); never overwrite it.
+  if [ -f "$STATE/install-core.out" ] && [ ! -e "$STATE/install-core.a5.out" ]; then
+    mv "$STATE/install-core.out" "$STATE/install-core.a5.out"; log "earlier install-core output kept as install-core.a5.out"
+  fi
   installer install --approve-install "$CORE_DIGEST" | tee "$STATE/install-core.out" | tee -a "$LOG"
   grep -q '"core already installed"' <(installer preflight) || stop "core state not confirmed after installation"
   complete ;;
 install-insight)
   need install-core
+  qualified || stop "no binding qualification PASS log for $REV with the A5 checks in $HANDOVER"
   installer install-insight --approve-install "$INSIGHT_DIGEST" | tee "$STATE/install-insight.out" | tee -a "$LOG"
   complete ;;
 verify)

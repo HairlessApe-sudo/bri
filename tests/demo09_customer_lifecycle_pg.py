@@ -40,6 +40,28 @@ PROVIDER_EDGES = ('; '.join(f'GRANT {r} TO postgres WITH ADMIN TRUE, INHERIT FAL
                              for r in ('bri_app', 'bri_migrator', 'bri_customer_admin_api')))
 
 
+# Hosted Supabase provider objects (DEMO-14 A5, read-only diagnostic 2026-12-14): pg_stat_statements lives in
+# schema `extensions`, its two views carry the extension's own `GRANT SELECT ... TO PUBLIC`, and `extensions` is
+# usable only by the platform roles. Every login therefore holds a PUBLIC-derived privilege it cannot reach.
+SUPABASE_PROVIDER_OBJECTS = ('CREATE SCHEMA extensions; '
+                             'GRANT USAGE ON SCHEMA extensions TO postgres, anon, authenticated, service_role; '
+                             'CREATE EXTENSION pg_stat_statements SCHEMA extensions')
+# The scan the A5 readback ran (no schema-USAGE requirement), used to prove the simulation reproduces hosted.
+OLD_SCAN = ("SELECT n.nspname||'.'||c.relname FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace "
+            "WHERE n.nspname NOT IN ('pg_catalog','information_schema') AND c.relkind IN ('r','p','v','m','f') "
+            "AND (has_any_column_privilege(%s,c.oid,'SELECT,INSERT,UPDATE,REFERENCES') "
+            "OR has_table_privilege(%s,c.oid,'DELETE,TRUNCATE,TRIGGER')) ORDER BY 1")
+HOSTED_A5_OBJECTS = ['extensions.pg_stat_statements', 'extensions.pg_stat_statements_info']
+
+
+def provider_objects(setup):
+    available = setup.execute("SELECT count(*) FROM pg_available_extensions WHERE name='pg_stat_statements'").fetchone()
+    assert available == (1,), 'pg_stat_statements unavailable: the Supabase provider-object simulation cannot run'
+    setup.execute(SUPABASE_PROVIDER_OBJECTS)
+    for role in ('bri_customer_admin_api', 'bri_app'):
+        assert [r[0] for r in setup.execute(OLD_SCAN, (role, role)).fetchall()] == HOSTED_A5_OBJECTS, role
+
+
 class Cluster:
     def __enter__(self):
         self.tmp = tempfile.mkdtemp(prefix='bri-lifecycle-pg-')
@@ -83,6 +105,7 @@ def replay(cluster):
                   'CREATE SCHEMA auth AUTHORIZATION supabase_admin; GRANT USAGE ON SCHEMA bri TO bri_app')
     # Provider-managed creator edges as on hosted Supabase (ADMIN only, no INHERIT/SET, grantor supabase_admin).
     setup.execute(PROVIDER_EDGES)
+    provider_objects(setup)
     setup.execute('CREATE TABLE auth.users(id uuid PRIMARY KEY,email text,email_confirmed_at timestamptz,raw_app_meta_data jsonb,'
                   'is_anonymous boolean,deleted_at timestamptz,banned_until timestamptz); REVOKE ALL ON SCHEMA auth FROM PUBLIC; '
                   'REVOKE ALL ON TABLE auth.users FROM PUBLIC')
@@ -122,7 +145,7 @@ def replay(cluster):
     sys.path[:0] = [str(ROOT), str(ROOT / 'src')]
     from scripts.demo07.bootstrap import package
     from scripts.demo08.customer_iam_install import artifacts, install, manifest as iam_manifest
-    assert iam_manifest(artifacts())['sha256'] == '4323a11ec9a5dfedb1d28dc857454deddfb6fd118d50db78f1bfb2af30ec3644'
+    assert iam_manifest(artifacts())['sha256'] == '255eaff15b37f2fa5cf55900eeb15d5132b0fd71952af9bd7eb2a179a4844f7a'
     owner = cluster.connect('postgres')
     folder = ROOT / 'db/iam_changes'
     owner.execute((folder / '0001_owner_identity_reader.sql').read_text(), prepare=False)
@@ -155,6 +178,93 @@ def expect_error(connection, sql, params, code):
         assert exc.sqlstate == code, (exc.sqlstate, str(exc), sql)
         return
     raise AssertionError(f'expected {code}: {sql}')
+
+
+def provider_public_objects(owner, migration, dedicated, app):
+    """Supabase PUBLIC grants on unreachable provider objects pass; every BRI-relevant variant still fails."""
+    readback = (ROOT / 'db/iam_changes/0008_administrator_suspension_recovery_readback.sql').read_text()
+    # Same two objects as the hosted diagnostic, and every readback in the replay ran with them present.
+    assert [r[0] for r in owner.execute(OLD_SCAN, ('bri_customer_admin_api',) * 2).fetchall()] == HOSTED_A5_OBJECTS
+    migration.execute(readback, prepare=False)
+    # The PUBLIC grant gives no access: neither login can read the provider views.
+    for login in (dedicated, app):
+        for rel in HOSTED_A5_OBJECTS:
+            expect_error(login, f'SELECT 1 FROM {rel} LIMIT 1', None, '42501')
+    variants = {
+        'schema usage for PUBLIC': 'GRANT USAGE ON SCHEMA extensions TO PUBLIC',
+        'schema usage for the login': 'GRANT USAGE ON SCHEMA extensions TO bri_customer_admin_api',
+        'direct grant on a provider view': 'GRANT SELECT ON extensions.pg_stat_statements TO bri_customer_admin_api',
+        'column grant on a provider view': 'GRANT SELECT (queryid) ON extensions.pg_stat_statements TO bri_customer_admin_api',
+        'non-extension relation granted to PUBLIC': 'CREATE TABLE extensions.probe(x int); GRANT SELECT ON extensions.probe TO PUBLIC',
+        'extension-member relation in a BRI schema': 'CREATE VIEW bri.probe AS SELECT 1 AS x; '
+            'ALTER EXTENSION pg_stat_statements ADD VIEW bri.probe; GRANT SELECT ON bri.probe TO PUBLIC',
+        'BRI table granted to PUBLIC': 'GRANT SELECT ON bri.tenants TO PUBLIC',
+        'BRI table granted to the login': 'GRANT SELECT ON bri.tenants TO bri_customer_admin_api',
+    }
+    for label, variant in variants.items():
+        owner.execute('BEGIN')
+        try:
+            owner.execute(variant)
+            try:
+                owner.execute(readback, prepare=False)
+                raise AssertionError(f'readback accepted: {label}')
+            except psycopg.errors.RaiseException:
+                pass
+        finally:
+            owner.execute('ROLLBACK')
+    return ['Supabase provider objects simulated (extensions.pg_stat_statements[_info], PUBLIC SELECT, no schema usage): '
+            'old scan flags exactly the hosted A5 objects; corrected readbacks pass',
+            'provider views unreadable by bri_customer_admin_api and bri_app (permission denied)',
+            f'corrected readback still rejects {len(variants)} BRI-relevant variants: ' + '; '.join(variants)]
+
+
+def a5_continuation():
+    """Hosted A5 replayed on a fresh cluster: the A5 readback fails after 0003 committed; the installer then
+    continues from exactly that state (0003 verified, never re-run) with the corrected 0004 readback."""
+    import scripts.demo08.customer_iam_install as iam
+    from scripts.demo13 import customer_admin_install as inst
+    original, outcome = iam.install, []
+    nl = '\n'
+
+    def hosted_then_continue(owner, migrator, files):
+        with owner.transaction():
+            owner.execute(files[iam.FILES[0]].decode(), prepare=False)                     # A5: 0003 committed
+        a5_readback = files[iam.FILES[2]].decode().replace(nl + '        AND ' + inst.PROVIDER_PUBLIC_EXEMPTION, '')
+        a5_readback = a5_readback.replace(nl + '       AND ' + inst.PROVIDER_PUBLIC_EXEMPTION, '')
+        assert inst.PROVIDER_PUBLIC_EXEMPTION not in a5_readback
+        try:
+            with migrator.transaction():
+                migrator.execute(files[iam.FILES[1]].decode(), prepare=False)
+                migrator.execute(a5_readback, prepare=False)
+            raise AssertionError('A5 readback accepted the provider objects')
+        except psycopg.errors.RaiseException as exc:
+            assert 'Customer administration effective ACL verification failed' in str(exc), exc
+        assert inst.state(owner) == {'0003': True, '0004': False, '0005': False, '0006': False, '0008': False, '0009': False}
+        inst.reader_matches_0003(owner)
+        assert inst.login_relation_exposure(owner) == []
+        assert inst.login_function_exposure(owner) == []
+        owner.execute('BEGIN')  # the forecast catches a hosted-only bri function the 0004 readback would reject
+        try:
+            owner.execute("CREATE FUNCTION bri.hosted_drift() RETURNS int LANGUAGE sql AS 'SELECT 1'")
+            assert inst.login_function_exposure(owner) == ['bri.hosted_drift()']
+        finally:
+            owner.execute('ROLLBACK')
+        before = owner.execute('SELECT count(*) FROM bri.schema_migrations').fetchone()
+        inst.install_0004(migrator)                                                          # continuation
+        assert owner.execute('SELECT count(*) FROM bri.schema_migrations').fetchone() == before
+        outcome.append(True)
+
+    iam.install = hosted_then_continue
+    try:
+        with Cluster() as cluster:
+            replay(cluster)
+    finally:
+        iam.install = original
+    assert outcome == [True]
+    return ['A5 reproduced: original 0004 readback fails on the simulated provider objects after 0003 committed',
+            'preflight forecast: no relation or function exposure (hosted-only executable bri function detected)',
+            'continuation from "0003 committed": accepted reader verified (not re-run), no login exposure, corrected 0004 '
+            'readback and full core 0005-0008 commit; migration ledger unchanged by IAM']
 
 
 def qualify():
@@ -328,6 +438,8 @@ def qualify():
         expect_error(dedicated, create, args('tenant-after-revoke', s=sid), '42501'); checks.append('revoked platform session denied')
         checks += qualify_api(cluster, owner, platform_uid, actor)
         checks += provider_edge(owner, migration)
+        checks += provider_public_objects(owner, migration, dedicated, app)
+        checks += a5_continuation()
         if REAL_AM7:
             checks += am7_recognition(migration)
         for line in checks:

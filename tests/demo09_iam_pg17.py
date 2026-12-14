@@ -46,8 +46,9 @@ def run():
                 bootstrap.execute('CREATE ROLE postgres SUPERUSER LOGIN')
             with conn('postgres') as owner, conn('postgres') as setup:
                 setup.execute('CREATE ROLE anon NOLOGIN; CREATE ROLE authenticated NOLOGIN; CREATE ROLE service_role NOLOGIN; CREATE ROLE bri_app LOGIN NOINHERIT; CREATE ROLE bri_migrator LOGIN NOINHERIT CONNECTION LIMIT 2; CREATE ROLE bri_customer_admin_api LOGIN NOINHERIT; CREATE SCHEMA bri AUTHORIZATION bri_migrator; CREATE SCHEMA auth AUTHORIZATION supabase_admin; GRANT USAGE ON SCHEMA bri TO bri_app')
-                from tests.demo09_customer_lifecycle_pg import PROVIDER_EDGES
+                from tests.demo09_customer_lifecycle_pg import PROVIDER_EDGES, provider_objects
                 setup.execute(PROVIDER_EDGES)
+                provider_objects(setup)  # hosted Supabase PUBLIC-granted extension views (DEMO-14 A5)
                 setup.execute('CREATE TABLE auth.users(id uuid PRIMARY KEY,email text,email_confirmed_at timestamptz,raw_app_meta_data jsonb,is_anonymous boolean,deleted_at timestamptz,banned_until timestamptz); REVOKE ALL ON SCHEMA auth FROM PUBLIC; REVOKE ALL ON TABLE auth.users FROM PUBLIC; GRANT USAGE ON SCHEMA public TO anon,authenticated,service_role')
                 with conn('bri_migrator') as migration:
                     uid = replay(owner, migration)

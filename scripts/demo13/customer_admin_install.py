@@ -43,8 +43,8 @@ INSIGHT = (('0009_platform_customer_insight.sql', 'apply'), ('0009_platform_cust
 # AI Gateway controls (db/ai_changes); separate, needed only before paid inference.
 AI_CONTROLS = (('../ai_changes/0001_ai_gateway_controls.sql', 'apply'),
                ('0008_administrator_suspension_recovery_readback.sql', 'readback'))
-# DEMO-14 amendment of b7dd8389…: accepts only the provider-managed creator edge on the login.
-ACCEPTED_IAM_MANIFEST = '4323a11ec9a5dfedb1d28dc857454deddfb6fd118d50db78f1bfb2af30ec3644'
+# DEMO-14 amendments of b7dd8389…: provider creator edge (4323a11e…), then provider PUBLIC objects (A5).
+ACCEPTED_IAM_MANIFEST = '255eaff15b37f2fa5cf55900eeb15d5132b0fd71952af9bd7eb2a179a4844f7a'
 PROBES = {
     '0003': "to_regprocedure('bri_iam_owner.customer_identity_matches(uuid,text)') IS NOT NULL",
     '0004': "to_regprocedure('bri.prepare_initial_customer_admins(text,uuid,uuid,text,timestamptz,uuid,text,uuid,text,uuid)') IS NOT NULL",
@@ -94,6 +94,40 @@ def restricted_login_ok(owner):
         "AND m.admin_option AND NOT m.inherit_option AND NOT m.set_option,false)))").fetchone()[0]
 
 
+# DEMO-14 A5: the exact provider-object exemption used by every relation scan in the 0004/0006/0008 checks.
+PROVIDER_PUBLIC_EXEMPTION = (
+    "NOT (n.nspname !~ '^bri' AND NOT has_schema_privilege(admin_role,n.oid,'USAGE')\n"
+    "             AND EXISTS (SELECT FROM pg_depend d WHERE d.classid='pg_class'::regclass AND d.objid=c.oid\n"
+    "                         AND d.refclassid='pg_extension'::regclass AND d.deptype='e')\n"
+    "             AND NOT EXISTS (SELECT FROM aclexplode(c.relacl) x WHERE x.grantee=admin_role::regrole::oid)\n"
+    "             AND NOT EXISTS (SELECT FROM pg_attribute a, aclexplode(a.attacl) x\n"
+    "                             WHERE a.attrelid=c.oid AND x.grantee=admin_role::regrole::oid))")
+
+
+def login_relation_exposure(owner):
+    """Read-only: relations the readbacks would reject for the restricted login (must be empty before install)."""
+    sql = ("WITH r(admin_role) AS (SELECT 'bri_customer_admin_api'::name) "
+           "SELECT n.nspname||'.'||c.relname FROM r, pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace "
+           "WHERE n.nspname NOT IN ('pg_catalog','information_schema') AND c.relkind IN ('r','p','v','m','f') "
+           "AND (has_any_column_privilege(admin_role,c.oid,'SELECT,INSERT,UPDATE,REFERENCES') "
+           "OR has_table_privilege(admin_role,c.oid,'DELETE,TRUNCATE,TRIGGER') "
+           "OR CASE WHEN current_setting('server_version_num')::int >= 170000 "
+           "THEN has_table_privilege(admin_role,c.oid,'MAINTAIN') ELSE false END) "
+           "AND " + PROVIDER_PUBLIC_EXEMPTION + " ORDER BY 1")
+    return [row[0] for row in owner.execute(sql).fetchall()]
+
+
+def login_function_exposure(owner):
+    """Read-only forecast for 0004: once 0004 grants USAGE on schema bri, the readback rejects every function
+    the login can execute there (or in any schema it already uses). Before 0004 nothing may qualify."""
+    sql = ("SELECT n.nspname||'.'||p.proname||'('||pg_get_function_identity_arguments(p.oid)||')' "
+           "FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace "
+           "WHERE n.nspname NOT IN ('pg_catalog','information_schema') "
+           "AND (n.nspname='bri' OR has_schema_privilege('bri_customer_admin_api',n.oid,'USAGE')) "
+           "AND has_function_privilege('bri_customer_admin_api',p.oid,'EXECUTE') ORDER BY 1")
+    return [row[0] for row in owner.execute(sql).fetchall()]
+
+
 def preflight(owner, migrator):
     """Read-only. Returns the plan; raises on anything outside the reviewed starting points."""
     iam.verify_predecessor_catalog(owner, migrator)  # PG17, migrator privileges, bootstrap, AM7 checksums
@@ -104,9 +138,23 @@ def preflight(owner, migrator):
     found = state(owner)
     if not restricted_login_ok(owner):
         raise RuntimeError('Restricted login bri_customer_admin_api missing or over-privileged (Owner creates it first)')
+    exposed = login_relation_exposure(owner)
+    if exposed:  # what the 0004/0006/0008 checks would reject; found before any change, not during one
+        raise RuntimeError(f'Restricted login holds relation privileges the readbacks reject: {exposed[:10]}')
     core = [found[k] for k in ('0003', '0004', '0005', '0006', '0008')]
+    if not owner.execute("SELECT has_database_privilege('bri_customer_admin_api', current_database(), 'CONNECT')").fetchone()[0]:
+        raise RuntimeError('Restricted login cannot connect to the database (RT-1 would fail): stop')
+    if not found['0004']:
+        executable = login_function_exposure(owner)
+        if executable:  # the 0004 readback would reject these after its USAGE grant
+            raise RuntimeError(f'Restricted login could execute functions the 0004 readback rejects: {executable[:10]}')
     if core == [False] * 5:
         plan = 'iam-0003-0004 + core'
+    elif core == [True, False, False, False, False]:
+        # 0003 committed in its own owner transaction, 0004 rolled back (DEMO-14 A5). Continue only if the
+        # committed reader is byte-identical to the accepted 0003 and holds exactly the accepted ACL.
+        reader_matches_0003(owner)
+        plan = 'iam-0004 + core'
     elif core == [True, True, False, False, False]:
         plan = 'core'
     elif all(core):
@@ -118,6 +166,36 @@ def preflight(owner, migrator):
         "SELECT tenant_id FROM bri.tenants WHERE tenant_id IN ('tenant-synth-noordlicht','tenant-brs') "
         "OR tenant_id LIKE 'tenant-%' ORDER BY tenant_id LIMIT 50").fetchall()]
     return {'state': found, 'plan': plan, 'existing_tenants': tenants}
+
+
+def _reader_body() -> str:
+    sql = (FOLDER / '0003_customer_identity_reader.sql').read_text()
+    start = sql.index('AS $$') + len('AS $$')
+    return sql[start:sql.index('$$;', start)]
+
+
+def reader_matches_0003(owner):
+    expected = hashlib.sha256(_reader_body().encode()).hexdigest()
+    row = owner.execute(
+        "SELECT encode(sha256(convert_to(p.prosrc,'UTF8')),'hex'), p.prosecdef, pg_get_userbyid(p.proowner), "
+        "array_to_string(p.proconfig, ','), "
+        "has_function_privilege('bri_app', p.oid, 'EXECUTE'), has_function_privilege('bri_migrator', p.oid, 'EXECUTE'), "
+        "has_function_privilege('bri_customer_admin_api', p.oid, 'EXECUTE') "
+        "FROM pg_proc p WHERE p.oid = to_regprocedure('bri_iam_owner.customer_identity_matches(uuid,text)')").fetchone()
+    if row != (expected, True, 'postgres', 'search_path=pg_catalog, pg_temp', False, True, False):
+        raise RuntimeError('Committed 0003 reader does not match the accepted definition: reconcile, do not install')
+
+
+def install_0004(migrator):
+    """Second half of the accepted IAM installer (0004 + readback in one migrator transaction)."""
+    files = iam.artifacts()
+    if migrator.execute('SELECT current_database(),session_user,current_user').fetchone() != ('postgres', 'bri_migrator', 'bri_migrator'):
+        raise RuntimeError('Unexpected installation identity')
+    with migrator.transaction():
+        migrator.execute('SET TRANSACTION READ WRITE')
+        migrator.execute("SET LOCAL statement_timeout='15s'")
+        migrator.execute(files[iam.FILES[1]].decode(), prepare=False)
+        migrator.execute(files[iam.FILES[2]].decode(), prepare=False)
 
 
 def apply(migrator, steps):
@@ -169,6 +247,9 @@ def main():
                 if result['plan'] == 'iam-0003-0004 + core':
                     iam.install(owner, migrator, iam.artifacts())
                     print('committed accepted IAM 0003/0004 (+readback)')
+                elif result['plan'] == 'iam-0004 + core':
+                    install_0004(migrator)
+                    print('committed accepted IAM 0004 (+readback); 0003 already present and verified')
                 apply(migrator, CORE)
             elif args.mode == 'install-insight':
                 if result['plan'] != 'core already installed' or result['state']['0009']:
