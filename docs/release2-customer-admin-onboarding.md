@@ -35,7 +35,7 @@ After that the platform administrator can activate the customer once two adminis
 ## Onboarding communications (0012)
 
 One action sends two branded BRI emails from `noreply@brstudios.nl` (reply-to `support@brstudios.nl`) through the
-BRS mail server (STRATO, `smtp.strato.de:465`, TLS):
+BRS mail server (STRATO, `smtp.strato.com:465`, TLS):
 * **Welcome to BRI**: name, organisation, account email, BRI sign-in address, setup steps (password,
   authenticator, confirmation) and the support contact. No link that grants access, no password.
 * **Activate your BRI account**: the personal setup link, its expiry and how to request a replacement. No password.
@@ -115,7 +115,7 @@ and email; sign-ins, customer-internal activity and any credential, token or lin
 | Vercel | `BRI_UI_CUSTOMER_ONBOARDING` | `qualified` |
 | Vercel | `BRI_UI_ADMIN_INVITATIONS` | `qualified` together with `BRI_ADMIN_INVITATIONS` |
 | Vercel | `BRI_UI_PLATFORM_AUDIT` | `qualified` together with `BRI_PLATFORM_AUDIT` |
-| Vercel | `BRI_SMTP_HOST`, `BRI_SMTP_PORT`, `BRI_SMTP_USER` | `smtp.strato.de`, `465`, `noreply@brstudios.nl` |
+| Vercel | `BRI_SMTP_HOST`, `BRI_SMTP_PORT`, `BRI_SMTP_USER` | `smtp.strato.com`, `465`, `noreply@brstudios.nl` |
 | Vercel | `BRI_SMTP_PASSWORD` | the STRATO mailbox password, type **Sensitive**, owner-set |
 | Vercel | `BRI_MAIL_FROM`, `BRI_SUPPORT_EMAIL` | `BRI <noreply@brstudios.nl>`, `support@brstudios.nl` |
 | Supabase Auth | Email OTP expiration | 86400 seconds |
