@@ -3,6 +3,7 @@ import { NextResponse } from 'next/server';
 import { BackendRequestError, assertNoSpoofedIdentityHeaders, assertSameOriginMutation, customerOnboardingUrl, edgeHeaders, readProxySessionToken } from '@/lib/backend-proxy.mjs';
 import { MAX_ONBOARDING_BODY, OnboardingInputError, onboardingEnabled, onboardingOutcomeForStatus, onboardingOutcomes, type OnboardingOutcome } from '@/lib/customer-onboarding-client.mjs';
 import { createSupabaseServerClient } from '@/lib/supabase/server';
+import { smtpSender } from '@/lib/email/transport';
 
 const headers = { 'cache-control': 'no-store, max-age=0', pragma: 'no-cache', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer' };
 export const onboardingReply = (outcome: OnboardingOutcome, status: number, extra: Record<string, unknown> = {}) =>
@@ -19,7 +20,7 @@ async function readBounded(request: Request, limit: number): Promise<string | nu
 // headers, bounded strict JSON, aal2 session token from the cookie. The response body is re-parsed;
 // nothing from the backend is passed through unchecked.
 export async function forwardOnboarding(request: Request, path: string | null, options: {
-  method: 'GET' | 'POST'; parse?: (value: unknown) => unknown;
+  method: 'GET' | 'POST'; parse?: (value: unknown) => unknown; allowFirstFactor?: boolean;
   receipt: (status: number, body: unknown, payload: unknown) => unknown | null; success: OnboardingOutcome; successStatus: number;
 }) {
   if (!onboardingEnabled()) return onboardingReply('not-enabled', 404);
@@ -41,7 +42,9 @@ export async function forwardOnboarding(request: Request, path: string | null, o
       } else if (raw.length) return onboardingReply('invalid', 400);
     }
     const supabase = await createSupabaseServerClient();
-    const token = await readProxySessionToken(supabase.auth, true);
+    // Only account setup accepts a first-factor session; the BRI API then allows it only for an account that still
+    // has to set its own password and has no authenticator yet.
+    const token = await readProxySessionToken(supabase.auth, !options.allowFirstFactor);
     if (!token) return onboardingReply('session', 401);
     const upstream = await fetch(customerOnboardingUrl(path), {
       method: options.method, cache: 'no-store', redirect: 'manual', signal: AbortSignal.timeout(30000),
@@ -56,6 +59,59 @@ export async function forwardOnboarding(request: Request, path: string | null, o
     void upstream.body?.cancel().catch(() => {});
     const outcome = onboardingOutcomeForStatus(upstream.status);
     return onboardingReply(outcome, outcome === 'unavailable' ? 502 : upstream.status);
+  } catch (error) {
+    if (error instanceof BackendRequestError) return onboardingReply(error.status === 401 ? 'session' : error.status === 404 ? 'not-enabled' : 'denied', error.status);
+    return onboardingReply('unavailable', 503);
+  }
+}
+
+// Onboarding instructions. The setup link exists only in this server's memory while the two emails are sent;
+// it is never returned to the browser, logged or stored. The BRI API records the issue and the sending outcome.
+export async function sendOnboardingInstructions(request: Request, tenantId: string, principalId: string) {
+  const { invitationsEnabled, onboardingPath } = await import('@/lib/customer-onboarding-client.mjs');
+  const { parseOnboardingIssue, readOnboardingMailConfig, sendOnboardingEmails } = await import('@/lib/email/onboarding-mail.mjs');
+  if (!onboardingEnabled() || !invitationsEnabled()) return onboardingReply('not-enabled', 404);
+  const issuePath = onboardingPath('onboarding', tenantId, principalId);
+  const outcomePath = onboardingPath('onboarding-outcome', tenantId, principalId);
+  if (!issuePath || !outcomePath) return onboardingReply('invalid', 404);
+  const mail = readOnboardingMailConfig(process.env);
+  if (mail.state !== 'ready') {
+    console.warn('[BRI_ONBOARDING_MAIL] not configured:', mail.state === 'incomplete' ? mail.missing.join(',') : mail.problems.join(','));
+    return onboardingReply('not-enabled', 404);
+  }
+  try {
+    assertSameOriginMutation(request.url, request.headers.get('origin'));
+    assertNoSpoofedIdentityHeaders(request.headers);
+    if (request.headers.has('authorization')) return onboardingReply('invalid', 400);
+    const raw = await readBounded(request, 0);
+    if (raw === null || raw.length) return onboardingReply('invalid', 400);
+    const supabase = await createSupabaseServerClient();
+    const token = await readProxySessionToken(supabase.auth, true);
+    if (!token) return onboardingReply('session', 401);
+    const call = (path: string, body?: unknown) => fetch(customerOnboardingUrl(path), {
+      method: 'POST', cache: 'no-store', redirect: 'manual', signal: AbortSignal.timeout(30000),
+      headers: { ...edgeHeaders(), authorization: `Bearer ${token}`, ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    });
+    const issued = await call(issuePath);
+    if (issued.status !== 201) {
+      void issued.body?.cancel().catch(() => {});
+      const outcome = onboardingOutcomeForStatus(issued.status);
+      return onboardingReply(outcome, outcome === 'unavailable' ? 502 : issued.status);
+    }
+    let issue = null;
+    try { issue = parseOnboardingIssue(await issued.json(), { principalId, origin: mail.config.origin }); } catch { issue = null; }
+    if (!issue) return onboardingReply('unavailable', 502);
+    const result = await sendOnboardingEmails(issue, mail.config, smtpSender(mail.config));
+    let recorded = false;
+    try {
+      const reported = await call(outcomePath, { reference: issue.reference, outcome: result });
+      recorded = reported.status === 200;
+      void reported.body?.cancel().catch(() => {});
+    } catch { recorded = false; }
+    return result === 'submitted'
+      ? onboardingReply('sent', 200, { receipt: { principalId, recorded } })
+      : onboardingReply('send-failed', 502, { receipt: { principalId, recorded } });
   } catch (error) {
     if (error instanceof BackendRequestError) return onboardingReply(error.status === 401 ? 'session' : error.status === 404 ? 'not-enabled' : 'denied', error.status);
     return onboardingReply('unavailable', 503);

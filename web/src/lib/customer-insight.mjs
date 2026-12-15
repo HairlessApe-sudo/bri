@@ -42,7 +42,29 @@ export const AUDIT_FILTERS = Object.freeze([
   ['platform.client_admin.suspended', 'Suspended by platform'],
   ['tenant.client_admin.suspended', 'Suspended by customer'],
   ['platform.client_admin.recovery_prepared', 'Replacement prepared'],
+  ['platform.client_admin.onboarding_issued', 'Setup link issued'],
+  ['platform.client_admin.onboarding_sent', 'Onboarding instructions sent'],
 ]);
+
+export const AUDIT_OUTCOMES = Object.freeze([['', 'All outcomes'], ['success', 'Succeeded'], ['failure', 'Failed'], ['denied', 'Denied']]);
+export function outcomeLabel(outcome, type) {
+  if (type === 'platform.client_admin.onboarding_sent') return outcome === 'success' ? 'Accepted by mail server' : 'Sending failed';
+  return outcome === 'success' ? 'Succeeded' : outcome === 'failure' ? 'Failed' : outcome === 'denied' ? 'Denied' : 'Unknown';
+}
+
+// A calendar date (YYYY-MM-DD) as the start of that day in Amsterdam, as an ISO instant; null when invalid.
+export function amsterdamDayStart(date, { nextDay = false } = {}) {
+  if (typeof date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return null;
+  const [y, m, d] = date.split('-').map(Number);
+  const base = Date.UTC(y, m - 1, d + (nextDay ? 1 : 0));
+  if (Number.isNaN(base) || new Date(Date.UTC(y, m - 1, d)).getUTCDate() !== d) return null;
+  for (const offset of [1, 2]) {
+    const instant = new Date(base - offset * 3600_000);
+    const hour = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', hourCycle: 'h23', timeZone: 'Europe/Amsterdam' }).format(instant);
+    if (hour === '00') return instant.toISOString();
+  }
+  return null;
+}
 
 export function shortId(id) { return typeof id === 'string' && id.length >= 8 ? id.slice(0, 8) : '—'; }
 

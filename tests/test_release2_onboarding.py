@@ -52,16 +52,56 @@ class Provisioning(unittest.TestCase):
         self.assertEqual((method, path), ('POST', '/auth/v1/admin/users'))
         self.assertEqual(body['app_metadata'], {FLAG: True})
         self.assertTrue(body['email_confirm'])
-        self.assertEqual(admin.invite(account, account.email), uid)
-        self.assertEqual(requests[-2][3], {'redirect_to': 'https://bri.brstudios.nl/auth/account-setup'})
-        self.assertEqual(requests[-1][2], {'app_metadata': {FLAG: True}})
         wrong = ProviderAdmin('https://p.supabase.co', 'k', 'https://x', httpx.MockTransport(
             lambda r: httpx.Response(200, json={'id': str(uuid4()), 'email': 'other@example.invalid'})))
         with self.assertRaises(ProviderRefused):
             wrong.create_with_password(account, 'Generated-Pass-123')
         refused = ProviderAdmin('https://p.supabase.co', 'k', 'https://x', httpx.MockTransport(lambda r: httpx.Response(422, json={})))
         with self.assertRaises(ProviderRefused):
-            refused.invite(account, account.email)
+            refused.setup_link(uid, account.email)
+
+    def test_setup_link_keeps_only_the_hashed_token(self):
+        uid, requests = uuid4(), []
+        token = 'a3f1' * 14
+
+        def handler(request):
+            requests.append((request.method, request.url.path, json.loads(request.content)))
+            return httpx.Response(200, json={'id': str(uid), 'email': 'ada@example.invalid', 'email_otp': '123456',
+                                             'action_link': 'https://p.supabase.co/auth/v1/verify?token=x',
+                                             'hashed_token': token, 'verification_type': 'recovery'})
+        admin = ProviderAdmin('https://p.supabase.co', 'k', 'https://bri.brstudios.nl', httpx.MockTransport(handler))
+        self.assertEqual(admin.setup_link(uid, 'ada@example.invalid'), token)
+        self.assertEqual(requests, [('POST', '/auth/v1/admin/generate_link', {'type': 'recovery', 'email': 'ada@example.invalid'})])
+        nested = ProviderAdmin('https://p.supabase.co', 'k', 'https://x', httpx.MockTransport(lambda r: httpx.Response(200, json={
+            'user': {'id': str(uid), 'email': 'ada@example.invalid'}, 'properties': {'hashed_token': token}})))
+        self.assertEqual(nested.setup_link(uid, 'ada@example.invalid'), token)
+        for bad in ({'id': str(uuid4()), 'email': 'ada@example.invalid', 'hashed_token': token},  # another account
+                    {'id': str(uid), 'email': 'ada@example.invalid'},                             # no token
+                    {'id': str(uid), 'email': 'ada@example.invalid', 'hashed_token': 'x"><script>'}):
+            with self.subTest(bad=bad), self.assertRaises(ProviderRefused):
+                ProviderAdmin('https://p.supabase.co', 'k', 'https://x', httpx.MockTransport(
+                    lambda r, b=bad: httpx.Response(200, json=b))).setup_link(uid, 'ada@example.invalid')
+
+    def test_communication_status_never_claims_delivery(self):
+        from datetime import datetime, timedelta, timezone
+        from bri.api.customer_onboarding import _communication
+        iso = lambda v: v.isoformat() if v else None
+        t = datetime(2026, 12, 15, 12, tzinfo=timezone.utc)
+        self.assertEqual(_communication(None, iso)['status'], 'none')
+        self.assertEqual(_communication((t, t + timedelta(seconds=3), 'success', 1), iso)['status'], 'submitted')
+        self.assertEqual(_communication((t, t + timedelta(seconds=3), 'failure', 0), iso)['status'], 'failed')
+        self.assertEqual(_communication((t, None, None, 0), iso)['status'], 'issued')
+        # a newer link without an outcome yet: the older success is not reported as current
+        self.assertEqual(_communication((t + timedelta(minutes=5), t + timedelta(seconds=3), 'success', 1), iso)['status'], 'issued')
+        self.assertNotIn('delivered', json.dumps(_communication((t, t, 'success', 1), iso)))
+
+    def test_outcome_payload(self):
+        from bri.api.customer_onboarding import OnboardingOutcome
+        OnboardingOutcome.model_validate({'reference': str(uuid4()), 'outcome': 'submitted'})
+        for bad in ({'reference': str(uuid4()), 'outcome': 'delivered'}, {'reference': 'x', 'outcome': 'failed'},
+                    {'reference': str(uuid4()), 'outcome': 'failed', 'link': 'https://x'}):
+            with self.subTest(bad=bad), self.assertRaises(ValidationError):
+                OnboardingOutcome.model_validate(bad)
 
 
 if __name__ == '__main__':

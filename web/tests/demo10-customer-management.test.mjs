@@ -137,8 +137,9 @@ test('platform pages stay behind the platform gate and expose no customer knowle
 
 test('awaiting contracts are labelled, not simulated', () => {
   const detail = read(`${PA}/customers/[customerId]/page.tsx`);
-  // Until the 0009 gate is enabled the sections say so explicitly (DEMO-11 adds the live views).
-  assert.match(detail, /: <AwaitingContract id="audit"/);
+  // Release 2 completion: the audit history moved to Platform Administration; the customer page links to it.
+  assert.doesNotMatch(detail, /AuditPanel|id="audit"|AwaitingContract/);
+  assert.match(detail, /platformAuditEnabled\(\) && [\s\S]*?\/platform-administration\/audit\?customer=/);
   // Release 2: the platform view no longer shows the customer's organisation structure (customer workspace, Release 4).
   assert.doesNotMatch(detail, /StructurePanel|id="structure"/);
   const ids = customerAdministrationContract.map(entry => entry.id);

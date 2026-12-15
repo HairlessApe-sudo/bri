@@ -92,6 +92,8 @@ export async function readWorkspaceAuth(auth) {
     if (error) return { reason: providerFailureReason(error, 'mfa') };
     if (!Array.isArray(data?.totp)) return { reason: 'auth-unavailable' };
     const hasVerifiedTotp = data.totp.some(factor => factor.status === 'verified');
+    // A prepared administrator account without an authenticator sets its own password first (Release 2).
+    if (!hasVerifiedTotp && accountSetupRequired(verified.claims.app_metadata)) return { accessToken: verified.accessToken, destination: ACCOUNT_SETUP };
     return { accessToken: verified.accessToken, destination: resolveMfaRoute({
       currentLevel: verified.claims.aal, nextLevel: hasVerifiedTotp ? 'aal2' : 'aal1', hasVerifiedTotp,
     }) };
@@ -108,15 +110,23 @@ export function resolveMfaRoute({ currentLevel, nextLevel, hasVerifiedTotp }) {
 
 export const ACCOUNT_SETUP = '/auth/account-setup';
 
-// Release 2: an account BRI provisioned (temporary password or invitation) must set its own password after
-// authenticator enrolment and before anything else. The flag lives in provider app_metadata (admin-only).
+export const ADMINISTRATOR_CONFIRMATION = '/auth/administrator-confirmation';
+// Set by account setup in this browser tab: after the authenticator is enrolled, the administrator continues
+// to confirmation instead of a workspace their pending account cannot open yet. Navigation only; the API decides.
+export const ONBOARDING_CONTINUATION_KEY = 'bri-account-setup-continue';
+
+// Release 2: an account BRI provisioned (setup link or temporary password) sets its own password first, then
+// enrols an authenticator, then confirms its administrator access. The flag lives in provider app_metadata
+// (admin-only). An account that already has an authenticator verifies it before changing its password.
 export function accountSetupRequired(appMetadata) {
   return appMetadata?.bri_password_change_required === true;
 }
 
-export async function completeBriAuth({ currentLevel, nextLevel, hasVerifiedTotp, startSession, setupRequired = false }) {
+export async function completeBriAuth({ currentLevel, nextLevel, hasVerifiedTotp, startSession, setupRequired = false, continueSetup = false }) {
+  if (setupRequired && hasVerifiedTotp !== true) return ACCOUNT_SETUP;
   const destination = resolveMfaRoute({ currentLevel, nextLevel, hasVerifiedTotp });
   if (destination === WORKSPACE_HOME && setupRequired) return ACCOUNT_SETUP;
+  if (destination === WORKSPACE_HOME && continueSetup) return ADMINISTRATOR_CONFIRMATION;
   if (destination === WORKSPACE_HOME) await startSession();
   return destination;
 }

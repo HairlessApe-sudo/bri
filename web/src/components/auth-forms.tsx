@@ -5,7 +5,7 @@ import { useRouter } from 'next/navigation';
 import { type FormEvent, useCallback, useEffect, useState } from 'react';
 import { Turnstile } from '@/components/turnstile';
 import { captchaSiteKey, nextCooldownSeconds } from '@/lib/login-throttle.mjs';
-import { accountSetupRequired, authNotice, briAuthFailureReason, completeBriAuth, providerFailureReason, SafeAuthError, verifyTotpChallenge } from '@/lib/auth-flow.mjs';
+import { ONBOARDING_CONTINUATION_KEY, accountSetupRequired, authNotice, briAuthFailureReason, completeBriAuth, providerFailureReason, SafeAuthError, verifyTotpChallenge } from '@/lib/auth-flow.mjs';
 import { createSupabaseBrowserClient } from '@/lib/supabase/browser';
 
 async function startBriSession() {
@@ -25,13 +25,17 @@ async function routeAfterAuth(router: ReturnType<typeof useRouter>) {
   if (factorError) throw new SafeAuthError(providerFailureReason(factorError, 'mfa'));
   const hasVerifiedTotp = Boolean(factorData?.totp?.some((factor) => factor.status === 'verified'));
   const { data: userData } = await supabase.auth.getUser();
+  let continueSetup = false;
+  try { continueSetup = window.sessionStorage.getItem(ONBOARDING_CONTINUATION_KEY) === '1'; } catch { continueSetup = false; }
   const destination = await completeBriAuth({
     currentLevel: assurance?.currentLevel ?? null,
     nextLevel: assurance?.nextLevel ?? null,
     hasVerifiedTotp,
     startSession: startBriSession,
     setupRequired: accountSetupRequired(userData?.user?.app_metadata),
+    continueSetup,
   });
+  if (destination !== '/auth/account-setup') { try { window.sessionStorage.removeItem(ONBOARDING_CONTINUATION_KEY); } catch { /* storage unavailable */ } }
   router.replace(destination);
   router.refresh();
 }

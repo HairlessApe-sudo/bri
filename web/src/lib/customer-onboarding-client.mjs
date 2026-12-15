@@ -49,7 +49,7 @@ export function parseProvisioningReceipt(status, body, requested) {
   for (const [index, a] of body.administrators.entries()) {
     const want = requested[index];
     if (!a || typeof a.email !== 'string' || a.email.toLowerCase() !== want.email.toLowerCase()
-        || !['invitation_sent', 'temporary_password', 'existing_account'].includes(a.setup)
+        || !['onboarding_email', 'temporary_password', 'existing_account'].includes(a.setup)
         || typeof a.principal_id !== 'string') return null;
     if ((a.setup === 'temporary_password') !== (typeof a.temporary_password === 'string' && a.temporary_password.length >= 12)) return null;
     out.push({ email: a.email, name: `${a.first_name ?? want.first_name} ${a.last_name ?? want.last_name}`.trim(),
@@ -59,17 +59,25 @@ export function parseProvisioningReceipt(status, body, requested) {
 }
 
 export const SETUP_LABELS = Object.freeze({
-  invitation_sent: 'Invitation sent',
+  onboarding_email: 'Onboarding instructions by email',
   temporary_password: 'Temporary password issued',
   existing_account: 'Existing account — signs in with its own password',
 });
 
 export const STAGES = Object.freeze({
-  invitation_sent: { label: 'Invitation sent', tone: 'pending', next: 'Waiting for the administrator to open the invitation, set up the authenticator and choose a password.' },
-  password_change_required: { label: 'Password change required', tone: 'pending', next: 'The administrator signs in with the temporary password, sets up the authenticator and chooses a new password.' },
+  password_change_required: { label: 'Account setup pending', tone: 'pending', next: 'The administrator opens the setup link (or signs in with the temporary password), chooses a password and sets up the authenticator.' },
   awaiting_confirmation: { label: 'Awaiting confirmation', tone: 'pending', next: 'The administrator signs in and confirms their administrator access.' },
   eligible: { label: 'Eligible', tone: 'positive', next: 'Counts towards the two-administrator minimum.' },
   confirmation_expired: { label: 'Confirmation required again', tone: 'warning', next: 'Access, password or authenticator changed; the administrator confirms again.' },
+});
+
+// Onboarding email status. 'submitted' means the BRS mail server accepted both emails; BRI cannot confirm
+// delivery to the mailbox. Completion of account setup shows in the administrator's stage.
+export const COMMUNICATION = Object.freeze({
+  none: { label: 'Not sent', tone: 'neutral' },
+  issued: { label: 'Sending result unknown', tone: 'warning' },
+  submitted: { label: 'Accepted by mail server', tone: 'positive' },
+  failed: { label: 'Sending failed', tone: 'warning' },
 });
 
 export function parseAdministratorAccounts(body) {
@@ -78,20 +86,26 @@ export function parseAdministratorAccounts(body) {
   for (const a of body) {
     if (!a || typeof a.principal_id !== 'string' || !Object.hasOwn(STAGES, a.stage) || typeof a.eligible !== 'boolean') return null;
     const name = [a.first_name, a.last_name].filter(v => typeof v === 'string' && v).join(' ');
+    const o = a.onboarding && typeof a.onboarding === 'object' ? a.onboarding : {};
+    const onboarding = { status: Object.hasOwn(COMMUNICATION, o.status) ? o.status : 'none',
+                         lastSentAt: typeof o.last_sent_at === 'string' ? o.last_sent_at : null,
+                         lastIssuedAt: typeof o.last_issued_at === 'string' ? o.last_issued_at : null,
+                         submittedCount: Number.isSafeInteger(o.submitted_count) ? o.submitted_count : 0 };
     rows.push({ principalId: a.principal_id, email: typeof a.email === 'string' ? a.email : '', name, stage: a.stage,
-                eligible: a.eligible, invitedAt: a.invited_at ?? null, lastSignInAt: a.last_sign_in_at ?? null });
+                eligible: a.eligible, invitedAt: a.invited_at ?? null, lastSignInAt: a.last_sign_in_at ?? null, onboarding });
   }
   return rows;
 }
 
 export const onboardingOutcomes = Object.freeze({
   prepared: 'Administrators prepared. Share any temporary password securely; it is shown only now.',
-  resent: 'Invitation sent again.',
+  sent: 'Onboarding instructions (two emails) were accepted by the mail server. Delivery cannot be confirmed; the status changes when the administrator completes account setup.',
+  'send-failed': 'The onboarding instructions could not be sent completely. Try again (a new setup link replaces the earlier one) or issue a temporary password.',
   reissued: 'New temporary password issued. Share it securely; it is shown only now.',
   denied: 'Not allowed. Confirm your platform authority and verify your authenticator, then try again.',
-  conflict: 'An account is already in use by BRI, has already signed in, or is not waiting for setup. Nothing was changed for it.',
+  conflict: 'An account is already in use by BRI, has already completed its setup, or is not waiting for setup. Nothing was changed for it.',
   provider: 'The sign-in service did not accept the request. Nothing is reported as done; check the administrator list before retrying.',
-  'not-enabled': 'This account setup method is not enabled yet.',
+  'not-enabled': 'This is not switched on for BRI yet.',
   session: 'Your session has ended. Sign in again.',
   invalid: 'The request was rejected as invalid.',
   unavailable: 'BRI could not complete the request. Nothing is reported as done; check the administrator list before retrying.',
@@ -108,7 +122,8 @@ export function onboardingPath(operation, tenantId, principalId) {
   if (!TENANT.test(String(tenantId))) return null;
   if (operation === 'administrators') return `/v1/platform/customers/${tenantId}/administrators`;
   if (!UUID.test(String(principalId))) return null;
-  if (operation === 'invitation') return `/v1/platform/customers/${tenantId}/administrators/${principalId}/invitation`;
+  if (operation === 'onboarding') return `/v1/platform/customers/${tenantId}/administrators/${principalId}/onboarding`;
+  if (operation === 'onboarding-outcome') return `/v1/platform/customers/${tenantId}/administrators/${principalId}/onboarding/outcome`;
   if (operation === 'temporary-password') return `/v1/platform/customers/${tenantId}/administrators/${principalId}/temporary-password`;
   return null;
 }

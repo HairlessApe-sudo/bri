@@ -13,6 +13,7 @@ Credentials stay in the passfile; nothing is read into this process or printed.
   install-ai-controls --approve-install D   AI Gateway controls (db/ai_changes/0001) after core
   install-authority --approve-install D     0010 platform customer authority after 0009; D = authority digest
   install-onboarding --approve-install D    0011 customer administrator onboarding after 0010; D = onboarding digest
+  install-communications --approve-install D  0012 onboarding communications and platform audit after 0011; D = digest
 
 The order and transaction boundaries are exactly those of the binding qualification
 (tests/demo09_customer_lifecycle_pg.replay and tests/demo11_platform_insight_pg).
@@ -48,6 +49,11 @@ AUTHORITY = (('0010_platform_customer_authority.sql', 'apply'), ('0009_platform_
 # Release 2 customer administrator onboarding (after 0010): owner-installed account reader, then the migrator package.
 ONBOARDING = (('0011_customer_account_reader.sql', 'owner-apply'), ('0011_customer_admin_onboarding.sql', 'apply'),
               ('0011_customer_admin_onboarding_readback.sql', 'readback'), ('0009_platform_customer_insight_readback.sql', 'readback'))
+# Release 2 completion (after 0011): onboarding communication audit and the platform audit history reader.
+COMMUNICATIONS = (('0012_customer_admin_communications.sql', 'apply'),
+                  ('0012_customer_admin_communications_readback.sql', 'readback'),
+                  ('0011_customer_admin_onboarding_readback.sql', 'readback'),
+                  ('0009_platform_customer_insight_readback.sql', 'readback'))
 # AI Gateway controls (db/ai_changes); separate, needed only before paid inference.
 AI_CONTROLS = (('../ai_changes/0001_ai_gateway_controls.sql', 'apply'),
                ('0008_administrator_suspension_recovery_readback.sql', 'readback'))
@@ -63,6 +69,7 @@ PROBES = {
     '0010': "EXISTS(SELECT FROM pg_proc WHERE pronamespace='bri'::regnamespace AND proname='customer_platform_authority' "
             "AND prosrc NOT LIKE '%auth_tenant_memberships%')",
     '0011': "EXISTS(SELECT FROM pg_proc WHERE pronamespace='bri'::regnamespace AND proname='prepare_customer_admins')",
+    '0012': "EXISTS(SELECT FROM pg_proc WHERE pronamespace='bri'::regnamespace AND proname='read_platform_audit')",
 }
 
 
@@ -253,7 +260,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     modes = parser.add_subparsers(dest='mode', required=True)
     modes.add_parser('package')
-    for name in ('preflight', 'install', 'install-insight', 'install-ai-controls', 'install-authority', 'install-onboarding'):
+    for name in ('preflight', 'install', 'install-insight', 'install-ai-controls', 'install-authority', 'install-onboarding',
+                 'install-communications'):
         sub = modes.add_parser(name)
         sub.add_argument('--service-file', required=True)
         sub.add_argument('--owner-service', required=True)
@@ -262,18 +270,20 @@ def main():
             sub.add_argument('--approve-install', required=True)
     args = parser.parse_args()
     core, insight, ai, authority = manifest(CORE), manifest(INSIGHT), manifest(AI_CONTROLS), manifest(AUTHORITY)
-    onboarding = manifest(ONBOARDING)
+    onboarding, communications = manifest(ONBOARDING), manifest(COMMUNICATIONS)
     if args.mode == 'package':
         print(json.dumps({'accepted_iam_manifest': ACCEPTED_IAM_MANIFEST, 'core': core, 'insight_0009': insight,
                           'ai_gateway_controls': ai, 'platform_authority_0010': authority,
-                          'customer_onboarding_0011': onboarding}, indent=2))
+                          'customer_onboarding_0011': onboarding,
+                          'customer_communications_0012': communications}, indent=2))
         return 0
     if any(n in ('SSLKEYLOGFILE', 'LD_PRELOAD', 'LD_AUDIT') for n in os.environ):
         print('STOP: unset SSLKEYLOGFILE/LD_* variables first')
         return 2
     expected = {'install': core['sha256'], 'install-insight': insight['sha256'],
                 'install-ai-controls': ai['sha256'], 'install-authority': authority['sha256'],
-                'install-onboarding': onboarding['sha256']}.get(args.mode)
+                'install-onboarding': onboarding['sha256'],
+                'install-communications': communications['sha256']}.get(args.mode)
     if expected and not hmac.compare_digest(getattr(args, 'approve_install', ''), expected):
         print('STOP: approval digest does not match the reviewed package')
         return 2
@@ -309,6 +319,10 @@ def main():
                     owner.execute((FOLDER / name).read_text(), prepare=False)
                 print(f'committed owner-apply: {name}')
                 apply(migrator, ONBOARDING[1:])
+            elif args.mode == 'install-communications':
+                if result['plan'] != 'core already installed' or not result['state']['0011'] or result['state']['0012']:
+                    raise RuntimeError('0012 requires installed core and 0011, and no prior 0012')
+                apply(migrator, COMMUNICATIONS)
             elif args.mode == 'install-authority':
                 if result['plan'] != 'core already installed' or not result['state']['0009'] or result['state']['0010']:
                     raise RuntimeError('0010 requires installed core and 0009, and no prior 0010')

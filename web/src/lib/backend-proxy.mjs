@@ -98,7 +98,7 @@ export function customerLifecycleUrl(operation, tenantId, env = process.env) {
 
 // Release 2: fixed onboarding targets (path built by customer-onboarding-client.onboardingPath) and the
 // account's own initial-password endpoint. Not reachable through the generic browser proxy.
-const ONBOARDING_PATH = /^\/v1\/platform\/customers\/tenant-[a-z0-9](?:[a-z0-9-]{1,58}[a-z0-9])\/administrators(?:\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/(?:invitation|temporary-password))?$/;
+const ONBOARDING_PATH = /^\/v1\/platform\/customers\/tenant-[a-z0-9](?:[a-z0-9-]{1,58}[a-z0-9])\/administrators(?:\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/(?:onboarding|onboarding\/outcome|temporary-password))?$/;
 export function customerOnboardingUrl(path, env = process.env) {
   if (resolveUiAuthMode(env) !== 'supabase') throw new BackendRequestError('Not found', 404);
   if (path !== '/v1/account/initial-password' && !ONBOARDING_PATH.test(String(path))) throw new BackendRequestError('Not found', 404);

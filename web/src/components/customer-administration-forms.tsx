@@ -4,23 +4,12 @@ import { useState, type FormEvent } from 'react';
 import { useRouter } from 'next/navigation';
 import './customer-administration.css';
 import { useAuthenticatorStepUp, withStepUp } from '@/components/authenticator-step-up';
-import {
-  contractEntry,
-} from '@/lib/customer-administration.mjs';
 import { lifecycleOutcomes, parseCreationPayload, parsePreparationPayload, parseRecoveryPayload, preparationOutcomes, type CreationPayload, type LifecycleOutcome, type PreparationOutcome, type PreparationPayload, type RecoveryPayload } from '@/lib/customer-admin-client.mjs';
 
 function Field({ id, label, error, hint, children }: { id: string; label: string; error?: string; hint?: string; children: React.ReactNode }) {
   return <label className="admin-field" htmlFor={id}>{label}{children}
     {hint && !error && <span className="field-hint" id={`${id}-hint`}>{hint}</span>}
     {error && <span className="field-error" id={`${id}-error`} role="alert">{error}</span>}</label>;
-}
-
-function Unavailable({ capability }: { capability: string }) {
-  const entry = contractEntry(capability);
-  return <div className="integration-note" role="note">
-    <p><strong>Submission unavailable.</strong> {entry.capability} is not yet exposed by a supported BRI backend operation. You can prepare and download a review draft; nothing is created, invited or granted.</p>
-    <p className="mono">Integration boundary: {entry.method} {entry.path}</p>
-  </div>;
 }
 
 type LifecycleResponse = { outcome: LifecycleOutcome; detail: string; field?: string; message?: string; receipt?: Record<string, unknown> };
@@ -68,7 +57,7 @@ export function ActivationControl({ customer, freshness }: { customer: { name: s
     {!confirming && <button className="admin-button" type="button" onClick={() => { setConfirming(true); setResult(null); }}>Activate {customer.name}…</button>}
     {confirming && <div className="confirm-panel" role="alertdialog" aria-modal="false" aria-labelledby="confirm-activate-title">
       <h3 id="confirm-activate-title">Activate {customer.name}?</h3>
-      <p>Activation is one-way and audited. BRI checks again, at this moment, that at least two customer administrator accounts are eligible. Activation does not grant you or anyone knowledge access.</p>
+      <p>Activation cannot be undone and is recorded in the audit history. At the moment you confirm, BRI checks again that at least two customer administrators are eligible. Activation does not give you or anyone else access to the customer’s knowledge.</p>
       <div className="admin-form-actions">
         <button className="admin-button" type="button" onClick={() => void submit()} disabled={pending} autoFocus>{pending ? 'Activating…' : 'Activate customer'}</button>
         <button className="admin-button secondary" type="button" onClick={() => setConfirming(false)} disabled={pending}>Cancel</button></div>

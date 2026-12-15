@@ -1,7 +1,5 @@
 import '@/components/customer-administration.css';
-import { IntegrationBoundaryTable } from '@/components/customer-administration-views';
 import { CustomerDirectoryBrowser } from '@/components/customer-directory-browser';
-import { customerAdministrationContract } from '@/lib/customer-administration.mjs';
 import { readPlatformCustomers, requireNavigationContext } from '@/lib/navigation-session';
 import { directoryEnabled } from '@/lib/platform-customers';
 export const dynamic = 'force-dynamic';
@@ -23,11 +21,7 @@ export default async function CustomersPage() {
         : customers.length === 0
           ? <div className="empty-state" role="status"><strong>No customers yet.</strong><p>Create the first customer organisation to start onboarding.</p><a className="solid-link" href="/platform-administration/customers/new">Create customer →</a></div>
           : <CustomerDirectoryBrowser customers={customers} showCreated={customers.some(customer => customer.createdAt)} />}
-      {!complete && <p className="panel-copy">The full customer directory is not enabled in this environment, so only the demonstration customer reported by the platform status contract is listed. No customers are inferred or invented.</p>}
-    </section>
-    <section className="content-panel" aria-labelledby="customer-integration-title">
-      <div className="panel-toolbar"><div><p className="section-kicker">INTEGRATION BOUNDARY</p><h2 id="customer-integration-title">Customer administration capabilities</h2></div></div>
-      <IntegrationBoundaryTable entries={[...customerAdministrationContract]} />
+      {!complete && <p className="panel-copy">The full customer list is not switched on yet, so only the demonstration customer is shown. No customers are inferred or invented.</p>}
     </section>
   </>;
 }

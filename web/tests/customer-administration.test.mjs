@@ -87,15 +87,16 @@ test('pending integration endpoints are not forwarded by the browser proxy', asy
   assert.equal(contractEntry('administrator-eligibility').state, 'available');
 });
 
-test('platform navigation exposes Customers only to platform administrators', () => {
+test('platform navigation exposes Customers and Audit history only to platform administrators', () => {
   const list = availableWorkspaces(platform('not-activated', 'below-floor'));
   const admin = list.find(w => w.id === 'platform-administration');
-  assert.deepEqual(admin.navigation.map(n => n.id), ['overview', 'customers']);
+  assert.deepEqual(admin.navigation.map(n => n.id), ['overview', 'customers', 'audit']);
+  assert.equal(workspaceForPath('/platform-administration/audit', list), 'platform-administration');
   assert.equal(workspaceForPath('/platform-administration/customers/noordlicht', list), 'platform-administration');
   assert.equal(availableWorkspaces(customerContext).some(w => w.id === 'platform-administration'), false);
 });
 
-test('customer views show live status and integration boundaries without working-looking controls', () => {
+test('customer views show live status in plain language without working-looking controls', () => {
   const { CustomerDirectoryTable, ActivationPanel, IntegrationBoundaryTable, EligibilityPanel } = views();
   const customer = findCustomer(platform('not-activated', 'below-floor'), 'noordlicht');
   const table = renderToStaticMarkup(React.createElement(CustomerDirectoryTable, { customers: [customer] }));
@@ -103,16 +104,23 @@ test('customer views show live status and integration boundaries without working
   assert.match(table, /tenant-synth-noordlicht/);
   assert.match(table, /Fewer than two eligible administrators/);
   assert.match(renderToStaticMarkup(React.createElement(CustomerDirectoryTable, { customers: [] })), /No customer status is available/);
-  const activation = renderToStaticMarkup(React.createElement(ActivationPanel, { readiness: activationReadiness(customer), contract: contractEntry('customer-activation') }));
+  const activation = renderToStaticMarkup(React.createElement(ActivationPanel, { readiness: activationReadiness(customer) }));
   assert.match(activation, /Blocked/);
-  assert.match(activation, /Activation control unavailable/);
+  assert.match(activation, /Activation is not available yet/);
   assert.doesNotMatch(activation, /<button|<form|successfully/i);
-  const done = renderToStaticMarkup(React.createElement(ActivationPanel, { readiness: activationReadiness(findCustomer(platform('activated', 'meets-floor'), 'noordlicht')), contract: contractEntry('customer-activation') }));
-  assert.doesNotMatch(done, /Activation control unavailable/);
+  // Release 2 feedback: no integration boundary, API path or technical vocabulary in the activation interface.
+  assert.doesNotMatch(activation, /Integration boundary|\/v1\/|floor|tenant|contract/i);
+  const done = renderToStaticMarkup(React.createElement(ActivationPanel, { readiness: activationReadiness(findCustomer(platform('activated', 'meets-floor'), 'noordlicht')) }));
+  assert.doesNotMatch(done, /Activation is not available yet/);
+  const ready = activationReadiness(findCustomer(platform('not-activated', 'meets-floor'), 'noordlicht'), { operationAvailable: true, freshnessMinutes: 60 });
+  assert.equal(ready.state, 'ready');
+  assert.match(ready.checks.find(c => c.id === 'activation-endpoint').detail, /older than 60 minutes/);
+  assert.doesNotMatch(JSON.stringify(ready.checks.map(c => [c.label, c.detail]).concat(ready.summary)), /15 minutes|floor|contract|tenant/i);
   const boundaries = renderToStaticMarkup(React.createElement(IntegrationBoundaryTable, { entries: [...customerAdministrationContract] }));
   // Since DEMO-11 every listed capability has a backend; none is shown as available before its gate.
   assert.doesNotMatch(boundaries, /Awaiting backend/); assert.match(boundaries, /Implemented · held/);
-  assert.match(renderToStaticMarkup(React.createElement(EligibilityPanel, { customer, floor: 2 })), /platform authority does not count/);
+  const eligibility = renderToStaticMarkup(React.createElement(EligibilityPanel, { customer, floor: 2 }));
+  assert.match(eligibility, /your platform account does not count/); assert.doesNotMatch(eligibility, /floor|tenant|contract/i);
 });
 
 test('search evidence export reports only server-returned citations and provenance', () => {

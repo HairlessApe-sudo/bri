@@ -71,27 +71,27 @@ export function findCustomer(context, id) {
 }
 
 // Readiness is presentation only: it never authorizes or performs activation.
-export function activationReadiness(customer, { operationAvailable = false } = {}) {
+export function activationReadiness(customer, { operationAvailable = false, freshnessMinutes = 15 } = {}) {
   if (!customer) return { state: 'unknown', summary: 'Customer status is unavailable.', checks: [] };
   const floor = customer.eligibility === 'meets-floor' ? 'met' : customer.eligibility === 'below-floor' ? 'unmet' : 'unknown';
   const checks = [
-    { id: 'registered', label: 'Customer tenant exists in BRI', state: 'met', detail: `Tenant ${customer.tenantId} is reported by the platform status contract.` },
-    { id: 'administrator-floor', label: `At least ${ADMINISTRATOR_FLOOR} eligible customer administrator accounts`, state: floor,
-      detail: floor === 'met' ? 'Reported as meeting the floor at this check.' : floor === 'unmet' ? 'Prepare and onboard the remaining administrator accounts first.' : 'Eligibility could not be confirmed; activation must not proceed.' },
+    { id: 'registered', label: 'Customer registered in BRI', state: 'met', detail: `${customer.name} is registered in BRI.` },
+    { id: 'administrator-floor', label: `At least ${ADMINISTRATOR_FLOOR} eligible customer administrators`, state: floor,
+      detail: floor === 'met' ? 'The minimum is met.' : floor === 'unmet' ? 'Prepare the remaining administrators and let them complete their account setup first.' : 'Eligibility could not be confirmed, so activation is not offered.' },
     operationAvailable
-      ? { id: 'activation-endpoint', label: 'Supported activation operation', state: 'met', detail: 'Available to your verified platform session (requires authenticator verification within 15 minutes).' }
-      : { id: 'activation-endpoint', label: 'Supported activation operation', state: 'pending-integration', detail: 'Implemented; held in this environment until installation approval.' },
+      ? { id: 'activation-endpoint', label: 'Activation available to you', state: 'met', detail: `Available to your platform account. If your last authenticator verification is older than ${freshnessMinutes} minutes, BRI asks for a new code when you activate.` }
+      : { id: 'activation-endpoint', label: 'Activation available to you', state: 'pending-integration', detail: 'Activation has not been switched on for BRI yet.' },
   ];
   if (customer.activation === 'activated') {
     return { state: 'activated', summary: 'This customer is already activated.', checks };
   }
   const state = floor === 'met' ? (operationAvailable ? 'ready' : 'awaiting-integration') : floor === 'unmet' ? 'blocked' : 'unknown';
   const summary = state === 'ready'
-    ? 'Two eligible administrators are reported. Activation is available.'
+    ? 'At least two administrators are eligible. You can activate this customer.'
     : state === 'awaiting-integration'
-    ? 'Prerequisites reported met. Activation stays unavailable until the operation is enabled in this environment.'
-    : state === 'blocked' ? 'Activation is blocked: the administrator floor is not met.'
-      : 'Activation readiness cannot be determined.';
+    ? 'The requirements are met, but activation has not been switched on for BRI yet.'
+    : state === 'blocked' ? 'Activation is blocked: fewer than two customer administrators are eligible.'
+      : 'BRI could not confirm whether this customer is ready for activation.';
   return { state, summary, checks };
 }
 

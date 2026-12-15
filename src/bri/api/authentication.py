@@ -176,6 +176,16 @@ class SupabaseTokenVerifier:
         return value > now if not allow_future else value <= now + 60
 
     async def verify(self, access_token: str) -> AuthenticatedIdentity:
+        return await self._verify(access_token, account_setup=False)
+
+    async def verify_account_setup(self, access_token: str) -> AuthenticatedIdentity:
+        """Release 2 account setup only (POST /v1/account/initial-password). Identical verification, except that an
+        account BRI prepared which has no verified authenticator yet and still has to set its own password
+        (app_metadata.bri_password_change_required) is accepted at aal1, so it can set the password before enrolling
+        its authenticator. Every other account still needs a TOTP-verified aal2 session."""
+        return await self._verify(access_token, account_setup=True)
+
+    async def _verify(self, access_token: str, *, account_setup: bool) -> AuthenticatedIdentity:
         if not isinstance(access_token, str) or not access_token or len(access_token) > 16_384:
             raise AuthenticationRejected("Invalid access token")
 
@@ -244,7 +254,10 @@ class SupabaseTokenVerifier:
             if isinstance(method, dict) and isinstance(method.get("method"), str)
         }))
         if claims.get("aal") != "aal2" or "totp" not in methods or not has_verified_totp_factor:
-            raise MfaRejected("Verified TOTP MFA is required")
+            app_metadata = user.get("app_metadata")
+            setup_pending = isinstance(app_metadata, dict) and app_metadata.get("bri_password_change_required") is True
+            if not (account_setup and setup_pending and not has_verified_totp_factor and claims.get("aal") == "aal1"):
+                raise MfaRejected("Verified TOTP MFA is required")
         identity = AuthenticatedIdentity(
             auth_user_id=auth_user_id,
             session_id=session_id,

@@ -127,3 +127,5 @@
 .muted{color:var(--muted)}
 .temporary-password{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap}
 .step-up-panel input{max-width:140px;letter-spacing:.2em}
+
+.audit-filter-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px 16px;align-items:end}.audit-filter-grid .admin-form-actions{grid-column:1/-1}.audit-filter-grid select,.audit-filter-grid input{width:100%}

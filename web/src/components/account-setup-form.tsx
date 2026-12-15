@@ -2,44 +2,68 @@
 
 import { useEffect, useState, type FormEvent } from 'react';
 import { useRouter } from 'next/navigation';
-import { accountSetupRequired } from '@/lib/auth-flow.mjs';
+import { ADMINISTRATOR_CONFIRMATION, ONBOARDING_CONTINUATION_KEY, accountSetupRequired } from '@/lib/auth-flow.mjs';
 import { PASSWORD_RULE, passwordAcceptable } from '@/lib/customer-onboarding-client.mjs';
 import { createSupabaseBrowserClient } from '@/lib/supabase/browser';
 
-type Phase = 'checking' | 'ready' | 'saving' | 'unavailable';
+type Phase = 'checking' | 'link' | 'opening' | 'ready' | 'saving' | 'expired' | 'unavailable';
+const TOKEN = /^[A-Za-z0-9_-]{16,256}$/;
 
+// Steps for an administrator account BRI prepared: 1. open the single-use setup link (or sign in with a
+// temporary password), 2. choose a password, 3. set up the authenticator app, 4. confirm administrator access.
 export function AccountSetupForm({ enabled }: { enabled: boolean }) {
   const router = useRouter();
   const [phase, setPhase] = useState<Phase>('checking');
+  const [token, setToken] = useState<string | null>(null);
   const [password, setPassword] = useState('');
   const [repeat, setRepeat] = useState('');
   const [error, setError] = useState<string | null>(null);
 
+  async function continueWithAccount(cancelled = () => false) {
+    const auth = createSupabaseBrowserClient().auth;
+    const { data: userData } = await auth.getUser();
+    if (!userData?.user) { router.replace('/login?reason=session-expired'); return; }
+    if (!accountSetupRequired(userData.user.app_metadata)) { router.replace(ADMINISTRATOR_CONFIRMATION); return; }
+    const { data: factors } = await auth.mfa.listFactors();
+    const verified = Boolean(factors?.totp?.some(f => f.status === 'verified'));
+    if (verified) {
+      // An account that already has an authenticator verifies it before changing its password.
+      const { data: assurance } = await auth.mfa.getAuthenticatorAssuranceLevel();
+      if (assurance?.currentLevel !== 'aal2') { router.replace('/auth/mfa/challenge'); return; }
+    }
+    if (!cancelled()) setPhase('ready');
+  }
+
   useEffect(() => {
     if (!enabled) { setPhase('unavailable'); return; }
     let cancelled = false;
-    (async () => {
-      const auth = createSupabaseBrowserClient().auth;
-      // An invitation link returns the session in the URL fragment; take it and remove it from the address bar.
-      const fragment = new URLSearchParams(window.location.hash.slice(1));
-      const access = fragment.get('access_token'); const refresh = fragment.get('refresh_token');
-      if (access && refresh) {
-        window.history.replaceState(null, '', window.location.pathname);
-        const { error: sessionError } = await auth.setSession({ access_token: access, refresh_token: refresh });
-        if (sessionError) { if (!cancelled) setPhase('unavailable'); return; }
-      }
-      const { data: userData } = await auth.getUser();
-      if (!userData?.user) { router.replace('/login?reason=session-expired'); return; }
-      if (!accountSetupRequired(userData.user.app_metadata)) { router.replace('/auth/administrator-confirmation'); return; }
-      const { data: assurance } = await auth.mfa.getAuthenticatorAssuranceLevel();
-      const { data: factors } = await auth.mfa.listFactors();
-      const verified = Boolean(factors?.totp?.some(f => f.status === 'verified'));
-      if (!verified) { router.replace('/auth/mfa/enroll'); return; }
-      if (assurance?.currentLevel !== 'aal2') { router.replace('/auth/mfa/challenge'); return; }
-      if (!cancelled) setPhase('ready');
-    })().catch(() => { if (!cancelled) setPhase('unavailable'); });
+    const params = new URLSearchParams(window.location.search);
+    const linkToken = params.get('token_hash');
+    if (linkToken !== null || params.has('type')) {
+      // Keep the one-time token out of the address bar, history and any later referrer.
+      window.history.replaceState(null, '', window.location.pathname);
+      if (params.get('type') === 'recovery' && linkToken && TOKEN.test(linkToken)) { setToken(linkToken); setPhase('link'); }
+      else setPhase('expired');
+      return;
+    }
+    continueWithAccount(() => cancelled).catch(() => { if (!cancelled) setPhase('unavailable'); });
     return () => { cancelled = true; };
-  }, [enabled, router]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [enabled]);
+
+  // The link is used only here, on an explicit click: mail scanners that open links do not consume it.
+  async function openLink() {
+    if (!token) return;
+    setPhase('opening'); setError(null);
+    try {
+      const auth = createSupabaseBrowserClient().auth;
+      await auth.signOut({ scope: 'local' }).catch(() => {});  // never continue in another account's session
+      const { error: verifyError } = await auth.verifyOtp({ token_hash: token, type: 'recovery' });
+      setToken(null);
+      if (verifyError) { setPhase('expired'); return; }
+      await continueWithAccount();
+    } catch { setPhase('expired'); }
+  }
 
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -56,14 +80,26 @@ export function AccountSetupForm({ enabled }: { enabled: boolean }) {
         setError(detail); setPhase('ready'); return;
       }
       setPassword(''); setRepeat('');
-      await createSupabaseBrowserClient().auth.refreshSession();
-      router.replace('/auth/administrator-confirmation');
+      const auth = createSupabaseBrowserClient().auth;
+      await auth.refreshSession();
+      const { data: factors } = await auth.mfa.listFactors();
+      if (factors?.totp?.some(f => f.status === 'verified')) { router.replace(ADMINISTRATOR_CONFIRMATION); return; }
+      try { window.sessionStorage.setItem(ONBOARDING_CONTINUATION_KEY, '1'); } catch { /* the confirmation link on sign-in still works */ }
+      router.replace('/auth/mfa/enroll');
     } catch { setError('Your password could not be saved. Nothing was changed; try again.'); setPhase('ready'); }
   }
 
-  if (phase === 'checking') return <p className="auth-notice" role="status">Checking your account…</p>;
-  if (phase === 'unavailable') return <p className="auth-error" role="alert">Account setup is not available right now. If your invitation has expired, ask your BRI platform administrator for a new one. <a href="/login">Back to sign in</a></p>;
+  if (phase === 'checking' || phase === 'opening') return <p className="auth-notice" role="status">{phase === 'opening' ? 'Opening your setup link…' : 'Checking your account…'}</p>;
+  if (phase === 'unavailable') return <p className="auth-error" role="alert">Account setup is not available right now. Try again later or contact BRI support. <a href="/login">Back to sign in</a></p>;
+  if (phase === 'expired') return <div className="auth-error" role="alert"><p><strong>This setup link has expired or has already been used.</strong></p>
+    <p>Ask your Black Raven Studios contact or BRI support for new onboarding instructions. A new link replaces this one. If you already chose your password, <a href="/login">sign in</a> instead.</p></div>;
+  if (phase === 'link') return <div className="auth-form">
+    <ol className="setup-steps"><li><strong>Choose your password</strong></li><li>Set up your authenticator app</li><li>Confirm your administrator access</li></ol>
+    <p className="field-hint">Your personal setup link works once. Choose Continue when you are ready to set your password.</p>
+    <button className="auth-submit" type="button" onClick={() => void openLink()}>Continue</button>
+  </div>;
   return <form className="auth-form" onSubmit={submit} noValidate>
+    <ol className="setup-steps"><li><strong>Choose your password</strong></li><li>Set up your authenticator app</li><li>Confirm your administrator access</li></ol>
     <label>New password<input type="password" autoComplete="new-password" value={password} maxLength={128} onChange={e => { setPassword(e.target.value); setError(null); }} /></label>
     <label>Repeat new password<input type="password" autoComplete="new-password" value={repeat} maxLength={128} onChange={e => { setRepeat(e.target.value); setError(null); }} /></label>
     <p className="field-hint">{PASSWORD_RULE}</p>

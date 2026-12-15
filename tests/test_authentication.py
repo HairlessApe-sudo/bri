@@ -298,3 +298,39 @@ class SupabaseTokenVerifierTests(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AccountSetupVerification(unittest.IsolatedAsyncioTestCase):
+    """Release 2 completion: only POST /v1/account/initial-password may accept aal1, and only for an account BRI
+    prepared that has no verified authenticator yet and still has to set its own password."""
+
+    def verifier(self, user: dict) -> SupabaseTokenVerifier:
+        def handler(request: httpx.Request) -> httpx.Response:
+            response = auth_server_response(request, factors=user.get("factors", []))
+            body = response.json()
+            body.update({k: v for k, v in user.items() if k != "factors"})
+            return httpx.Response(response.status_code, json=body)
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        return SupabaseTokenVerifier(ISSUER.removesuffix("/auth/v1"), PUBLISHABLE_KEY, client=client)
+
+    async def test_aal1_accepted_only_for_pending_setup_without_authenticator(self) -> None:
+        aal1 = make_token(aal="aal1", amr=[{"method": "otp", "timestamp": int(time.time())}])
+        pending = {"app_metadata": {"bri_password_change_required": True}, "factors": []}
+        identity = await self.verifier(pending).verify_account_setup(aal1)
+        self.assertEqual(identity.assurance_level, "aal1")
+        self.assertIsNone(identity.totp_authenticated_at)
+        with self.assertRaises(AuthenticationRejected):
+            await self.verifier(pending).verify(aal1)  # every other endpoint still requires aal2
+        for user in ({"app_metadata": {"bri_password_change_required": False}, "factors": []},
+                     {"app_metadata": {}, "factors": []},
+                     {"app_metadata": {"bri_password_change_required": True},
+                      "factors": [{"factor_type": "totp", "status": "verified"}]},
+                     {"user_metadata": {"bri_password_change_required": True}, "factors": []}):
+            with self.subTest(user=user), self.assertRaises(AuthenticationRejected):
+                await self.verifier(user).verify_account_setup(aal1)
+
+    async def test_aal2_still_works_for_setup(self) -> None:
+        user = {"app_metadata": {"bri_password_change_required": True},
+                "factors": [{"factor_type": "totp", "status": "verified"}]}
+        identity = await self.verifier(user).verify_account_setup(make_token())
+        self.assertEqual(identity.assurance_level, "aal2")

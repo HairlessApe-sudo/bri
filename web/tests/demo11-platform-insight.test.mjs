@@ -23,10 +23,18 @@ test('structure tree: hierarchy, ordering, detached and cyclic nodes never vanis
   assert.equal(insight.nodeTypeLabel('regional_office'), 'Regional office');
 });
 
-test('audit helpers: filters cover exactly the platform lifecycle events; references are short', () => {
+test('audit helpers: filters cover exactly the platform lifecycle and onboarding events; references are short', () => {
   const types = insight.AUDIT_FILTERS.map(([v]) => v).filter(Boolean);
-  assert.deepEqual(types.sort(), ['platform.client.activated', 'platform.client_admin.prepared', 'platform.client_admin.recovery_prepared',
+  assert.deepEqual(types.sort(), ['platform.client.activated', 'platform.client_admin.onboarding_issued', 'platform.client_admin.onboarding_sent',
+    'platform.client_admin.prepared', 'platform.client_admin.recovery_prepared',
     'platform.client_admin.suspended', 'platform.tenant.created', 'tenant.client_admin.confirmed', 'tenant.client_admin.suspended']);
+  assert.equal(insight.outcomeLabel('success', 'platform.client_admin.onboarding_sent'), 'Accepted by mail server');
+  assert.equal(insight.outcomeLabel('failure', 'platform.client_admin.onboarding_sent'), 'Sending failed');
+  // Amsterdam calendar days: winter (+01:00) and summer (+02:00); the end date is inclusive (next day's start).
+  assert.equal(insight.amsterdamDayStart('2026-12-15'), '2026-12-14T23:00:00.000Z');
+  assert.equal(insight.amsterdamDayStart('2026-07-01'), '2026-06-30T22:00:00.000Z');
+  assert.equal(insight.amsterdamDayStart('2026-12-15', { nextDay: true }), '2026-12-15T23:00:00.000Z');
+  for (const bad of ['2026-02-30', '15-12-2026', '', null, "2026-12-15'"]) assert.equal(insight.amsterdamDayStart(bad), null, String(bad));
   assert.equal(insight.shortId('c3333333-3333-4333-8333-333333333333'), 'c3333333');
   assert.match(insight.formatTimestamp('2026-12-11T10:00:00Z'), /11 Dec 2026/);
   const source = read('lib/platform-customers.ts');
@@ -38,13 +46,21 @@ test('insight reads stay server-side, platform-gated and separately flagged', ()
   const session = read('lib/navigation-session.ts');
   assert.match(session, /readCustomerStructure[\s\S]*?platform_administrator\) return null/);
   assert.match(session, /readCustomerAudit[\s\S]*?platform_administrator\) return null/);
+  assert.match(session, /readPlatformAudit[\s\S]*?platform_administrator\) return null/);
+  assert.match(session, /readAdministratorOptions[\s\S]*?platform_administrator\) return \[\]/);
   const lib = read('lib/platform-customers.ts');
   assert.match(lib, /insightEnabled = \(\) => process\.env\.BRI_UI_PLATFORM_INSIGHT === 'qualified'/);
   assert.match(lib, /^import 'server-only';/);
   const detail = read('app/(authenticated)/platform-administration/customers/[customerId]/page.tsx');
   assert.doesNotMatch(detail, /StructurePanel|readCustomerStructure/); // Release 2: structure left the platform view
-  assert.match(detail, /\{insight \? <AuditPanel/);
-  assert.match(detail, /\.catch\(\(\) => \{ auditUnavailable = true; return null; \}\)/);
+  assert.doesNotMatch(detail, /AuditPanel|readCustomerAudit/);  // Release 2 completion: audit history has its own page
+  const audit = read('app/(authenticated)/platform-administration/audit/page.tsx');
+  assert.match(audit, /requireNavigationContext\('platform'\)/);
+  assert.match(audit, /if \(!platformAuditEnabled\(\)\)/);
+  assert.match(audit, /catch \{ unavailable = true; \}/);
+  assert.match(lib, /platformAuditEnabled = \(\) => process\.env\.BRI_UI_PLATFORM_AUDIT === 'qualified'/);
+  assert.match(lib, /PLATFORM_AUDIT_TYPES as readonly string\[\]\)\.includes\(e\.event_type/, 'unknown event types are rejected');
+  assert.doesNotMatch(audit, /setup_url|token_hash/);
   const view = read('components/customer-insight.tsx');
   assert.doesNotMatch(view, /href="\/(?:knowledge|intelligence|sources|organization|users)/);
   assert.match(view, /grants no access to the customer’s workspace/);

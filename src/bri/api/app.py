@@ -7,6 +7,7 @@ import ipaddress
 import logging
 import hmac
 import os
+from functools import partial
 import re
 import time
 from dataclasses import dataclass, field
@@ -688,7 +689,7 @@ def create_app(
         request: Request,
         authorization: str | None,
         x_dev_identity: str | None,
-        *, typed: bool = False,
+        *, typed: bool = False, account_setup: bool = False,
     ) -> AuthenticatedIdentity:
         request.state.audit_phase = "authentication"
         if active_settings.auth_mode != "supabase":
@@ -705,7 +706,8 @@ def create_app(
         if active_token_verifier is None:
             raise HTTPException(status_code=503, detail="Authentication is not configured")
         try:
-            identity: AuthenticatedIdentity = await active_token_verifier.verify(access_token)
+            setup_verify = getattr(active_token_verifier, 'verify_account_setup', None) if account_setup else None
+            identity: AuthenticatedIdentity = await (setup_verify or active_token_verifier.verify)(access_token)
         except MfaRejected as exc:
             request.state.audit_phase = "mfa"
             raise HTTPException(status_code=401, detail="Authentication was rejected",
@@ -1070,6 +1072,33 @@ def create_app(
         return await platform_insight_response(request, authorization, x_dev_identity, read_audit, customer,
                                                event_type=event_type, before=before, before_id=before_id, limit=limit)
 
+    @app.get('/v1/platform/audit', tags=['identity'])
+    async def platform_audit_history(request: Request, customer: str | None = Query(default=None, max_length=64),
+                                     administrator: str | None = Query(default=None, max_length=36),
+                                     event_type: str | None = Query(default=None, alias='type', max_length=64),
+                                     outcome: str | None = Query(default=None, max_length=16),
+                                     since: str | None = Query(default=None, alias='from', max_length=40),
+                                     until: str | None = Query(default=None, alias='to', max_length=40),
+                                     before: str | None = Query(default=None, max_length=40),
+                                     before_id: str | None = Query(default=None, max_length=36),
+                                     limit: int = Query(default=25, ge=1, le=100), authorization: str | None = Header(default=None),
+                                     x_dev_identity: str | None = Header(default=None, alias='X-Dev-Identity')):
+        from bri.api.platform_insight import InvalidInsightRequest, read_platform_audit
+        dsn = os.environ.get('BRI_CUSTOMER_ADMIN_DATABASE_URL')
+        if os.environ.get('BRI_PLATFORM_AUDIT') != 'qualified' or not dsn:
+            raise HTTPException(status_code=404, detail='Platform audit history is not enabled')
+        identity = await verify_remote_identity(request, authorization, x_dev_identity, typed=True)
+        try:
+            result = await run_in_threadpool(partial(read_platform_audit, customer=customer, administrator=administrator,
+                                                     event_type=event_type, outcome=outcome, since=since, until=until,
+                                                     before=before, before_id=before_id, limit=limit),
+                                             active_settings.supabase_url, dsn, identity)
+        except CustomerPreparationDenied as exc:
+            raise HTTPException(status_code=403, detail='Platform audit history denied') from exc
+        except InvalidInsightRequest as exc:
+            raise HTTPException(status_code=422, detail='Invalid request') from exc
+        return JSONResponse(headers={'Cache-Control': 'no-store'}, content=result)
+
     @app.get('/v1/platform/customers', tags=['identity'])
     async def platform_customer_directory(request: Request, authorization: str | None = Header(default=None),
                                         x_dev_identity: str | None = Header(default=None, alias='X-Dev-Identity')):
@@ -1155,15 +1184,36 @@ def create_app(
             raise HTTPException(status_code=403, detail='Customer directory denied') from exc
         return JSONResponse(headers={'Cache-Control': 'no-store'}, content=rows)
 
-    @app.post('/v1/platform/customers/{customer}/administrators/{principal}/invitation', tags=['identity'])
-    async def resend_customer_administrator_invitation(request: Request, customer: str, principal: UUID,
-                                                       authorization: str | None = Header(default=None),
-                                                       x_dev_identity: str | None = Header(default=None, alias='X-Dev-Identity')) -> JSONResponse:
-        from bri.api.customer_onboarding import resend_invitation
+    @app.post('/v1/platform/customers/{customer}/administrators/{principal}/onboarding', status_code=201, tags=['identity'])
+    async def issue_customer_administrator_onboarding(request: Request, customer: str, principal: UUID,
+                                                      authorization: str | None = Header(default=None),
+                                                      x_dev_identity: str | None = Header(default=None, alias='X-Dev-Identity')) -> JSONResponse:
+        """Issues a single-use setup link for the website server to send in the BRI onboarding emails. The edge
+        token restricts this to the website server; the response is never cached and never logged."""
+        from bri.api.customer_onboarding import issue_onboarding
         dsn = onboarding_dsn()
         identity = await verify_remote_identity(request, authorization, x_dev_identity, typed=True)
         try:
-            result = await run_in_threadpool(resend_invitation, active_settings.supabase_url, dsn, identity, customer, principal)
+            result = await run_in_threadpool(issue_onboarding, active_settings.supabase_url, dsn, identity, customer,
+                                             principal, UUID(str(request.state.request_id)))
+        except Exception as exc:
+            raise onboarding_errors(exc) from exc
+        return JSONResponse(status_code=201, headers={'Cache-Control': 'no-store', 'Pragma': 'no-cache'}, content=result)
+
+    @app.post('/v1/platform/customers/{customer}/administrators/{principal}/onboarding/outcome', tags=['identity'])
+    async def record_customer_administrator_onboarding(request: Request, customer: str, principal: UUID,
+                                                       payload: dict = Body(...), authorization: str | None = Header(default=None),
+                                                       x_dev_identity: str | None = Header(default=None, alias='X-Dev-Identity')) -> JSONResponse:
+        from bri.api.customer_onboarding import OnboardingOutcome, record_onboarding_outcome
+        dsn = onboarding_dsn()
+        try:
+            parsed = OnboardingOutcome.model_validate(payload)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail='The sending outcome is invalid') from exc
+        identity = await verify_remote_identity(request, authorization, x_dev_identity, typed=True)
+        try:
+            result = await run_in_threadpool(record_onboarding_outcome, active_settings.supabase_url, dsn, identity,
+                                             customer, principal, parsed, UUID(str(request.state.request_id)))
         except Exception as exc:
             raise onboarding_errors(exc) from exc
         return JSONResponse(headers={'Cache-Control': 'no-store'}, content=result)
@@ -1192,7 +1242,7 @@ def create_app(
             parsed = InitialPassword.model_validate(payload)
         except ValueError as exc:
             raise HTTPException(status_code=422, detail='Use at least 12 characters with upper- and lower-case letters and a digit') from exc
-        identity = await verify_remote_identity(request, authorization, x_dev_identity, typed=True)
+        identity = await verify_remote_identity(request, authorization, x_dev_identity, typed=True, account_setup=True)
         try:
             await run_in_threadpool(set_initial_password, active_settings.supabase_url, identity, parsed)
         except ValueError as exc:

@@ -83,3 +83,18 @@ export async function readCustomerAudit(tenant: string, options: { type?: string
   const { customerAudit } = await import('./platform-customers');
   return customerAudit(session.accessToken, tenant, options);
 }
+
+// 0012 platform audit history and its administrator filter: platform sessions only.
+export async function readPlatformAudit(filters: import('./platform-customers').PlatformAuditFilters) {
+  const session = await acquire();
+  if (session.mode !== 'supabase' || !session.context.authorization.platform_administrator) return null;
+  const { platformAudit } = await import('./platform-customers');
+  return platformAudit(session.accessToken, filters);
+}
+
+export async function readAdministratorOptions(tenant: string) {
+  const session = await acquire();
+  if (session.mode !== 'supabase' || !session.context.authorization.platform_administrator) return [];
+  const { customerAdministratorOptions } = await import('./platform-customers');
+  return customerAdministratorOptions(session.accessToken, tenant);
+}

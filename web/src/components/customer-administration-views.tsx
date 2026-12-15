@@ -20,9 +20,9 @@ export function activationTone(activation: string) { return activation === 'acti
 export function eligibilityTone(eligibility: string) { return eligibility === 'meets-floor' ? 'positive' : eligibility === 'below-floor' ? 'warning' : 'neutral'; }
 
 export function CustomerDirectoryTable({ customers }: { customers: Customer[] }) {
-  if (!customers.length) return <p className="inline-empty" role="status">No customer status is available from the platform status contract for this session.</p>;
+  if (!customers.length) return <p className="inline-empty" role="status">No customer status is available for your account right now.</p>;
   return <div className="table-wrap"><table className="customer-table">
-    <thead><tr><th>Customer</th><th>Tenant</th><th>Activation</th><th>Administrator eligibility</th><th>Source</th><th><span className="sr-only">Open</span></th></tr></thead>
+    <thead><tr><th>Customer</th><th>Identifier</th><th>Activation</th><th>Administrator eligibility</th><th>Source</th><th><span className="sr-only">Open</span></th></tr></thead>
     <tbody>{customers.map(customer => <tr key={customer.id}>
       <td><a className="knowledge-title" href={`/platform-administration/customers/${encodeURIComponent(customer.id)}`}>{customer.name}</a><small className="cell-note">{customer.kind}</small></td>
       <td className="mono">{customer.tenantId}</td>
@@ -38,21 +38,21 @@ export function CustomerSummary({ customer }: { customer: Customer }) {
   return <dl className="provenance-grid">
     <div><dt>Customer</dt><dd>{customer.name}</dd></div>
     <div><dt>Type</dt><dd>{customer.kind}</dd></div>
-    <div><dt>Tenant identifier</dt><dd className="mono">{customer.tenantId}</dd></div>
+    <div><dt>Identifier</dt><dd className="mono">{customer.tenantId}</dd></div>
     <div><dt>Activation</dt><dd><StatusPill tone={activationTone(customer.activation)}>{customer.activationLabel}</StatusPill></dd></div>
   </dl>;
 }
 
 export function EligibilityPanel({ customer, floor }: { customer: Customer; floor: number }) {
   return <section className="content-panel" aria-labelledby="eligibility-title">
-    <div className="panel-toolbar"><div><p className="section-kicker">LIVE · PLATFORM STATUS CONTRACT</p><h2 id="eligibility-title">Administrator eligibility</h2></div>
+    <div className="panel-toolbar"><div><p className="section-kicker">LIVE STATUS</p><h2 id="eligibility-title">Administrator eligibility</h2></div>
       <StatusPill tone={eligibilityTone(customer.eligibility)}>{customer.eligibilityLabel}</StatusPill></div>
-    <p className="panel-copy">{customer.name} requires at least {floor} eligible customer administrator accounts before activation. Both accounts may belong to the same person; platform authority does not count towards this minimum.</p>
-    <p className="panel-copy">The status is read fresh for each page load. Meeting the floor does not grant tenant permissions or approve an operation. Individual account names are not exposed by this contract.</p>
+    <p className="panel-copy">{customer.name} needs at least {floor} eligible customer administrators before activation. Two administrator accounts may belong to the same person; your platform account does not count towards this minimum.</p>
+    <p className="panel-copy">The status is checked each time the page loads. Meeting the minimum does not give anyone access to the customer or approve any action.</p>
   </section>;
 }
 
-export function ActivationPanel({ readiness, contract, control }: { readiness: Readiness; contract: ContractEntry; control?: React.ReactNode }) {
+export function ActivationPanel({ readiness, control }: { readiness: Readiness; control?: React.ReactNode }) {
   const tone = readiness.state === 'activated' ? 'positive' : readiness.state === 'blocked' ? 'warning' : 'pending';
   const label = readiness.state === 'activated' ? 'Activated' : readiness.state === 'ready' ? 'Ready' : readiness.state === 'blocked' ? 'Blocked' : readiness.state === 'awaiting-integration' ? 'Held' : 'Unknown';
   return <section className="content-panel" aria-labelledby="activation-title">
@@ -62,8 +62,7 @@ export function ActivationPanel({ readiness, contract, control }: { readiness: R
       <span className="readiness-state">{checkLabels[check.state]}</span><strong>{check.label}</strong><small>{check.detail}</small></li>)}</ol>
     {readiness.state === 'ready' && control}
     {readiness.state !== 'activated' && readiness.state !== 'ready' && <div className="integration-note">
-      <p><strong>Activation control unavailable.</strong> {readiness.state === 'blocked' ? 'Two customer administrators must confirm their own access first.' : 'Activation is not enabled in this environment, so no control is presented that would appear to succeed.'}</p>
-      <p className="mono">Integration boundary: {contract.method} {contract.path}</p>
+      <p><strong>Activation is not available yet.</strong> {readiness.state === 'blocked' ? 'At least two customer administrators must complete their account setup and confirm their own access first.' : readiness.state === 'awaiting-integration' ? 'Activation has not been switched on for BRI yet.' : 'BRI could not confirm whether this customer is ready, so activation is not offered.'}</p>
     </div>}
   </section>;
 }

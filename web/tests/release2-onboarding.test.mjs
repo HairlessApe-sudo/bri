@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { ACCOUNT_SETUP, accountSetupRequired, completeBriAuth } from '../src/lib/auth-flow.mjs';
+import { ACCOUNT_SETUP, ADMINISTRATOR_CONFIRMATION, accountSetupRequired, completeBriAuth } from '../src/lib/auth-flow.mjs';
+import { TEMPLATES, escapeHtml, renderTemplate } from '../src/lib/email/templates.mjs';
+import { buildOnboardingEmails, parseOnboardingIssue, readOnboardingMailConfig, sendOnboardingEmails } from '../src/lib/email/onboarding-mail.mjs';
 import { onboardingPath, parseAdministratorAccounts, parseAdministratorRows, parseProvisioningReceipt, passwordAcceptable } from '../src/lib/customer-onboarding-client.mjs';
 import { customerOnboardingUrl } from '../src/lib/backend-proxy.mjs';
 
@@ -25,7 +27,7 @@ test('provisioning receipt: exact accounts, temporary password only for that set
   const requested = parseAdministratorRows([row(1), row(2, 'invitation'), row(3)]).administrators;
   const body = { status: 'pending', administrators: [
     { email: 'admin1@brstudios.nl', first_name: 'First1', last_name: 'Last1', setup: 'temporary_password', temporary_password: 'Abcdefgh1234!xyz', principal_id: 'p1' },
-    { email: 'admin2@brstudios.nl', first_name: 'First2', last_name: 'Last2', setup: 'invitation_sent', principal_id: 'p2' },
+    { email: 'admin2@brstudios.nl', first_name: 'First2', last_name: 'Last2', setup: 'onboarding_email', principal_id: 'p2' },
     { email: 'admin3@brstudios.nl', first_name: 'First3', last_name: 'Last3', setup: 'existing_account', principal_id: 'p3' }] };
   const parsed = parseProvisioningReceipt(201, body, requested);
   assert.equal(parsed.length, 3);
@@ -38,22 +40,30 @@ test('provisioning receipt: exact accounts, temporary password only for that set
 });
 
 test('administrator list parsing and fixed backend paths', () => {
-  const rows = parseAdministratorAccounts([{ principal_id: '7d1f9a44-3c1b-4e5a-9b2c-1a2b3c4d5e6f', email: 'a@b.nl', first_name: 'A', last_name: 'B', stage: 'invitation_sent', eligible: false }]);
+  const rows = parseAdministratorAccounts([{ principal_id: '7d1f9a44-3c1b-4e5a-9b2c-1a2b3c4d5e6f', email: 'a@b.nl', first_name: 'A', last_name: 'B', stage: 'password_change_required', eligible: false,
+    onboarding: { status: 'submitted', last_sent_at: '2026-12-15T12:00:00+00:00', last_issued_at: '2026-12-15T11:59:58+00:00', submitted_count: 1 } }]);
   assert.equal(rows[0].name, 'A B');
+  assert.deepEqual(rows[0].onboarding, { status: 'submitted', lastSentAt: '2026-12-15T12:00:00+00:00', lastIssuedAt: '2026-12-15T11:59:58+00:00', submittedCount: 1 });
+  assert.equal(parseAdministratorAccounts([{ principal_id: 'x', stage: 'password_change_required', eligible: false, onboarding: { status: 'delivered' } }])[0].onboarding.status, 'none');
+  assert.equal(parseAdministratorAccounts([{ principal_id: 'x', stage: 'invitation_sent', eligible: false }]), null);
   assert.equal(parseAdministratorAccounts([{ principal_id: 'x', stage: 'unknown', eligible: false }]), null);
   const p = '7d1f9a44-3c1b-4e5a-9b2c-1a2b3c4d5e6f';
   assert.equal(onboardingPath('administrators', 'tenant-brs'), '/v1/platform/customers/tenant-brs/administrators');
-  assert.equal(onboardingPath('invitation', 'tenant-brs', p), `/v1/platform/customers/tenant-brs/administrators/${p}/invitation`);
-  assert.equal(onboardingPath('invitation', 'tenant-brs', '../x'), null);
+  assert.equal(onboardingPath('onboarding', 'tenant-brs', p), `/v1/platform/customers/tenant-brs/administrators/${p}/onboarding`);
+  assert.equal(onboardingPath('onboarding-outcome', 'tenant-brs', p), `/v1/platform/customers/tenant-brs/administrators/${p}/onboarding/outcome`);
+  assert.equal(onboardingPath('invitation', 'tenant-brs', p), null);
+  assert.equal(onboardingPath('onboarding', 'tenant-brs', '../x'), null);
   assert.equal(onboardingPath('administrators', 'Tenant-X'), null);
   const env = { BRI_UI_AUTH_MODE: 'supabase', BRI_API_ORIGIN: 'https://api.example.test', NODE_ENV: 'production' };
   assert.equal(customerOnboardingUrl(`/v1/platform/customers/tenant-brs/administrators/${p}/temporary-password`, env), `https://api.example.test/v1/platform/customers/tenant-brs/administrators/${p}/temporary-password`);
   assert.equal(customerOnboardingUrl('/v1/account/initial-password', env), 'https://api.example.test/v1/account/initial-password');
   assert.throws(() => customerOnboardingUrl('/v1/users', env));
-  assert.throws(() => customerOnboardingUrl('/v1/platform/customers/tenant-brs/administrators/x/invitation', env));
+  assert.equal(customerOnboardingUrl(`/v1/platform/customers/tenant-brs/administrators/${p}/onboarding/outcome`, env), `https://api.example.test/v1/platform/customers/tenant-brs/administrators/${p}/onboarding/outcome`);
+  assert.throws(() => customerOnboardingUrl(`/v1/platform/customers/tenant-brs/administrators/${p}/invitation`, env));
+  assert.throws(() => customerOnboardingUrl('/v1/platform/customers/tenant-brs/administrators/x/onboarding', env));
 });
 
-test('account setup: required after authenticator enrolment, before any BRI session', async () => {
+test('account setup: password first, then authenticator, then confirmation; never a BRI session before', async () => {
   assert.equal(accountSetupRequired({ bri_password_change_required: true }), true);
   assert.equal(accountSetupRequired({ bri_password_change_required: 'true' }), false);
   assert.equal(accountSetupRequired(undefined), false);
@@ -61,7 +71,13 @@ test('account setup: required after authenticator enrolment, before any BRI sess
   const startSession = async () => { started += 1; };
   assert.equal(await completeBriAuth({ currentLevel: 'aal2', nextLevel: 'aal2', hasVerifiedTotp: true, startSession, setupRequired: true }), ACCOUNT_SETUP);
   assert.equal(started, 0);
-  assert.equal(await completeBriAuth({ currentLevel: 'aal1', nextLevel: 'aal1', hasVerifiedTotp: false, startSession, setupRequired: true }), '/auth/mfa/enroll');
+  // No authenticator yet: the password comes first (Release 2 feedback order).
+  assert.equal(await completeBriAuth({ currentLevel: 'aal1', nextLevel: 'aal1', hasVerifiedTotp: false, startSession, setupRequired: true }), ACCOUNT_SETUP);
+  // An existing authenticator is verified before the password can be changed.
+  assert.equal(await completeBriAuth({ currentLevel: 'aal1', nextLevel: 'aal2', hasVerifiedTotp: true, startSession, setupRequired: true }), '/auth/mfa/challenge');
+  // After password and authenticator: confirmation, without starting a BRI session for the pending account.
+  assert.equal(await completeBriAuth({ currentLevel: 'aal2', nextLevel: 'aal2', hasVerifiedTotp: true, startSession, continueSetup: true }), ADMINISTRATOR_CONFIRMATION);
+  assert.equal(started, 0);
   assert.equal(await completeBriAuth({ currentLevel: 'aal2', nextLevel: 'aal2', hasVerifiedTotp: true, startSession }), '/workspace');
   assert.equal(started, 1);
   assert.equal(passwordAcceptable('short1A'), false);
@@ -81,4 +97,85 @@ test('onboarding interface: no provider identifiers or developer terms; review t
   assert.doesNotMatch(read('app/(authenticated)/platform-administration/customers/[customerId]/page.tsx'), /StructurePanel|\['structure'/);
   // Approved onboarding status window stays.
   assert.match(read('app/(authenticated)/platform-administration/customers/[customerId]/page.tsx'), /<OnboardingStepper steps=\{onboardingSteps\(customer, flags\)\} \/>/);
+});
+
+const ORIGIN = 'https://bri.brstudios.nl';
+const issueBody = (overrides = {}) => ({ reference: '5b0c0e0a-1111-4222-8333-444455556666', principal_id: '7d1f9a44-3c1b-4e5a-9b2c-1a2b3c4d5e6f',
+  email: 'ada@example.nl', first_name: 'Ada', last_name: 'de <Vries>', customer_name: 'Black Raven Studios', login_url: `${ORIGIN}/login`,
+  setup_url: `${ORIGIN}/auth/account-setup?token_hash=${'ab12'.repeat(14)}&type=recovery`, expires_at: '2026-12-16T12:00:00+00:00', expires_in_hours: 24, ...overrides });
+const mailEnv = { BRI_SMTP_HOST: 'smtp.strato.de', BRI_SMTP_PORT: '465', BRI_SMTP_USER: 'noreply@brstudios.nl', BRI_SMTP_PASSWORD: 'secret-not-real',
+  BRI_MAIL_FROM: 'BRI <noreply@brstudios.nl>', BRI_SUPPORT_EMAIL: 'support@brstudios.nl', BRI_WEB_ORIGIN: ORIGIN };
+
+test('mail configuration: BRS mail server over TLS, reported by variable name only', () => {
+  const ready = readOnboardingMailConfig(mailEnv);
+  assert.equal(ready.state, 'ready');
+  assert.equal(ready.config.secure, true);  // 465: implicit TLS
+  assert.equal(readOnboardingMailConfig({ ...mailEnv, BRI_SMTP_PORT: '587' }).config.secure, false);  // STARTTLS, required by the transport
+  const missing = readOnboardingMailConfig({ ...mailEnv, BRI_SMTP_PASSWORD: '' });
+  assert.deepEqual(missing, { state: 'incomplete', missing: ['BRI_SMTP_PASSWORD'] });
+  assert.doesNotMatch(JSON.stringify(readOnboardingMailConfig({ ...mailEnv, BRI_MAIL_FROM: 'x\r\nBcc: a@b.c' })), /secret-not-real/);
+  assert.deepEqual(readOnboardingMailConfig({ ...mailEnv, BRI_WEB_ORIGIN: 'http://bri.brstudios.nl' }).problems, ['BRI_WEB_ORIGIN']);
+});
+
+test('onboarding issue from the BRI API is accepted only in its exact form', () => {
+  const principalId = '7d1f9a44-3c1b-4e5a-9b2c-1a2b3c4d5e6f';
+  assert.equal(parseOnboardingIssue(issueBody(), { principalId, origin: ORIGIN }).email, 'ada@example.nl');
+  for (const bad of [issueBody({ setup_url: 'https://evil.example/auth/account-setup?token_hash=x' }), issueBody({ principal_id: 'other' }),
+                     issueBody({ login_url: 'https://evil.example/login' }), { ...issueBody(), extra: 1 }, issueBody({ email: 'a@b' })]) {
+    assert.equal(parseOnboardingIssue(bad, { principalId, origin: ORIGIN }), null);
+  }
+});
+
+test('email templates: welcome without link or password, activation with the single-use link; branded, escaped', () => {
+  assert.deepEqual(Object.keys(TEMPLATES).sort(), ['customer-administrator-activation', 'customer-administrator-welcome']);
+  const issue = parseOnboardingIssue(issueBody(), { principalId: '7d1f9a44-3c1b-4e5a-9b2c-1a2b3c4d5e6f', origin: ORIGIN });
+  const [welcome, activation] = buildOnboardingEmails(issue, readOnboardingMailConfig(mailEnv).config);
+  assert.equal(welcome.subject, 'Welcome to BRI — administrator account for Black Raven Studios');
+  for (const needle of ['Ada', 'Black Raven Studios', 'ada@example.nl', `${ORIGIN}/login`, 'Choose your own password', 'authenticator app', 'Confirm your administrator access', 'support@brstudios.nl']) {
+    assert.ok(welcome.text.includes(needle), needle);
+  }
+  assert.doesNotMatch(welcome.html + welcome.text, /token_hash|account-setup/);   // the welcome carries no access link
+  assert.equal(activation.subject, 'Activate your BRI account — Black Raven Studios');
+  assert.ok(activation.html.includes(escapeHtml(issue.setupUrl)) && activation.text.includes(issue.setupUrl));
+  assert.match(activation.text, /works once and expires after 24 hours/);
+  assert.match(activation.text, /new onboarding instructions/);
+  assert.match(welcome.html, /de &lt;Vries&gt;/); assert.doesNotMatch(welcome.html, /<Vries>/);
+  for (const mail of [welcome, activation]) {
+    assert.doesNotMatch(mail.html + mail.text, /password:\s*\S|temporary password|secret-not-real|<img|<script/i);
+    assert.equal(mail.from, 'BRI <noreply@brstudios.nl>'); assert.equal(mail.replyTo, 'support@brstudios.nl'); assert.equal(mail.to, 'ada@example.nl');
+    assert.doesNotMatch(mail.subject, /[\r\n]/);
+  }
+  assert.throws(() => renderTemplate('customer-administrator-activation', { ...issue, supportEmail: 'support@brstudios.nl', setupUrl: 'https://evil.example/x' }, { origin: ORIGIN }));
+  assert.throws(() => renderTemplate('customer-administrator-activation', { ...issue, supportEmail: 'support@brstudios.nl', expiresInHours: 48 }, { origin: ORIGIN }));
+  assert.throws(() => renderTemplate('password-recovery', {}));
+});
+
+test('sending: submitted only when the mail server accepted both; the second is not sent after a failure', async () => {
+  const issue = parseOnboardingIssue(issueBody(), { principalId: '7d1f9a44-3c1b-4e5a-9b2c-1a2b3c4d5e6f', origin: ORIGIN });
+  const config = readOnboardingMailConfig(mailEnv).config;
+  const sent = [];
+  assert.equal(await sendOnboardingEmails(issue, config, async m => { sent.push(m.subject); return { accepted: [m.to] }; }), 'submitted');
+  assert.deepEqual(sent.map(s => s.split(' ')[0]), ['Welcome', 'Activate']);
+  const attempts = [];
+  assert.equal(await sendOnboardingEmails(issue, config, async m => { attempts.push(m.subject); throw new Error('421'); }), 'failed');
+  assert.equal(attempts.length, 1);
+  assert.equal(await sendOnboardingEmails(issue, config, async () => ({ accepted: [], rejected: ['ada@example.nl'] })), 'failed');
+  assert.equal(await sendOnboardingEmails({ ...issue, setupUrl: 'https://evil.example/x' }, config, async () => { throw new Error('never'); }), 'failed');
+});
+
+test('onboarding route: setup link never reaches the browser; outcome recorded; first-factor session only for account setup', () => {
+  const route = read('lib/onboarding-route.ts');
+  const send = route.slice(route.indexOf('export async function sendOnboardingInstructions'));
+  assert.match(send, /readProxySessionToken\(supabase\.auth, true\)/);
+  assert.match(send, /onboardingReply\('sent', 200, \{ receipt: \{ principalId, recorded \} \}\)/);
+  assert.doesNotMatch(send, /receipt: \{[^}]*(setup|issue|token|email)/i);
+  assert.doesNotMatch(send, /console\.(log|info|warn|error)\([^)]*(issue|setupUrl|password|config\.)/);
+  assert.match(read('app/api/account/initial-password/route.ts'), /allowFirstFactor: true/);
+  assert.equal((route.match(/allowFirstFactor/g) ?? []).length, 2);
+  assert.match(read('lib/email/transport.ts'), /^import 'server-only';/);
+  assert.match(read('lib/email/transport.ts'), /rejectUnauthorized: true/);
+  const setup = read('components/account-setup-form.tsx');
+  assert.match(setup, /window\.history\.replaceState\(null, '', window\.location\.pathname\)/);
+  assert.match(setup, /onClick=\{\(\) => void openLink\(\)\}/);  // the link is used only on an explicit click
+  assert.match(setup, /verifyOtp\(\{ token_hash: token, type: 'recovery' \}\)/);
 });

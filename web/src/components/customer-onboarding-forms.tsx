@@ -6,7 +6,7 @@ import './customer-administration.css';
 import { useAuthenticatorStepUp, withStepUp } from '@/components/authenticator-step-up';
 import { StatusPill } from '@/components/customer-administration-views';
 import {
-  MAX_ADMINISTRATORS, OnboardingInputError, PLATFORM_FRESHNESS_SECONDS, SETUP_LABELS, STAGES, onboardingOutcomes,
+  COMMUNICATION, MAX_ADMINISTRATORS, OnboardingInputError, PLATFORM_FRESHNESS_SECONDS, SETUP_LABELS, STAGES, onboardingOutcomes,
   parseAdministratorRows, type AdministratorAccountRow, type AdministratorPayload, type AdministratorRow,
   type OnboardingOutcome, type ProvisionedAdministrator,
 } from '@/lib/customer-onboarding-client.mjs';
@@ -53,6 +53,7 @@ export function AdministratorProvisioningForm({ customer, existingCount, invitat
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<ProvisionedAdministrator[] | null>(null);
+  const [sending, setSending] = useState<Record<string, 'sending' | 'sent' | 'failed'>>({});
   const { ensureFresh, prompt } = useAuthenticatorStepUp(PLATFORM_FRESHNESS_SECONDS);
 
   const update = (index: number, key: keyof AdministratorRow, value: string) => {
@@ -71,7 +72,20 @@ export function AdministratorProvisioningForm({ customer, existingCount, invitat
       const sent = await withStepUp(ensureFresh, () => send(`/api/platform/customers/${encodeURIComponent(customer.tenantId)}/administrators`, 'POST', review));
       if (!sent) return;
       const receipt = sent.status === 201 && sent.reply?.outcome === 'prepared' ? sent.reply.receipt as ProvisionedAdministrator[] : null;
-      if (receipt) { setDone(receipt); setReview(null); setRows(Array.from({ length: 1 }, () => blank(defaultMethod))); router.refresh(); }
+      if (receipt) {
+        setDone(receipt); setReview(null); setRows(Array.from({ length: 1 }, () => blank(defaultMethod)));
+        // Email onboarding: send each administrator's instructions right away (the authenticator check is fresh).
+        for (const admin of receipt.filter(a => a.setup === 'onboarding_email')) {
+          setSending(previous => ({ ...previous, [admin.principalId]: 'sending' }));
+          let ok = false;
+          try {
+            const result = await send(`/api/platform/customers/${encodeURIComponent(customer.tenantId)}/administrators/${admin.principalId}/onboarding`, 'POST');
+            ok = result.status === 200 && result.reply?.outcome === 'sent';
+          } catch { ok = false; }
+          setSending(previous => ({ ...previous, [admin.principalId]: ok ? 'sent' : 'failed' }));
+        }
+        router.refresh();
+      }
       else setError(outcomeText(sent.reply));
     } catch { setError(onboardingOutcomes.unavailable); }
     finally { setPending(false); }
@@ -81,11 +95,13 @@ export function AdministratorProvisioningForm({ customer, existingCount, invitat
   if (done) return <div className="outcome-panel outcome-success" role="status">
     <p><strong>Administrators prepared.</strong> {onboardingOutcomes.prepared}</p>
     <table className="admin-table"><thead><tr><th>Administrator</th><th>Account setup</th><th>Temporary password</th></tr></thead><tbody>
-      {done.map(a => <tr key={a.principalId}><td><strong>{a.name}</strong><br /><span className="muted">{a.email}</span></td><td>{SETUP_LABELS[a.setup]}</td>
+      {done.map(a => <tr key={a.principalId}><td><strong>{a.name}</strong><br /><span className="muted">{a.email}</span></td>
+        <td>{SETUP_LABELS[a.setup]}{a.setup === 'onboarding_email' && <><br /><span className={sending[a.principalId] === 'failed' ? 'field-error' : 'muted'} role="status">
+          {sending[a.principalId] === 'sent' ? 'Accepted by mail server' : sending[a.principalId] === 'failed' ? 'Not sent — use “Send onboarding instructions” in the administrator list' : 'Sending…'}</span></>}</td>
         <td>{a.temporaryPassword ? <TemporaryPassword value={a.temporaryPassword} /> : '—'}</td></tr>)}
     </tbody></table>
-    <p className="field-hint">Each administrator signs in, sets up an authenticator, chooses their own password and confirms their administrator access. Temporary passwords are not stored by BRI and cannot be shown again; issue a new one from the administrator list if needed.</p>
-    <div className="admin-form-actions"><button className="admin-button" type="button" onClick={() => setDone(null)}>Done</button></div>
+    <p className="field-hint">Each administrator chooses their own password, sets up an authenticator app and confirms their administrator access. Onboarding emails contain a single-use setup link and never a password. Temporary passwords are not stored by BRI and cannot be shown again; issue a new one from the administrator list if needed.</p>
+    <div className="admin-form-actions"><button className="admin-button" type="button" disabled={Object.values(sending).includes('sending')} onClick={() => { setDone(null); setSending({}); }}>Done</button></div>
   </div>;
 
   return <>
@@ -106,7 +122,7 @@ export function AdministratorProvisioningForm({ customer, existingCount, invitat
           {err(index, 'email') && <span className="field-error" role="alert">{err(index, 'email')}</span>}</label>
         <div className="admin-field" role="radiogroup" aria-label={`Account setup for administrator ${existingCount + index + 1}`}>Account setup
           <label className="radio-option"><input type="radio" name={`adm-${index}-method`} value="invitation" checked={row.method === 'invitation'} disabled={!invitations}
-            onChange={() => update(index, 'method', 'invitation')} /> Email invitation{!invitations && ' (not available yet)'}</label>
+            onChange={() => update(index, 'method', 'invitation')} /> Email onboarding instructions{!invitations && ' (not available yet)'}</label>
           <label className="radio-option"><input type="radio" name={`adm-${index}-method`} value="temporary_password" checked={row.method === 'temporary_password'}
             onChange={() => update(index, 'method', 'temporary_password')} /> Temporary password</label>
           {err(index, 'method') && <span className="field-error" role="alert">{err(index, 'method')}</span>}
@@ -123,8 +139,8 @@ export function AdministratorProvisioningForm({ customer, existingCount, invitat
     </form>
     {review && enabled && <div className="confirm-panel" role="alertdialog" aria-modal="false" aria-labelledby="review-admins-title">
       <h3 id="review-admins-title">Prepare {review.administrators.length} administrator{review.administrators.length === 1 ? '' : 's'} for {customer.name}?</h3>
-      <ul>{review.administrators.map(a => <li key={a.email}><strong>{a.first_name} {a.last_name}</strong> · {a.email} · {a.method === 'invitation' ? 'email invitation' : 'temporary password'}</li>)}</ul>
-      <p>New accounts are created for these addresses. Each becomes a pending administrator and gains access only after signing in, setting up an authenticator, choosing a password and confirming. This is audited.</p>
+      <ul>{review.administrators.map(a => <li key={a.email}><strong>{a.first_name} {a.last_name}</strong> · {a.email} · {a.method === 'invitation' ? 'onboarding instructions by email' : 'temporary password'}</li>)}</ul>
+      <p>New accounts are created for these addresses. Each becomes a pending administrator and gains access only after choosing a password, setting up an authenticator and confirming. {review.administrators.some(a => a.method === 'invitation') ? 'Onboarding emails are sent as soon as you confirm. ' : ''}This is recorded in the audit history.</p>
       <div className="admin-form-actions">
         <button className="admin-button" type="button" onClick={() => void confirm()} disabled={pending} autoFocus>{pending ? 'Preparing…' : 'Confirm changes'}</button>
         <button className="admin-button secondary" type="button" onClick={() => setReview(null)} disabled={pending}>Back to editing</button>
@@ -135,7 +151,14 @@ export function AdministratorProvisioningForm({ customer, existingCount, invitat
   </>;
 }
 
-// Administrators of one customer with their setup progress; resend invitation / new temporary password.
+function when(value: string | null) {
+  if (!value) return '';
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? '' : new Intl.DateTimeFormat('en-GB', { dateStyle: 'medium', timeStyle: 'short' }).format(date);
+}
+
+// Administrators of one customer with their setup progress and onboarding emails; send / resend instructions,
+// new temporary password (manual fallback).
 export function AdministratorAccountsPanel({ tenantId, invitations, enabled, activated }: { tenantId: string; invitations: boolean; enabled: boolean; activated: boolean }) {
   const [rows, setRows] = useState<AdministratorAccountRow[] | null>(null);
   const [failed, setFailed] = useState(false);
@@ -152,12 +175,13 @@ export function AdministratorAccountsPanel({ tenantId, invitations, enabled, act
   }, [base]);
   useEffect(() => { if (enabled) void load(); }, [enabled, load]);
 
-  async function act(row: AdministratorAccountRow, operation: 'invitation' | 'temporary-password') {
-    setBusy(row.principalId); setNotice(null);
+  async function act(row: AdministratorAccountRow, operation: 'onboarding' | 'temporary-password') {
+    setBusy(`${row.principalId}:${operation}`); setNotice(null);
     try {
       const sent = await withStepUp(ensureFresh, () => send(`${base}/${row.principalId}/${operation}`, 'POST'));
       if (!sent) return;
-      const ok = sent.status === 200 && (sent.reply?.outcome === 'resent' || sent.reply?.outcome === 'reissued');
+      const ok = sent.status === 200 && (sent.reply?.outcome === 'sent' || sent.reply?.outcome === 'reissued');
+      if (operation === 'onboarding') void load();
       const password = (sent.reply?.receipt as { temporaryPassword?: string } | undefined)?.temporaryPassword;
       setNotice({ principalId: row.principalId, text: ok ? onboardingOutcomes[sent.reply!.outcome!] : outcomeText(sent.reply), password: ok ? password : undefined, error: !ok });
       if (ok) void load();
@@ -170,19 +194,26 @@ export function AdministratorAccountsPanel({ tenantId, invitations, enabled, act
   if (rows === null) return <p className="field-hint" role="status">Loading administrators…</p>;
   if (!rows.length) return <p className="panel-copy">No administrators prepared yet.</p>;
   return <>
-    <table className="admin-table"><thead><tr><th>Administrator</th><th>Status</th><th>Next step</th>{!activated && <th><span className="sr-only">Actions</span></th>}</tr></thead><tbody>
+    <table className="admin-table"><thead><tr><th>Administrator</th><th>Status</th><th>Onboarding email</th><th>Next step</th>{!activated && <th><span className="sr-only">Actions</span></th>}</tr></thead><tbody>
       {rows.map(row => <tr key={row.principalId}>
         <td><strong>{row.name || row.email}</strong>{row.name && <><br /><span className="muted">{row.email}</span></>}</td>
         <td><StatusPill tone={STAGES[row.stage].tone}>{STAGES[row.stage].label}</StatusPill></td>
+        <td>{row.stage === 'password_change_required' || row.onboarding.status !== 'none'
+          ? <><StatusPill tone={COMMUNICATION[row.onboarding.status].tone}>{COMMUNICATION[row.onboarding.status].label}</StatusPill>
+            {(row.onboarding.lastSentAt || row.onboarding.lastIssuedAt) && <small className="cell-note">{when(row.onboarding.status === 'issued' ? row.onboarding.lastIssuedAt : row.onboarding.lastSentAt)}</small>}
+            {row.onboarding.status === 'submitted' && row.stage === 'password_change_required' && <small className="cell-note">Delivery not confirmed</small>}</>
+          : <span className="muted">—</span>}</td>
         <td>{STAGES[row.stage].next}
           {notice?.principalId === row.principalId && <div className={notice.error ? 'field-error' : 'field-hint'} role={notice.error ? 'alert' : 'status'}>
             {notice.text} {notice.password && <TemporaryPassword value={notice.password} />}</div>}</td>
         {!activated && <td className="row-actions">
-          {invitations && row.stage === 'invitation_sent' && <button className="admin-button secondary small" type="button" disabled={busy !== null} onClick={() => void act(row, 'invitation')}>{busy === row.principalId ? 'Sending…' : 'Resend invitation'}</button>}
-          {(row.stage === 'invitation_sent' || row.stage === 'password_change_required') && <button className="admin-button secondary small" type="button" disabled={busy !== null} onClick={() => void act(row, 'temporary-password')}>{busy === row.principalId ? 'Issuing…' : 'New temporary password'}</button>}
+          {invitations && row.stage === 'password_change_required' && <button className="admin-button secondary small" type="button" disabled={busy !== null} onClick={() => void act(row, 'onboarding')}>
+            {busy === `${row.principalId}:onboarding` ? 'Sending…' : row.onboarding.status === 'none' ? 'Send onboarding instructions' : 'Resend onboarding instructions'}</button>}
+          {row.stage === 'password_change_required' && <button className="admin-button secondary small" type="button" disabled={busy !== null} onClick={() => void act(row, 'temporary-password')}>{busy === `${row.principalId}:temporary-password` ? 'Issuing…' : 'New temporary password'}</button>}
         </td>}
       </tr>)}
     </tbody></table>
+    {!activated && invitations && <p className="field-hint">Onboarding instructions are two emails: a welcome with the setup steps and a personal setup link that works once and expires. Sending again issues a new link; the earlier one stops working. Emails never contain a password. BRI shows whether the BRS mail server accepted the emails; delivery to the mailbox cannot be confirmed, but the status changes once the administrator completes account setup.</p>}
     {prompt}
   </>;
 }

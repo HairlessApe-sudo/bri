@@ -111,3 +111,58 @@ export async function customerAudit(token: string, tenant: string, options: { ty
   if (next !== null && !(next && optionalTimestamp(next.before) && typeof next.before_id === 'string' && UUID.test(next.before_id))) throw new InsightUnavailable('Insight unavailable');
   return { events, next: next ? { before: next.before, beforeId: next.before_id } : null };
 }
+
+// ---- 0012 Platform Administration audit history: all managed customers, filtered ----
+export const platformAuditEnabled = () => process.env.BRI_UI_PLATFORM_AUDIT === 'qualified';
+export const PLATFORM_AUDIT_TYPES = [...AUDIT_TYPES, 'platform.client_admin.onboarding_issued', 'platform.client_admin.onboarding_sent'] as const;
+export type PlatformAuditFilters = { customer?: string; administrator?: string; type?: string; outcome?: string; from?: string; to?: string; before?: string; beforeId?: string };
+export type PlatformAuditEvent = { id: string; at: string; type: string; label: string; outcome: string; actorRole: string;
+  customer: { tenantId: string; name: string }; administrator: { principalId: string; name: string | null; email: string | null } | null };
+export type PlatformAuditPage = { events: PlatformAuditEvent[]; next: { before: string; beforeId: string } | null };
+
+export async function platformAudit(token: string, filters: PlatformAuditFilters, limit = 50): Promise<PlatformAuditPage | null> {
+  const query = new URLSearchParams({ limit: String(limit) });
+  if (filters.customer && TENANT.test(filters.customer)) query.set('customer', filters.customer);
+  if (filters.administrator && UUID.test(filters.administrator) && query.has('customer')) query.set('administrator', filters.administrator);
+  if (filters.type && (PLATFORM_AUDIT_TYPES as readonly string[]).includes(filters.type)) query.set('type', filters.type);
+  if (filters.outcome && ['success', 'denied', 'failure'].includes(filters.outcome)) query.set('outcome', filters.outcome);
+  if (filters.from && optionalTimestamp(filters.from)) query.set('from', filters.from);
+  if (filters.to && optionalTimestamp(filters.to)) query.set('to', filters.to);
+  if (filters.before && filters.beforeId && optionalTimestamp(filters.before) && UUID.test(filters.beforeId)) { query.set('before', filters.before); query.set('before_id', filters.beforeId); }
+  const body = await insightGet(token, `/v1/platform/audit?${query}`);
+  if (body === null) return null;
+  if (!body || !Array.isArray(body.events) || body.events.length > limit) throw new InsightUnavailable('Audit unavailable');
+  const events = body.events.map((e: Record<string, unknown>) => {
+    const actor = e.actor as Record<string, unknown> | undefined;
+    const customer = e.customer as Record<string, unknown> | undefined;
+    const admin = e.administrator as Record<string, unknown> | null | undefined;
+    if (typeof e.event_id !== 'string' || !UUID.test(e.event_id) || !optionalTimestamp(e.occurred_at)
+        || !(PLATFORM_AUDIT_TYPES as readonly string[]).includes(e.event_type as string) || !NODE_TEXT(e.label, 80)
+        || !['success', 'denied', 'failure'].includes(e.outcome as string) || !actor
+        || !['platform administrator', 'customer administrator'].includes(actor.role as string)
+        || !customer || typeof customer.tenant_id !== 'string' || !TENANT.test(customer.tenant_id) || !NODE_TEXT(customer.name, 160)
+        || !(admin === null || (admin && typeof admin.principal_id === 'string' && UUID.test(admin.principal_id)
+             && (admin.name === null || NODE_TEXT(admin.name, 170)) && (admin.email === null || NODE_TEXT(admin.email, 254))))) {
+      throw new InsightUnavailable('Audit unavailable');
+    }
+    return { id: e.event_id, at: optionalTimestamp(e.occurred_at)!, type: e.event_type as string, label: e.label as string,
+      outcome: e.outcome as string, actorRole: actor.role as string,
+      customer: { tenantId: customer.tenant_id, name: customer.name as string },
+      administrator: admin ? { principalId: admin.principal_id as string, name: (admin.name as string | null) ?? null, email: (admin.email as string | null) ?? null } : null };
+  });
+  const next = body.next;
+  if (next !== null && !(next && optionalTimestamp(next.before) && typeof next.before_id === 'string' && UUID.test(next.before_id))) throw new InsightUnavailable('Audit unavailable');
+  return { events, next: next ? { before: next.before, beforeId: next.before_id } : null };
+}
+
+// Administrator names for the audit filter (Release 2 account list; platform authority over the customer).
+export async function customerAdministratorOptions(token: string, tenant: string): Promise<{ principalId: string; label: string }[]> {
+  if (!TENANT.test(tenant) || process.env.BRI_UI_CUSTOMER_ONBOARDING !== 'qualified') return [];
+  try {
+    const body = await insightGet(token, `/v1/platform/customers/${tenant}/administrators`);
+    if (!Array.isArray(body) || body.length > 200) return [];
+    return body.flatMap((a: Record<string, unknown>) => typeof a.principal_id === 'string' && UUID.test(a.principal_id)
+      ? [{ principalId: a.principal_id, label: [a.first_name, a.last_name].filter(v => typeof v === 'string' && v).join(' ') || (typeof a.email === 'string' ? a.email : a.principal_id.slice(0, 8)) }]
+      : []);
+  } catch { return []; }
+}

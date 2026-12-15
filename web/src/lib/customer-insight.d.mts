@@ -5,3 +5,6 @@ export declare function structureSummary(nodes: { type: string }[]): { type: str
 export declare const AUDIT_FILTERS: ReadonlyArray<readonly [string, string]>;
 export declare function shortId(id: string | null | undefined): string;
 export declare function formatTimestamp(iso: string): string;
+export declare const AUDIT_OUTCOMES: ReadonlyArray<readonly [string, string]>;
+export declare function outcomeLabel(outcome: string, type?: string): string;
+export declare function amsterdamDayStart(date: string | null | undefined, options?: { nextDay?: boolean }): string | null;
