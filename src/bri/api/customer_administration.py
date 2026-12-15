@@ -72,6 +72,13 @@ def prepare_initial_admins(supabase_url: str, dsn: str, identity: AuthenticatedI
 # --- DEMO-09 customer lifecycle (db/iam_changes/0006_customer_lifecycle.sql) ---
 # Separate runtime gate: BRI_CUSTOMER_LIFECYCLE=qualified plus the dedicated DSN.
 
+def platform_freshness() -> int | None:
+    """60 minutes only once the database enforces the same window (0011 installed, declared by
+    BRI_CUSTOMER_ONBOARDING=qualified); before that the API keeps the 15-minute window of 0006."""
+    import os
+    return PLATFORM_LIFECYCLE_MFA_SECONDS if os.environ.get('BRI_CUSTOMER_ONBOARDING') == 'qualified' else None
+
+
 class CustomerConflict(Exception):
     """The operation is valid but the current state does not allow it."""
 
@@ -95,15 +102,22 @@ def _dedicated(supabase_url: str, dsn: str):
     return conn
 
 
-def _totp(identity: AuthenticatedIdentity) -> datetime:
-    if not has_recent_mfa(identity) or identity.totp_authenticated_at is None:
+# Release 2: the platform administrator's customer lifecycle operations accept a TOTP verification up to
+# 60 minutes old (the database enforces the same in bri.customer_lifecycle_actor, db/iam_changes/0011).
+# Customer administrators' own operations and self-confirmation keep the 15-minute default.
+PLATFORM_LIFECYCLE_MFA_SECONDS = 3600
+
+
+def _totp(identity: AuthenticatedIdentity, max_age_seconds: int | None = None) -> datetime:
+    recent = has_recent_mfa(identity) if max_age_seconds is None else has_recent_mfa(identity, max_age_seconds)
+    if not recent or identity.totp_authenticated_at is None:
         raise CustomerPreparationDenied
     return datetime.fromtimestamp(identity.totp_authenticated_at, UTC)
 
 
 def create_customer(supabase_url: str, dsn: str, identity: AuthenticatedIdentity,
                     payload: CustomerCreation, request_id: UUID) -> str:
-    totp = _totp(identity)
+    totp = _totp(identity, platform_freshness())
     if any(unicodedata.category(ch) in {'Cc', 'Cf', 'Zl', 'Zp'}
            for value in (payload.display_name, payload.sector, payload.root_name) for ch in value):
         raise CustomerPreparationDenied
@@ -142,7 +156,7 @@ def confirm_administrator(supabase_url: str, dsn: str, identity: AuthenticatedId
 
 def activate_customer(supabase_url: str, dsn: str, identity: AuthenticatedIdentity,
                       customer: str, request_id: UUID) -> None:
-    totp = _totp(identity)
+    totp = _totp(identity, platform_freshness())
     try:
         with _dedicated(supabase_url, dsn) as conn:
             conn.execute('SELECT bri.activate_platform_customer(%s,%s,%s,%s,%s,%s)',
@@ -185,7 +199,7 @@ def suspend_administrator(supabase_url: str, dsn: str, identity: AuthenticatedId
 
 def prepare_recovery_administrator(supabase_url: str, dsn: str, identity: AuthenticatedIdentity,
                                    customer: str, payload: RecoveryAdministrator, request_id: UUID) -> UUID:
-    totp = _totp(identity)
+    totp = _totp(identity, platform_freshness())
     try:
         with _dedicated(supabase_url, dsn) as conn:
             return conn.execute('SELECT bri.prepare_recovery_customer_administrator(%s,%s,%s,%s,%s,%s,%s,%s)',

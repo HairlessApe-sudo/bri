@@ -6,7 +6,7 @@ import { createSupabaseBrowserClient } from '@/lib/supabase/browser';
 
 // Inline authenticator verification for sensitive customer administration operations. The form the user is
 // working in stays on screen with its input; after a successful code the original action continues.
-export function useAuthenticatorStepUp() {
+export function useAuthenticatorStepUp(windowSeconds = 840) {
   const [open, setOpen] = useState(false);
   const [code, setCode] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -27,12 +27,12 @@ export function useAuthenticatorStepUp() {
         const token = data?.session?.access_token;
         if (token) {
           const { data: claimsData } = await auth.getClaims(token);
-          if (totpFreshness(claimsData?.claims) === 'fresh') return true;
+          if (totpFreshness(claimsData?.claims, Date.now() / 1000, windowSeconds) === 'fresh') return true;
         }
       } catch { /* fall through to the prompt */ }
     }
     return new Promise<boolean>(resolve => { settle.current = resolve; setError(null); setCode(''); setOpen(true); });
-  }, []);
+  }, [windowSeconds]);
 
   async function verify(event: FormEvent) {
     event.preventDefault();
@@ -49,7 +49,7 @@ export function useAuthenticatorStepUp() {
 
   const prompt = open ? <form className="confirm-panel step-up-panel" role="dialog" aria-modal="false" aria-labelledby="step-up-title" onSubmit={verify} noValidate>
     <h3 id="step-up-title">Verify with your authenticator</h3>
-    <p>This operation needs an authenticator verification from the last 15 minutes. Your input is kept; the operation continues after verification.</p>
+    <p>Enter the code from your authenticator app to continue. Everything you entered is kept, and the change is made right after verification.</p>
     <label className="admin-field" htmlFor="step-up-code">Authenticator code
       <input id="step-up-code" className="mono" inputMode="numeric" autoComplete="one-time-code" maxLength={6} value={code} autoFocus
         aria-invalid={error ? true : undefined} aria-describedby={error ? 'step-up-error' : undefined}

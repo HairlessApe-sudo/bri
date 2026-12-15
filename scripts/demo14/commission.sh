@@ -17,6 +17,7 @@ CORE_DIGEST=6d12dcc5bf79e7a114d4aba9d298df1982c5fea409584b91d78a0905f8c654e9
 INSIGHT_DIGEST=2dcc946a511c49b2e1692f2b2dd6a1701adcd742e28170f91f6ecc8d29b65a96
 IAM_DIGEST=255eaff15b37f2fa5cf55900eeb15d5132b0fd71952af9bd7eb2a179a4844f7a
 AUTHORITY_DIGEST=aa5d365e9d1c302dd1e552712020a49c947cc2cffc52efe887fdd14141e083c8
+ONBOARDING_DIGEST=178d12e38ec05279794423eafccaf38cd10ff932a0eb1f8b566b2462eb73e71a
 WT="$HOME/.local/share/bri-demo08/demo12-qualification"
 SVC="$HOME/.config/bri/pg_service.conf"
 OWNER=bri-demo04-owner
@@ -28,8 +29,8 @@ HANDOVER=/mnt/c/Users/black/Documents/BRS/BRI/handover
 LOG="$HANDOVER/demo14-commission.log"
 
 phase="${1:-}"
-case "$phase" in check|baseline|login|reconcile-login|preflight|install-core|install-insight|verify|resume|install-authority) ;;
-  *) echo "usage: $0 check|baseline|login|reconcile-login|preflight|install-core|install-insight|verify|resume|install-authority" >&2; exit 2 ;; esac
+case "$phase" in check|baseline|login|reconcile-login|preflight|install-core|install-insight|verify|resume|install-authority|install-onboarding|install-releases) ;;
+  *) echo "usage: $0 check|baseline|login|reconcile-login|preflight|install-core|install-insight|verify|resume|install-authority|install-onboarding|install-releases" >&2; exit 2 ;; esac
 
 mkdir -p "$STATE" "$HANDOVER"; chmod 700 "$STATE"
 log()  { printf '%s [%s] %s\n' "$(date -u +%FT%TZ)" "$phase" "$*" | tee -a "$LOG"; }
@@ -104,12 +105,13 @@ check)
   log "revision $REV, owner service $OWNER, migrator service $MIGRATOR"
   env -i LD_LIBRARY_PATH="$PGLIB" "$PGBIN/pg_dump" --version | grep -q ' 17\.' || stop "PostgreSQL 17 tools missing"
   "$PY" scripts/demo13/customer_admin_install.py package > "$STATE/package.json"
-  "$PY" - "$STATE/package.json" "$IAM_DIGEST" "$CORE_DIGEST" "$INSIGHT_DIGEST" "$AUTHORITY_DIGEST" <<'PY' | tee -a "$LOG"
+  "$PY" - "$STATE/package.json" "$IAM_DIGEST" "$CORE_DIGEST" "$INSIGHT_DIGEST" "$AUTHORITY_DIGEST" "$ONBOARDING_DIGEST" <<'PY' | tee -a "$LOG"
 import json, sys
 d = json.load(open(sys.argv[1]))
-got = (d['accepted_iam_manifest'], d['core']['sha256'], d['insight_0009']['sha256'], d['platform_authority_0010']['sha256'])
-assert got == tuple(sys.argv[2:6]), got
-print('package digests verified: IAM', got[0][:12], 'core', got[1][:12], '0009', got[2][:12], '0010', got[3][:12])
+got = (d['accepted_iam_manifest'], d['core']['sha256'], d['insight_0009']['sha256'], d['platform_authority_0010']['sha256'],
+       d['customer_onboarding_0011']['sha256'])
+assert got == tuple(sys.argv[2:7]), got
+print('package digests verified: IAM', got[0][:12], 'core', got[1][:12], '0009', got[2][:12], '0010', got[3][:12], '0011', got[4][:12])
 PY
   complete ;;
 baseline)
@@ -212,6 +214,22 @@ install-authority)
   installer install-authority --approve-install "$AUTHORITY_DIGEST" | tee "$STATE/install-authority.out" | tee -a "$LOG"
   grep -q '^Installed\.' "$STATE/install-authority.out" || stop "0010 not installed (see output); nothing further runs"
   rm -f "$STATE/verify.ok"; "$0" verify || stop "verification after 0010 failed"
+  complete ;;
+install-releases)
+  # One run for the authorised Release 1 and Release 2 changes: 0010 (DB-3) unless already installed, then 0011 (DB-4).
+  if [ -f "$STATE/install-authority.ok" ]; then log "0010 already installed"; else "$0" install-authority || stop "0010 failed; nothing further runs"; fi
+  "$0" install-onboarding || stop "0011 failed"
+  log "RELEASE 1 AND 2 DATABASE CHANGES INSTALLED"; exit 0 ;;
+install-onboarding)
+  # Release 2 (DB-4). Requires 0010 installed and a binding qualification PASS log for REV with the
+  # end-to-end workflow including the Release 2 provisioning scenario.
+  rm -f "$STATE/check.ok"; "$0" check || stop "package check failed"
+  qualified || stop "no binding qualification PASS log for $REV in $HANDOVER"
+  grep -q '^PASS R2-6\.' "$(ls -1t "$HANDOVER"/demo12-qualification-*.log | head -1)" \
+    || stop "the newest binding log lacks the Release 2 workflow"
+  installer install-onboarding --approve-install "$ONBOARDING_DIGEST" | tee "$STATE/install-onboarding.out" | tee -a "$LOG"
+  grep -q '^Installed\.' "$STATE/install-onboarding.out" || stop "0011 not installed (see output); nothing further runs"
+  rm -f "$STATE/verify.ok"; "$0" verify || stop "verification after 0011 failed"
   complete ;;
 verify)
   need install-core

@@ -1,0 +1,24 @@
+export const ONBOARDING_FLAG: string;
+export const INVITATIONS_FLAG: string;
+export const MAX_ADMINISTRATORS: number;
+export const MAX_ONBOARDING_BODY: number;
+export const PLATFORM_FRESHNESS_SECONDS: number;
+export function onboardingEnabled(env?: Record<string, string | undefined>): boolean;
+export function invitationsEnabled(env?: Record<string, string | undefined>): boolean;
+export class OnboardingInputError extends Error { field?: string; constructor(message: string, field?: string); }
+export type AdministratorRow = { email: string; firstName: string; lastName: string; method: 'invitation' | 'temporary_password' };
+export type AdministratorPayload = { administrators: { email: string; first_name: string; last_name: string; method: 'invitation' | 'temporary_password' }[] };
+export function parseAdministratorRows(rows: AdministratorRow[], options?: { existingCount?: number; invitations?: boolean }): AdministratorPayload;
+export type ProvisionedAdministrator = { email: string; name: string; setup: 'invitation_sent' | 'temporary_password' | 'existing_account'; principalId: string; temporaryPassword?: string };
+export function parseProvisioningReceipt(status: number, body: unknown, requested: AdministratorPayload['administrators']): ProvisionedAdministrator[] | null;
+export const SETUP_LABELS: Readonly<Record<ProvisionedAdministrator['setup'], string>>;
+export type Stage = 'invitation_sent' | 'password_change_required' | 'awaiting_confirmation' | 'eligible' | 'confirmation_expired';
+export const STAGES: Readonly<Record<Stage, { label: string; tone: 'positive' | 'warning' | 'pending'; next: string }>>;
+export type AdministratorAccountRow = { principalId: string; email: string; name: string; stage: Stage; eligible: boolean; invitedAt: string | null; lastSignInAt: string | null };
+export function parseAdministratorAccounts(body: unknown): AdministratorAccountRow[] | null;
+export type OnboardingOutcome = 'prepared' | 'resent' | 'reissued' | 'denied' | 'conflict' | 'provider' | 'not-enabled' | 'session' | 'invalid' | 'unavailable';
+export const onboardingOutcomes: Readonly<Record<OnboardingOutcome, string>>;
+export function onboardingOutcomeForStatus(status: number): OnboardingOutcome;
+export function onboardingPath(operation: 'administrators' | 'invitation' | 'temporary-password', tenantId: string, principalId?: string): string | null;
+export const PASSWORD_RULE: string;
+export function passwordAcceptable(value: unknown): boolean;

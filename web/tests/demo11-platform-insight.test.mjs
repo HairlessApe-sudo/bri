@@ -42,9 +42,9 @@ test('insight reads stay server-side, platform-gated and separately flagged', ()
   assert.match(lib, /insightEnabled = \(\) => process\.env\.BRI_UI_PLATFORM_INSIGHT === 'qualified'/);
   assert.match(lib, /^import 'server-only';/);
   const detail = read('app/(authenticated)/platform-administration/customers/[customerId]/page.tsx');
-  assert.match(detail, /\{insight \? <StructurePanel/);
+  assert.doesNotMatch(detail, /StructurePanel|readCustomerStructure/); // Release 2: structure left the platform view
   assert.match(detail, /\{insight \? <AuditPanel/);
-  assert.match(detail, /\.catch\(\(\) => 'unavailable' as const\)/);
+  assert.match(detail, /\.catch\(\(\) => \{ auditUnavailable = true; return null; \}\)/);
   const view = read('components/customer-insight.tsx');
   assert.doesNotMatch(view, /href="\/(?:knowledge|intelligence|sources|organization|users)/);
   assert.match(view, /grants no access to the customer’s workspace/);

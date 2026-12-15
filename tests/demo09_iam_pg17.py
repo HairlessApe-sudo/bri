@@ -49,7 +49,7 @@ def run():
                 from tests.demo09_customer_lifecycle_pg import PROVIDER_EDGES, provider_objects
                 setup.execute(PROVIDER_EDGES)
                 provider_objects(setup)  # hosted Supabase PUBLIC-granted extension views (DEMO-14 A5)
-                setup.execute('CREATE TABLE auth.users(id uuid PRIMARY KEY,email text,email_confirmed_at timestamptz,raw_app_meta_data jsonb,is_anonymous boolean,deleted_at timestamptz,banned_until timestamptz); REVOKE ALL ON SCHEMA auth FROM PUBLIC; REVOKE ALL ON TABLE auth.users FROM PUBLIC; GRANT USAGE ON SCHEMA public TO anon,authenticated,service_role')
+                setup.execute('CREATE TABLE auth.users(id uuid PRIMARY KEY,email text,email_confirmed_at timestamptz,raw_app_meta_data jsonb,is_anonymous boolean,deleted_at timestamptz,banned_until timestamptz,invited_at timestamptz,last_sign_in_at timestamptz,raw_user_meta_data jsonb); REVOKE ALL ON SCHEMA auth FROM PUBLIC; REVOKE ALL ON TABLE auth.users FROM PUBLIC; GRANT USAGE ON SCHEMA public TO anon,authenticated,service_role')
                 with conn('bri_migrator') as migration:
                     uid = replay(owner, migration)
                     with conn('bri_customer_admin_api') as dedicated, conn('bri_app') as app:

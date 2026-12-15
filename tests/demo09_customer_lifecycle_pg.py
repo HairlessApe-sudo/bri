@@ -107,7 +107,8 @@ def replay(cluster):
     setup.execute(PROVIDER_EDGES)
     provider_objects(setup)
     setup.execute('CREATE TABLE auth.users(id uuid PRIMARY KEY,email text,email_confirmed_at timestamptz,raw_app_meta_data jsonb,'
-                  'is_anonymous boolean,deleted_at timestamptz,banned_until timestamptz); REVOKE ALL ON SCHEMA auth FROM PUBLIC; '
+                  'is_anonymous boolean,deleted_at timestamptz,banned_until timestamptz,invited_at timestamptz,last_sign_in_at timestamptz,'
+                  'raw_user_meta_data jsonb); REVOKE ALL ON SCHEMA auth FROM PUBLIC; '
                   'REVOKE ALL ON TABLE auth.users FROM PUBLIC')
     migration = cluster.connect('bri_migrator')
     manifest = json.loads((ROOT / 'architecture/demo04-migration-manifest.json').read_text())
@@ -240,7 +241,7 @@ def a5_continuation():
         except psycopg.errors.RaiseException as exc:
             assert 'Customer administration effective ACL verification failed' in str(exc), exc
         assert inst.state(owner) == {'0003': True, '0004': False, '0005': False, '0006': False, '0008': False, '0009': False,
-                                     '0010': False}
+                                     '0010': False, '0011': False}
         inst.reader_matches_0003(owner)
         assert inst.login_relation_exposure(owner) == []
         assert inst.login_function_exposure(owner) == []

@@ -76,6 +76,58 @@ def install_0010(migration):
     migration.execute((FOLDER / '0009_platform_customer_insight_readback.sql').read_text(), prepare=False)
 
 
+def install_0011(owner, migration):
+    with owner.transaction():  # infrastructure owner (postgres), like 0003
+        owner.execute((FOLDER / '0011_customer_account_reader.sql').read_text(), prepare=False)
+    with migration.transaction():
+        migration.execute((FOLDER / '0011_customer_admin_onboarding.sql').read_text(), prepare=False)
+    migration.execute((FOLDER / '0011_customer_admin_onboarding_readback.sql').read_text(), prepare=False)
+    migration.execute((FOLDER / '0009_platform_customer_insight_readback.sql').read_text(), prepare=False)
+
+
+class FakeProvider:
+    """Supabase Auth admin API as far as BRI uses it, backed by the cluster's auth.users table."""
+    def __init__(self, owner):
+        self.owner, self.calls, self.passwords = owner, [], {}
+
+    def __call__(self, request):
+        import httpx
+        import json as _json
+        body = _json.loads(request.content) if request.content else {}
+        path = request.url.path.removeprefix('/auth/v1')
+        self.calls.append((request.method, path))
+        assert request.headers['apikey'] == 'test-admin-key' and request.headers['authorization'] == 'Bearer test-admin-key'
+        if request.method == 'POST' and path in ('/admin/users', '/invite'):
+            found = self.owner.execute('SELECT id FROM auth.users WHERE lower(email)=lower(%s)', (body['email'],)).fetchone()
+            if found and path == '/admin/users':
+                return httpx.Response(422, json={'msg': 'already registered'})
+            uid = found[0] if found else uuid4()
+            meta = body.get('user_metadata') or body.get('data') or {}
+            if not found:
+                self.owner.execute("INSERT INTO auth.users(id,email,email_confirmed_at,raw_app_meta_data,is_anonymous,raw_user_meta_data,invited_at) "
+                                   "VALUES (%s,%s,%s,%s::jsonb,false,%s::jsonb,%s)",
+                                   (uid, body['email'], 'now()' if path == '/admin/users' else None,
+                                    _json.dumps({'provider': 'email', **(body.get('app_metadata') or {})}), _json.dumps(meta),
+                                    None if path == '/admin/users' else 'now()'))
+            if 'password' in body:
+                self.passwords[str(uid)] = body['password']
+            return httpx.Response(200, json={'id': str(uid), 'email': body['email']})
+        if path.startswith('/admin/users/'):
+            uid = path.rsplit('/', 1)[1]
+            row = self.owner.execute('SELECT email, raw_app_meta_data FROM auth.users WHERE id=%s', (uid,)).fetchone()
+            if row is None:
+                return httpx.Response(404, json={})
+            if request.method == 'PUT':
+                if 'app_metadata' in body:
+                    self.owner.execute('UPDATE auth.users SET raw_app_meta_data=raw_app_meta_data || %s::jsonb WHERE id=%s',
+                                       (_json.dumps(body['app_metadata']), uid))
+                if 'password' in body:
+                    self.passwords[uid] = body['password']
+                row = self.owner.execute('SELECT email, raw_app_meta_data FROM auth.users WHERE id=%s', (uid,)).fetchone()
+            return httpx.Response(200, json={'id': uid, 'email': row[0], 'app_metadata': row[1]})
+        return httpx.Response(404, json={})
+
+
 def qualify():
     from fastapi.testclient import TestClient
     from bri.api.app import ApiSettings, create_app
@@ -103,6 +155,7 @@ def qualify():
         checks.append('pre-0010 production state reproduced: creator membership in tenant-brs, creator session ended')
 
         install_0010(migration)
+        install_0011(owner, migration)
         assert owner.execute("SELECT count(*) FROM bri.auth_tenant_memberships WHERE principal_id=%s", (actor,)).fetchone() == (0,)
         assert owner.execute("SELECT count(*) FROM bri.auth_role_assignments WHERE principal_id=%s", (actor,)).fetchone() == (0,)
         audit_after = owner.execute("SELECT count(*) FROM bri.security_audit_events WHERE tenant_id='tenant-brs'").fetchone()[0]
@@ -237,6 +290,112 @@ def qualify():
             assert client.get('/v1/platform/customers', headers=AUTH).status_code == 403
             assert client.post('/v1/platform/customers', json={**body, 'tenant_id': 'tenant-e2e-other'}, headers=AUTH).status_code == 403
             checks.append('7b. customer administrators are scoped to their own customer; platform operations refused (403)')
+
+        # --- Release 2: administrator provisioning, 60-minute freshness, account setup, activation ---
+        import httpx
+        from functools import partial
+        provider = FakeProvider(owner)
+        onboarding_env = {**ENV, 'BRI_CUSTOMER_ONBOARDING': 'qualified', 'BRI_SUPABASE_ADMIN_KEY': 'test-admin-key',
+                          'BRI_ADMIN_INVITATIONS': 'qualified', 'BRI_WEB_ORIGIN': 'https://bri.brstudios.nl'}
+        real_client = httpx.Client
+        with patch.dict(os.environ, onboarding_env), \
+             patch('bri.api.database.is_approved_app_target', return_value=True), \
+             patch('bri.api.database.Database._connect_args', lambda self: {'connect_timeout': 5}), \
+             patch('psycopg.connect', side_effect=routed_connect), \
+             patch('bri.api.customer_onboarding.httpx.Client', partial(real_client, transport=httpx.MockTransport(provider))):
+            time.sleep(2.1)
+            sid = sign_in(verifier, platform_uid)
+            assert client.post('/v1/auth/session', headers=AUTH).status_code == 201
+            # 60-minute window: a TOTP verification 30 minutes old is accepted by API and database.
+            object.__setattr__(verifier.identity, 'totp_authenticated_at', int(time.time()) - 1800)
+            r = client.post('/v1/platform/customers', headers=AUTH, json={'tenant_id': 'tenant-e2e-onboarding',
+                            'display_name': 'Onboarding E2E', 'sector': 'internal-development', 'root_name': 'Onboarding E2E'})
+            assert r.status_code == 201 and r.json()['reauthentication_required'] is False, r.text
+            object.__setattr__(verifier.identity, 'totp_authenticated_at', int(time.time()) - 3700)
+            assert client.get('/v1/platform/customers/tenant-e2e-onboarding/administrators', headers=AUTH).status_code == 200
+            r = client.post('/v1/platform/customers/tenant-e2e-onboarding/administrators', headers=AUTH,
+                            json={'administrators': [{'email': 'x@example.invalid', 'first_name': 'X', 'last_name': 'Y', 'method': 'temporary_password'}] * 1})
+            assert r.status_code == 403, r.text  # 61 minutes: refused before anything is created
+            assert provider.calls == []
+            object.__setattr__(verifier.identity, 'totp_authenticated_at', int(time.time()) - 1800)
+            checks.append('R2-1. 60-minute TOTP window accepted (30 min) and enforced (61 min refused before any account is created)')
+
+            existing = uuid4()
+            owner.execute("INSERT INTO auth.users(id,email,email_confirmed_at,raw_app_meta_data,is_anonymous) VALUES "
+                          "(%s,'existing@example.invalid',clock_timestamp(),'{\"provider\":\"email\"}',false)", (existing,))
+            admins = [{'email': 'ada@example.invalid', 'first_name': 'Ada', 'last_name': 'Admin', 'method': 'temporary_password'},
+                      {'email': 'bob@example.invalid', 'first_name': 'Bob', 'last_name': 'Admin', 'method': 'temporary_password'},
+                      {'email': 'cy@example.invalid', 'first_name': 'Cy', 'last_name': 'Invited', 'method': 'invitation'},
+                      {'email': 'Existing@example.invalid', 'first_name': 'Eve', 'last_name': 'Existing', 'method': 'temporary_password'}]
+            # Refusals before any provider call: the platform administrator's own account, an account already in BRI.
+            own_mail = owner.execute('SELECT email FROM auth.users WHERE id=%s', (platform_uid,)).fetchone()[0]
+            for bad, status in (([{**admins[0], 'email': own_mail}, admins[1]], 409),
+                                ([{**admins[0], 'email': 'e2e1@example.invalid'}, admins[1]], 409),
+                                ([admins[0]], 403)):  # a first preparation needs two
+                r = client.post('/v1/platform/customers/tenant-e2e-onboarding/administrators', headers=AUTH, json={'administrators': bad})
+                assert r.status_code == status, (bad, r.status_code, r.text)
+            assert provider.calls == [], provider.calls
+            checks.append('R2-2. own account, already-assigned account and a single first administrator refused before any account is created')
+
+            r = client.post('/v1/platform/customers/tenant-e2e-onboarding/administrators', headers=AUTH, json={'administrators': admins})
+            assert r.status_code == 201 and r.headers['cache-control'] == 'no-store', r.text
+            out = {a['email'].lower(): a for a in r.json()['administrators']}
+            assert [out[e]['setup'] for e in ('ada@example.invalid', 'bob@example.invalid', 'cy@example.invalid', 'existing@example.invalid')] \
+                == ['temporary_password', 'temporary_password', 'invitation_sent', 'existing_account'], out
+            ada_password = out['ada@example.invalid']['temporary_password']
+            assert len(ada_password) >= 20 and 'temporary_password' not in out['existing@example.invalid']
+            assert provider.passwords[str(owner.execute("SELECT id FROM auth.users WHERE email='ada@example.invalid'").fetchone()[0])] == ada_password
+            assert owner.execute('SELECT count(*) FROM auth.users WHERE id=%s AND raw_app_meta_data ? %s', (existing, 'bri_password_change_required')).fetchone() == (0,)
+            assert not any(m == 'PUT' and p.endswith(str(existing)) for m, p in provider.calls)  # existing account untouched
+            audit = owner.execute("SELECT string_agg(row_to_json(e)::text, ' ') FROM bri.security_audit_events e WHERE tenant_id='tenant-e2e-onboarding'").fetchone()[0]
+            assert ada_password not in audit and audit.count('platform.client_admin.prepared') == 4
+            checks.append('R2-3. four administrators prepared in one step (2 temporary passwords, 1 invitation, 1 existing account used unchanged); passwords not in audit')
+
+            r = client.get('/v1/platform/customers/tenant-e2e-onboarding/administrators', headers=AUTH)
+            stages = {a['email'].lower(): a['stage'] for a in r.json()}
+            assert stages == {'ada@example.invalid': 'password_change_required', 'bob@example.invalid': 'password_change_required',
+                              'cy@example.invalid': 'invitation_sent', 'existing@example.invalid': 'awaiting_confirmation'}, stages
+            principal = {a['email'].lower(): a['principal_id'] for a in r.json()}
+            r = client.post(f"/v1/platform/customers/tenant-e2e-onboarding/administrators/{principal['cy@example.invalid']}/invitation", headers=AUTH)
+            assert r.status_code == 200, r.text
+            r = client.post(f"/v1/platform/customers/tenant-e2e-onboarding/administrators/{principal['cy@example.invalid']}/temporary-password", headers=AUTH)
+            assert r.status_code == 200 and len(r.json()['temporary_password']) >= 20, r.text
+            r = client.post(f"/v1/platform/customers/tenant-e2e-onboarding/administrators/{principal['existing@example.invalid']}/temporary-password", headers=AUTH)
+            assert r.status_code == 409, r.text  # never overwrites a password the account chose
+            checks.append('R2-4. status per administrator; invitation re-sent; new temporary password only for accounts awaiting setup (existing account refused)')
+
+            platform_identity = verifier.identity
+            ada = owner.execute("SELECT id FROM auth.users WHERE email='ada@example.invalid'").fetchone()[0]
+            time.sleep(2.1)
+            sign_in(verifier, ada)
+            assert client.post('/v1/customer-administrator/confirmation', headers=AUTH).status_code == 403  # temporary password unchanged
+            assert client.post('/v1/account/initial-password', headers=AUTH, json={'password': 'short'}).status_code == 422
+            assert client.post('/v1/account/initial-password', headers=AUTH, json={'password': 'Ada-own-Password-2026'}).status_code == 204
+            assert provider.passwords[str(ada)] == 'Ada-own-Password-2026'
+            assert owner.execute("SELECT raw_app_meta_data->>'bri_password_change_required' FROM auth.users WHERE id=%s", (ada,)).fetchone() == ('false',)
+            assert client.post('/v1/account/initial-password', headers=AUTH, json={'password': 'Another-Password-2026'}).status_code == 409
+            r = client.post('/v1/customer-administrator/confirmation', headers=AUTH)
+            assert r.status_code == 200 and r.json()['tenant_id'] == 'tenant-e2e-onboarding', r.text
+            sign_in(verifier, existing)
+            assert client.post('/v1/account/initial-password', headers=AUTH, json={'password': 'Not-allowed-Pass-1'}).status_code == 409
+            assert client.post('/v1/customer-administrator/confirmation', headers=AUTH).status_code == 200
+            checks.append('R2-5. confirmation refused until the temporary password is replaced; own password set once; existing account cannot use account setup')
+
+            verifier.identity = platform_identity
+            object.__setattr__(platform_identity, 'totp_authenticated_at', int(time.time()) - 1800)
+            r = client.post('/v1/platform/customers/tenant-e2e-onboarding/activation', headers=AUTH)
+            assert r.status_code == 200, r.text
+            r = client.get('/v1/platform/customers/tenant-e2e-onboarding', headers=AUTH)
+            assert r.json()['activated'] is True and r.json()['eligible_administrators'] == 2, r.json()
+            stages = {a['email'].lower(): a['stage'] for a in client.get('/v1/platform/customers/tenant-e2e-onboarding/administrators', headers=AUTH).json()}
+            assert stages['ada@example.invalid'] == 'eligible' and stages['existing@example.invalid'] == 'eligible', stages
+            time.sleep(2.1)
+            sign_in(verifier, ada)
+            assert client.post('/v1/auth/session', headers=AUTH).status_code == 201
+            r = client.get('/v1/me/workspaces', headers=AUTH)
+            assert r.status_code == 200 and r.json()['workspace'] != 'platform', r.text
+            assert client.get('/v1/platform/customers', headers=AUTH).status_code == 403
+            checks.append('R2-6. activated with two eligible of four prepared; the customer administrator signs in to the customer workspace; platform refused')
 
         # Platform authority without membership is still bounded: not for AM7 customers, not after a revoked grant.
         sid = uuid4()

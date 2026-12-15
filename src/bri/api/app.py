@@ -16,7 +16,7 @@ from typing import Any, ContextManager, Iterator, Literal, Protocol, cast
 from uuid import uuid4
 
 from dotenv import load_dotenv
-from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
+from fastapi import Body, Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 from uuid import UUID
@@ -1103,6 +1103,103 @@ def create_app(
         if os.environ.get('BRI_CUSTOMER_LIFECYCLE') != 'qualified' or not dsn:
             raise HTTPException(status_code=404, detail='Customer lifecycle is not enabled')
         return dsn
+
+    # --- Release 2: administrator account provisioning (src/bri/api/customer_onboarding.py, 0011) ---
+    def onboarding_dsn() -> str:
+        from bri.api.customer_onboarding import onboarding_enabled
+        dsn = lifecycle_dsn()
+        if not onboarding_enabled():
+            raise HTTPException(status_code=404, detail='Customer administrator provisioning is not enabled')
+        return dsn
+
+    def onboarding_errors(exc: Exception) -> HTTPException:
+        from bri.api.customer_onboarding import OnboardingUnavailable, ProviderRefused
+        if isinstance(exc, CustomerPreparationDenied):
+            return HTTPException(status_code=403, detail='Customer administrator preparation denied')
+        if isinstance(exc, CustomerConflict):
+            return HTTPException(status_code=409, detail='An account is already assigned or not in a state that allows this')
+        if isinstance(exc, OnboardingUnavailable):
+            return HTTPException(status_code=404, detail='This account setup method is not enabled')
+        if isinstance(exc, ProviderRefused):
+            return HTTPException(status_code=502, detail='The sign-in service refused the account operation')
+        raise exc
+
+    @app.post('/v1/platform/customers/{customer}/administrators', status_code=201, tags=['identity'])
+    async def provision_customer_administrators(request: Request, customer: str, payload: dict = Body(...),
+                                                authorization: str | None = Header(default=None),
+                                                x_dev_identity: str | None = Header(default=None, alias='X-Dev-Identity')) -> JSONResponse:
+        from bri.api.customer_onboarding import AdministratorProvisioning, provision_administrators
+        dsn = onboarding_dsn()
+        try:
+            parsed = AdministratorProvisioning.model_validate(payload)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail='The administrator details are invalid') from exc
+        identity = await verify_remote_identity(request, authorization, x_dev_identity, typed=True)
+        try:
+            accounts = await run_in_threadpool(provision_administrators, active_settings.supabase_url, dsn, identity,
+                                               customer, parsed, UUID(str(request.state.request_id)))
+        except Exception as exc:  # mapped explicitly; anything else propagates
+            raise onboarding_errors(exc) from exc
+        return JSONResponse(status_code=201, headers={'Cache-Control': 'no-store', 'Pragma': 'no-cache'},
+                            content={'status': 'pending', 'administrators': accounts})
+
+    @app.get('/v1/platform/customers/{customer}/administrators', tags=['identity'])
+    async def customer_administrator_accounts(request: Request, customer: str, authorization: str | None = Header(default=None),
+                                              x_dev_identity: str | None = Header(default=None, alias='X-Dev-Identity')) -> JSONResponse:
+        from bri.api.customer_onboarding import read_administrator_accounts
+        dsn = onboarding_dsn()
+        identity = await verify_remote_identity(request, authorization, x_dev_identity, typed=True)
+        try:
+            rows = await run_in_threadpool(read_administrator_accounts, active_settings.supabase_url, dsn, identity, customer)
+        except CustomerPreparationDenied as exc:
+            raise HTTPException(status_code=403, detail='Customer directory denied') from exc
+        return JSONResponse(headers={'Cache-Control': 'no-store'}, content=rows)
+
+    @app.post('/v1/platform/customers/{customer}/administrators/{principal}/invitation', tags=['identity'])
+    async def resend_customer_administrator_invitation(request: Request, customer: str, principal: UUID,
+                                                       authorization: str | None = Header(default=None),
+                                                       x_dev_identity: str | None = Header(default=None, alias='X-Dev-Identity')) -> JSONResponse:
+        from bri.api.customer_onboarding import resend_invitation
+        dsn = onboarding_dsn()
+        identity = await verify_remote_identity(request, authorization, x_dev_identity, typed=True)
+        try:
+            result = await run_in_threadpool(resend_invitation, active_settings.supabase_url, dsn, identity, customer, principal)
+        except Exception as exc:
+            raise onboarding_errors(exc) from exc
+        return JSONResponse(headers={'Cache-Control': 'no-store'}, content=result)
+
+    @app.post('/v1/platform/customers/{customer}/administrators/{principal}/temporary-password', tags=['identity'])
+    async def reissue_customer_administrator_password(request: Request, customer: str, principal: UUID,
+                                                      authorization: str | None = Header(default=None),
+                                                      x_dev_identity: str | None = Header(default=None, alias='X-Dev-Identity')) -> JSONResponse:
+        from bri.api.customer_onboarding import reissue_temporary_password
+        dsn = onboarding_dsn()
+        identity = await verify_remote_identity(request, authorization, x_dev_identity, typed=True)
+        try:
+            result = await run_in_threadpool(reissue_temporary_password, active_settings.supabase_url, dsn, identity,
+                                             customer, principal)
+        except Exception as exc:
+            raise onboarding_errors(exc) from exc
+        return JSONResponse(headers={'Cache-Control': 'no-store', 'Pragma': 'no-cache'}, content=result)
+
+    @app.post('/v1/account/initial-password', status_code=204, tags=['identity'])
+    async def account_initial_password(request: Request, payload: dict = Body(...), authorization: str | None = Header(default=None),
+                                       x_dev_identity: str | None = Header(default=None, alias='X-Dev-Identity')) -> Response:
+        from bri.api.customer_onboarding import InitialPassword, onboarding_enabled, set_initial_password
+        if not onboarding_enabled():
+            raise HTTPException(status_code=404, detail='Account setup is not enabled')
+        try:
+            parsed = InitialPassword.model_validate(payload)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail='Use at least 12 characters with upper- and lower-case letters and a digit') from exc
+        identity = await verify_remote_identity(request, authorization, x_dev_identity, typed=True)
+        try:
+            await run_in_threadpool(set_initial_password, active_settings.supabase_url, identity, parsed)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail='Use at least 12 characters with upper- and lower-case letters and a digit') from exc
+        except Exception as exc:
+            raise onboarding_errors(exc) from exc
+        return Response(status_code=204, headers={'Cache-Control': 'no-store'})
 
     @app.post('/v1/platform/customers', status_code=201, tags=['identity'])
     async def create_platform_customer(request: Request, payload: CustomerCreation,

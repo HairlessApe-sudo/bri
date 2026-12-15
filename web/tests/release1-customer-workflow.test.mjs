@@ -30,12 +30,14 @@ test('creation receipt reports whether the session actually ended (no forced sig
 
 test('every sensitive customer administration submit goes through the inline authenticator step-up', () => {
   const forms = readFileSync(new URL('../src/components/customer-administration-forms.tsx', import.meta.url), 'utf8');
+  const onboarding = readFileSync(new URL('../src/components/customer-onboarding-forms.tsx', import.meta.url), 'utf8');
   const wizard = readFileSync(new URL('../src/components/customer-onboarding-wizard.tsx', import.meta.url), 'utf8');
-  for (const path of ["'/api/platform/customers'", '/activation`', "'/api/customer-administrator/confirmation'", '/initial-administrators`', '/recovery-administrators`']) {
-    const at = forms.indexOf(path);
+  for (const [source, path] of [[forms, '/activation`'], [forms, "'/api/customer-administrator/confirmation'"], [forms, '/recovery-administrators`'],
+                                [onboarding, '/administrators`, \'POST\', review)'], [onboarding, "send(`${base}/${row.principalId}/${operation}`"]]) {
+    const at = source.indexOf(path);
     assert.ok(at > 0, path);
-    assert.match(forms.slice(Math.max(0, at - 200), at), /withStepUp\(ensureFresh/, path);
+    assert.match(source.slice(Math.max(0, at - 200), at), /withStepUp\(ensureFresh/, path);
   }
   assert.match(wizard, /withStepUp\(ensureFresh, \(\) => fetch\('\/api\/platform\/customers'/);
-  assert.doesNotMatch(wizard + forms, /session will end|creating the customer ends your current session/i);
+  assert.doesNotMatch(wizard + forms + onboarding, /session will end|creating the customer ends your current session/i);
 });

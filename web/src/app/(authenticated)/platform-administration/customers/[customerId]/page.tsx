@@ -1,12 +1,14 @@
 import '@/components/customer-administration.css';
 import { notFound } from 'next/navigation';
 import { ActivationPanel, StatusPill } from '@/components/customer-administration-views';
-import { ActivationControl, AdministratorPreparationForm, RecoveryAdministratorForm } from '@/components/customer-administration-forms';
+import { ActivationControl, RecoveryAdministratorForm } from '@/components/customer-administration-forms';
+import { AdministratorAccountsPanel, AdministratorProvisioningForm } from '@/components/customer-onboarding-forms';
+import { PLATFORM_FRESHNESS_SECONDS, invitationsEnabled, onboardingEnabled } from '@/lib/customer-onboarding-client.mjs';
 import { AwaitingContract, ContinuityPanel, OnboardingStepper, SectionNav } from '@/components/customer-management';
-import { AuditPanel, StructurePanel } from '@/components/customer-insight';
+import { AuditPanel } from '@/components/customer-insight';
 import { activationReadiness, contractEntry } from '@/lib/customer-administration.mjs';
 import { continuityState, formatDate, lifecycleLabel, lifecycleTone, onboardingSteps, organisationTypeLabel } from '@/lib/customer-onboarding.mjs';
-import { readCustomerAudit, readCustomerStructure, readPlatformCustomers, requireNavigationContext } from '@/lib/navigation-session';
+import { readCustomerAudit, readPlatformCustomers, requireNavigationContext } from '@/lib/navigation-session';
 import { AUDIT_TYPES, insightEnabled } from '@/lib/platform-customers';
 import { lifecycleEnabled, preparationEnabled } from '@/lib/customer-admin-client.mjs';
 export const dynamic = 'force-dynamic';
@@ -34,22 +36,20 @@ export default async function CustomerDetailPage({ params, searchParams }: { par
   // Only the supported platform lifecycle types; anything else from the URL means 'all events'.
   const auditType = (AUDIT_TYPES as readonly string[]).includes(one('type')) ? one('type') : '';
   const paged = Boolean(one('before'));
-  let structure: Awaited<ReturnType<typeof readCustomerStructure>> | 'unavailable' = null;
   let audit: Awaited<ReturnType<typeof readCustomerAudit>> = null;
   let auditUnavailable = false;
   if (insight) {
-    // Independent reads: one failing never hides the other or invents content.
-    [structure, audit] = await Promise.all([
-      readCustomerStructure(customer.tenantId).catch(() => 'unavailable' as const),
-      readCustomerAudit(customer.tenantId, { type: auditType, before: one('before'), beforeId: one('before_id') }).catch(() => { auditUnavailable = true; return null; }),
-    ]);
+    audit = await readCustomerAudit(customer.tenantId, { type: auditType, before: one('before'), beforeId: one('before_id') })
+      .catch(() => { auditUnavailable = true; return null; });
   }
+  const onboarding = onboardingEnabled();
+  const invitations = invitationsEnabled();
   return <>
     <p className="back-link"><a href="/platform-administration/customers">← Customers</a></p>
     <header className="page-heading"><div><p className="eyebrow">PLATFORM ADMINISTRATION / CUSTOMERS</p>
       <h1>{customer.name}</h1><p className="lede">Customer management. Status is read from BRI for your verified platform session; it does not grant access to this customer’s knowledge, financial information or operational intelligence.</p></div>
       <div className="page-actions"><StatusPill tone={lifecycleTone(customer) === 'positive' ? 'positive' : 'pending'}>{lifecycleLabel(customer)}</StatusPill></div></header>
-    <SectionNav items={[['overview', 'Overview'], ...(activated ? [] : [['onboarding', 'Onboarding'] as [string, string]]), ['administrators', 'Administrators'], ['structure', 'Organisation'], ['lifecycle', 'Lifecycle'], ['audit', 'Audit history']]} />
+    <SectionNav items={[['overview', 'Overview'], ...(activated ? [] : [['onboarding', 'Onboarding'] as [string, string]]), ['administrators', 'Administrators'], ['lifecycle', 'Lifecycle'], ['audit', 'Audit history']]} />
 
     <section className="content-panel" id="overview" aria-labelledby="overview-title">
       <div className="panel-toolbar"><div><p className="section-kicker">CUSTOMER</p><h2 id="overview-title">Overview</h2></div></div>
@@ -69,19 +69,20 @@ export default async function CustomerDetailPage({ params, searchParams }: { par
     </section>}
 
     <ContinuityPanel customer={customer}>
+      {onboarding && <div className="subsection">
+        <h3>Administrator accounts</h3>
+        <AdministratorAccountsPanel tenantId={customer.tenantId} invitations={invitations} enabled={onboarding} activated={activated} />
+      </div>}
       {!activated && <div className="subsection">
-        <h3>Prepare initial administrators</h3>
-        <AdministratorPreparationForm customer={{ id: customer.id, name: customer.name, tenantId: customer.tenantId }} enabled={flags.preparation} />
+        <h3>{(customer.preparedCount ?? 0) > 0 ? 'Add administrators' : 'Prepare administrators'}</h3>
+        <AdministratorProvisioningForm customer={{ name: customer.name, tenantId: customer.tenantId }}
+          existingCount={customer.preparedCount ?? 0} invitations={invitations} enabled={onboarding && flags.lifecycle} />
       </div>}
       {activated && (continuity === 'degraded' || continuity === 'recovery-required') && <div className="subsection">
-        <RecoveryAdministratorForm customer={{ name: customer.name, tenantId: customer.tenantId }} enabled={flags.lifecycle} />
+        <RecoveryAdministratorForm customer={{ name: customer.name, tenantId: customer.tenantId }} enabled={flags.lifecycle} freshness={onboarding ? PLATFORM_FRESHNESS_SECONDS : undefined} />
       </div>}
       {activated && continuity === 'normal' && <p className="panel-copy">No action needed. Customer administrators manage their own administrator group inside the customer workspace, including suspension.</p>}
     </ContinuityPanel>
-
-    {insight ? <StructurePanel result={structure} /> : <AwaitingContract id="structure" kicker="ORGANISATION" title="Organisation structure">
-      <p>Implemented and awaiting installation approval (0009 platform customer insight). It will show the customer’s units and hierarchy — names and types only, no people, documents or knowledge, and no access to the customer’s workspace.</p>
-    </AwaitingContract>}
 
     <section id="lifecycle">
       {activated
@@ -90,7 +91,7 @@ export default async function CustomerDetailPage({ params, searchParams }: { par
           <p className="panel-copy">Activation is one-way. The customer’s administrators can enter its workspace; knowledge access always requires explicit grants by the customer’s own administrators. Suspending or deactivating a customer is not an available operation.</p>
         </section>
         : <ActivationPanel readiness={readiness} contract={contractEntry('customer-activation')}
-          control={<ActivationControl customer={{ name: customer.name, tenantId: customer.tenantId }} />} />}
+          control={<ActivationControl customer={{ name: customer.name, tenantId: customer.tenantId }} freshness={onboarding ? PLATFORM_FRESHNESS_SECONDS : undefined} />} />}
     </section>
 
     {insight ? <AuditPanel page={audit} tenant={customer.tenantId} type={auditType} unavailable={auditUnavailable} paged={paged} />

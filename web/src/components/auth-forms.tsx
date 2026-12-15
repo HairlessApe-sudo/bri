@@ -5,7 +5,7 @@ import { useRouter } from 'next/navigation';
 import { type FormEvent, useCallback, useEffect, useState } from 'react';
 import { Turnstile } from '@/components/turnstile';
 import { captchaSiteKey, nextCooldownSeconds } from '@/lib/login-throttle.mjs';
-import { authNotice, briAuthFailureReason, completeBriAuth, providerFailureReason, SafeAuthError, verifyTotpChallenge } from '@/lib/auth-flow.mjs';
+import { accountSetupRequired, authNotice, briAuthFailureReason, completeBriAuth, providerFailureReason, SafeAuthError, verifyTotpChallenge } from '@/lib/auth-flow.mjs';
 import { createSupabaseBrowserClient } from '@/lib/supabase/browser';
 
 async function startBriSession() {
@@ -24,11 +24,13 @@ async function routeAfterAuth(router: ReturnType<typeof useRouter>) {
   const { data: factorData, error: factorError } = await supabase.auth.mfa.listFactors();
   if (factorError) throw new SafeAuthError(providerFailureReason(factorError, 'mfa'));
   const hasVerifiedTotp = Boolean(factorData?.totp?.some((factor) => factor.status === 'verified'));
+  const { data: userData } = await supabase.auth.getUser();
   const destination = await completeBriAuth({
     currentLevel: assurance?.currentLevel ?? null,
     nextLevel: assurance?.nextLevel ?? null,
     hasVerifiedTotp,
     startSession: startBriSession,
+    setupRequired: accountSetupRequired(userData?.user?.app_metadata),
   });
   router.replace(destination);
   router.refresh();

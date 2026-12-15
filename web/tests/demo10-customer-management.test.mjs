@@ -139,7 +139,8 @@ test('awaiting contracts are labelled, not simulated', () => {
   const detail = read(`${PA}/customers/[customerId]/page.tsx`);
   // Until the 0009 gate is enabled the sections say so explicitly (DEMO-11 adds the live views).
   assert.match(detail, /: <AwaitingContract id="audit"/);
-  assert.match(detail, /: <AwaitingContract id="structure"/);
+  // Release 2: the platform view no longer shows the customer's organisation structure (customer workspace, Release 4).
+  assert.doesNotMatch(detail, /StructurePanel|id="structure"/);
   const ids = customerAdministrationContract.map(entry => entry.id);
   for (const id of ['customer-directory', 'administrator-recovery', 'customer-profile', 'customer-audit']) assert.ok(ids.includes(id), id);
   assert.equal(customerAdministrationContract.find(e => e.id === 'customer-audit').state, 'implemented-held');

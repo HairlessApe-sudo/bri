@@ -85,7 +85,8 @@ export async function readWorkspaceAuth(auth) {
   // already at the required level. The BRI API re-verifies the live user,
   // verified TOTP factor, aal2 and amr on the same request and fails closed,
   // so the extra provider round trip (listFactors -> getUser) is skipped.
-  if (hasVerifiedTotpSession(verified.claims)) return { accessToken: verified.accessToken, destination: WORKSPACE_HOME };
+  if (hasVerifiedTotpSession(verified.claims)) return { accessToken: verified.accessToken,
+    destination: accountSetupRequired(verified.claims.app_metadata) ? ACCOUNT_SETUP : WORKSPACE_HOME };
   try {
     const { data, error } = await auth.mfa.listFactors();
     if (error) return { reason: providerFailureReason(error, 'mfa') };
@@ -105,8 +106,17 @@ export function resolveMfaRoute({ currentLevel, nextLevel, hasVerifiedTotp }) {
   return '/auth/mfa/enroll';
 }
 
-export async function completeBriAuth({ currentLevel, nextLevel, hasVerifiedTotp, startSession }) {
+export const ACCOUNT_SETUP = '/auth/account-setup';
+
+// Release 2: an account BRI provisioned (temporary password or invitation) must set its own password after
+// authenticator enrolment and before anything else. The flag lives in provider app_metadata (admin-only).
+export function accountSetupRequired(appMetadata) {
+  return appMetadata?.bri_password_change_required === true;
+}
+
+export async function completeBriAuth({ currentLevel, nextLevel, hasVerifiedTotp, startSession, setupRequired = false }) {
   const destination = resolveMfaRoute({ currentLevel, nextLevel, hasVerifiedTotp });
+  if (destination === WORKSPACE_HOME && setupRequired) return ACCOUNT_SETUP;
   if (destination === WORKSPACE_HOME) await startSession();
   return destination;
 }
