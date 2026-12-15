@@ -58,7 +58,7 @@ After that the platform administrator can activate the customer once two adminis
 | Where | Setting | Value |
 |---|---|---|
 | Railway | `BRI_CUSTOMER_ONBOARDING` | `qualified` |
-| Railway | `BRI_SUPABASE_ADMIN_KEY` | sealed Supabase secret key, owner-set |
+| Railway | `BRI_SUPABASE_ADMIN_KEY` | sealed; value is the Supabase secret key named `bri_admin_provisioning` (Supabase key names allow only lowercase letters, digits and underscores), owner-set under PRV-1 |
 | Railway | `BRI_WEB_ORIGIN` | `https://bri.brstudios.nl` |
 | Railway | `BRI_ADMIN_INVITATIONS` | `qualified`, only once e-mail delivery is configured |
 | Vercel | `BRI_UI_CUSTOMER_ONBOARDING` | `qualified` |
