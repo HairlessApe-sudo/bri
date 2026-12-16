@@ -28,7 +28,7 @@ echo "worktree $(git rev-parse HEAD)"
 LD_LIBRARY_PATH="$HOME/.local/share/bri-tools/postgresql17/root/usr/lib/x86_64-linux-gnu" "$HOME/.local/share/bri-tools/postgresql17/root/usr/lib/postgresql/17/bin/postgres" --version
 for f in 0044_account_bootstrap 0045_am7_admin_lifecycle 0046_account_mfa_reset 0047_platform_workspace_status; do
   sha256sum "$HOME/.local/share/bri-dev-02-am15/db/identity_changes/$f.sql"; done
-sha256sum db/iam_changes/000[3-9]*.sql db/ai_changes/*.sql
+sha256sum db/iam_changes/000[3-9]*.sql db/iam_changes/001[0-9]*.sql db/ai_changes/*.sql
 # Environment preparation: always fresh, never reused, and nothing database-related runs unless
 # every step succeeds (DEMO-14 tooling defect: a failed venv used to fall through).
 BASE_PY="${BRI_QUALIFY_PYTHON:-python3}"
@@ -58,7 +58,7 @@ echo '== B: 0009 platform customer insight on PG17 (separate extension)'
 BRI_QUALIFY_AM7=1 .venv/bin/python -m tests.demo11_platform_insight_pg
 echo '== C: AI Gateway controls (db/ai_changes/0001) on PG17 (separate extension)'
 BRI_QUALIFY_AM7=1 .venv/bin/python -m tests.demo14_ai_controls_pg
-echo '== D: 0010 platform customer authority + end-to-end customer administration workflow on PG17'
+echo '== D: 0010-0013 platform authority, customer administration and customer workspace, end to end on PG17'
 BRI_QUALIFY_AM7=1 .venv/bin/python -m tests.demo14_customer_workflow_pg
 echo "== DEMO-12 qualification PASSED for $(git rev-parse HEAD)"
 echo "log: $LOG"

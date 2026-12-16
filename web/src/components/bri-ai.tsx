@@ -23,10 +23,12 @@ export function BriAi({ libraryEnabled }: { libraryEnabled: boolean }) {
   const [result, setResult] = useState<Result | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [asked, setAsked] = useState('');
+  const [loaded, setLoaded] = useState(!libraryEnabled);
   useEffect(() => {
     if (!libraryEnabled) return;
     void call<{ units: Unit[]; permissions: Record<string, string[]> }>('library?status=published').then(r => {
-      if (!r.ok || !r.data) return;
+      setLoaded(true);
+      if (!r.ok || !r.data) { setError('Your knowledge could not be loaded. Reload the page to try again.'); return; }
       const covered = new Set(r.data.permissions['knowledge:read'] ?? []);
       // The units where reading was granted (the top of each covered branch): answers use that unit and everything below it.
       const tree = unitTree(r.data.units).filter(u => covered.has(u.node_id) && !(u.parent_node_id && covered.has(u.parent_node_id)));
@@ -57,7 +59,7 @@ export function BriAi({ libraryEnabled }: { libraryEnabled: boolean }) {
       <form className="ws-form" onSubmit={ask} noValidate>
         <label>Your question<textarea rows={3} maxLength={512} value={question} onChange={e => setQuestion(e.target.value)} placeholder={examples[0]} /></label>
         {units.length > 1 && <label>Search in<select value={scope} onChange={e => setScope(e.target.value)}>{units.map(u => <option key={u.node_id} value={u.node_id}>{u.name} and its teams</option>)}</select></label>}
-        <div className="ws-actions"><button className="ws-button" type="submit" disabled={busy || !question.trim()}>{busy ? 'Searching your knowledge…' : 'Ask BRI'}</button>
+        <div className="ws-actions"><button className="ws-button" type="submit" disabled={busy || !loaded || !question.trim()}>{busy ? 'Searching your knowledge…' : loaded ? 'Ask BRI' : 'Loading…'}</button>
           <span className="ws-muted">{question.length}/512</span></div>
       </form>
       {busy && <div className="ws-thinking" role="status" aria-live="polite"><span className="spinner" aria-hidden="true" /> Reading the published knowledge you can access…</div>}
@@ -79,6 +81,6 @@ export function BriAi({ libraryEnabled }: { libraryEnabled: boolean }) {
       {result.evidence.length > 0 && <><h3>Sources</h3><ul className="ws-sources">{result.evidence.map(e => <li key={e.citation} id={`source-${e.citation}`}>
         <span className="ws-cite">[{e.citation}]</span> <a href={`/library/${e.source_id}`}>{e.title}</a> <small className="ws-muted">{e.source_location} · {e.source_version}</small></li>)}</ul></>}
     </section>}
-    {!result && !busy && units.length === 0 && libraryEnabled && <p className="ws-empty">There is no published knowledge you can read yet. Once your organisation publishes knowledge in the library, you can ask about it here.</p>}
+    {!result && !busy && loaded && units.length === 0 && libraryEnabled && <p className="ws-empty">There is no published knowledge you can read yet. Once your organisation publishes knowledge in the library, you can ask about it here.</p>}
   </div>;
 }

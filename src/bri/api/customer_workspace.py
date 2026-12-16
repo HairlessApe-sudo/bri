@@ -574,9 +574,14 @@ class Library:
         return row
 
     def _visible(self, row, workflow_scopes: set[str], read_scopes: set[str]) -> str | None:
-        """'workflow' (all versions), 'published' (published version only) or None."""
+        """'workflow' (all versions), 'published' (published version only) or None.
+
+        The author and editors (knowledge:propose) see work in progress; reviewers and publishers see a record's
+        workflow once it has been submitted; everyone else with read access sees only the published version."""
         _, scope, _, owner, status, _, published, *_ = row
-        if str(owner) == self.actor or scope in workflow_scopes:
+        if str(owner) == self.actor or scope in self.covered('knowledge:propose'):
+            return 'workflow'
+        if scope in workflow_scopes and status not in ('draft', 'rejected'):
             return 'workflow'
         if published is not None and status not in ('withdrawn', 'archived') and scope in read_scopes:
             return 'published'

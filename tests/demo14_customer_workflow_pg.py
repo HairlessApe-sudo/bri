@@ -18,6 +18,7 @@ automatic creator membership) and verifies that 0010 retires that membership wit
 
 Run: PYTHONPATH=.:src:tests python -m tests.demo14_customer_workflow_pg   (BRI_AM7_REFERENCE_DIR for real AM7)
 """
+import json
 import os
 import sys
 import time
@@ -97,6 +98,15 @@ def sign_in_from_setup_link(verifier, uid):
 def install_0012(migration):
     with migration.transaction():
         migration.execute((FOLDER / '0012_customer_admin_communications.sql').read_text(), prepare=False)
+    migration.execute((FOLDER / '0012_customer_admin_communications_readback.sql').read_text(), prepare=False)
+    migration.execute((FOLDER / '0011_customer_admin_onboarding_readback.sql').read_text(), prepare=False)
+    migration.execute((FOLDER / '0009_platform_customer_insight_readback.sql').read_text(), prepare=False)
+
+
+def install_0013(migration):
+    with migration.transaction():
+        migration.execute((FOLDER / '0013_customer_workspace_foundation.sql').read_text(), prepare=False)
+    migration.execute((FOLDER / '0013_customer_workspace_foundation_readback.sql').read_text(), prepare=False)
     migration.execute((FOLDER / '0012_customer_admin_communications_readback.sql').read_text(), prepare=False)
     migration.execute((FOLDER / '0011_customer_admin_onboarding_readback.sql').read_text(), prepare=False)
     migration.execute((FOLDER / '0009_platform_customer_insight_readback.sql').read_text(), prepare=False)
@@ -192,6 +202,7 @@ def qualify():
         install_0010(migration)
         install_0011(owner, migration)
         install_0012(migration)
+        install_0013(migration)
         assert owner.execute("SELECT count(*) FROM bri.auth_tenant_memberships WHERE principal_id=%s", (actor,)).fetchone() == (0,)
         assert owner.execute("SELECT count(*) FROM bri.auth_role_assignments WHERE principal_id=%s", (actor,)).fetchone() == (0,)
         audit_after = owner.execute("SELECT count(*) FROM bri.security_audit_events WHERE tenant_id='tenant-brs'").fetchone()[0]
@@ -333,7 +344,10 @@ def qualify():
         provider = FakeProvider(owner)
         onboarding_env = {**ENV, 'BRI_CUSTOMER_ONBOARDING': 'qualified', 'BRI_SUPABASE_ADMIN_KEY': 'test-admin-key',
                           'BRI_ADMIN_INVITATIONS': 'qualified', 'BRI_WEB_ORIGIN': 'https://bri.brstudios.nl',
-                          'BRI_PLATFORM_AUDIT': 'qualified', 'BRI_SETUP_LINK_SECONDS': '86400'}
+                          'BRI_PLATFORM_AUDIT': 'qualified', 'BRI_SETUP_LINK_SECONDS': '86400',
+                          # Release 4 (DB-6)
+                          'BRI_CUSTOMER_MODULES': 'qualified', 'BRI_CUSTOMER_ADMINISTRATION': 'qualified',
+                          'BRI_ORGANISATION_EDITOR': 'qualified', 'BRI_KNOWLEDGE_LIBRARY': 'qualified', 'BRI_AI_ANSWERS': 'deterministic'}
         real_client = httpx.Client
         with patch.dict(os.environ, onboarding_env), \
              patch('bri.api.database.is_approved_app_target', return_value=True), \
@@ -531,6 +545,155 @@ def qualify():
             assert client.get('/v1/platform/audit', headers=AUTH).status_code == 403
             checks.append('R2-9. platform audit history: all managed customers, filters by customer, administrator, event, outcome and period, '
                           'administrators named, paging, invalid filters 422, customer administrators refused, AM7 and sign-in events excluded')
+
+            # --- 0013 (DB-6): customer modules, administrator authority, members, structure, knowledge library, BRI AI ---
+            T = 'tenant-e2e-onboarding'
+            fresh = lambda: object.__setattr__(verifier.identity, 'totp_authenticated_at', int(time.time()))
+            stale = lambda minutes: object.__setattr__(verifier.identity, 'totp_authenticated_at', int(time.time()) - minutes * 60)
+            assert client.post('/v1/auth/session', headers=AUTH).status_code == 201
+            r = client.get('/v1/library', headers=AUTH)
+            assert r.status_code == 404, (r.status_code, r.text)  # module off: the library does not exist
+            assert client.put(f'/v1/platform/customers/{T}/modules/knowledge', headers=AUTH, json={'enabled': True}).status_code == 403
+            verifier.identity = platform_identity
+            stale(30)
+            assert client.get(f'/v1/platform/customers/{T}/modules', headers=AUTH).json()['modules'] == [
+                {'module': 'knowledge', 'enabled': False, 'changed_at': None}, {'module': 'ai', 'enabled': False, 'changed_at': None}]
+            for module in ('knowledge', 'ai'):
+                r = client.put(f'/v1/platform/customers/{T}/modules/{module}', headers=AUTH, json={'enabled': True})
+                assert r.status_code == 200 and r.json()['enabled'] is True, r.text
+            stale(61)
+            assert client.put(f'/v1/platform/customers/{T}/modules/ai', headers=AUTH, json={'enabled': False}).status_code == 403
+            stale(30)
+            assert client.put(f'/v1/platform/customers/tenant-synth-noordlicht/modules/ai', headers=AUTH, json={'enabled': True}).status_code == 403
+            kinds = [e['event_type'] for e in client.get('/v1/platform/audit', headers=AUTH, params={'customer': T, 'limit': 100}).json()['events']]
+            assert kinds.count('platform.customer.module_enabled') == 2, kinds
+            assert client.get('/v1/library', headers=AUTH).status_code == 403  # BRS never inside the customer's library
+            assert client.get('/v1/customer-admin/people', headers=AUTH).status_code == 403
+            checks.append('R4-1. modules: off by default; only a platform administrator with authority (60 min) enables them, audited; '
+                          'customer administrators and AM7 customers refused; BRS has no library or administration access')
+
+            sign_in(verifier, ada)
+            assert client.post('/v1/auth/session', headers=AUTH).status_code == 201
+            assert client.get('/v1/me/workspaces', headers=AUTH).json()['modules'] == ['ai', 'knowledge']
+            assert client.get('/v1/library', headers=AUTH).status_code == 200 and client.get('/v1/library', headers=AUTH).json()['records'] == []
+            assert client.post('/v1/library', headers=AUTH, json={'title': 'x', 'body': 'y', 'category': 'policy', 'scope_node_id': 'x'}).status_code == 403
+            fresh()
+            r = client.post('/v1/customer-admin/roles', headers=AUTH, json={'name': 'Editors', 'permissions': ['knowledge:read', 'knowledge:propose', 'knowledge:publish']})
+            assert r.status_code == 201, r.text
+            editors = r.json()['role_id']
+            reviewers = client.post('/v1/customer-admin/roles', headers=AUTH, json={'name': 'Reviewers', 'permissions': ['knowledge:read', 'knowledge:review', 'ai_question:ask']}).json()['role_id']
+            assert client.post('/v1/customer-admin/roles', headers=AUTH, json={'name': 'Bad', 'permissions': ['platform:tenant:manage']}).status_code == 422
+            stale(16)
+            assert client.post('/v1/customer-admin/roles', headers=AUTH, json={'name': 'Late', 'permissions': []}).status_code == 403
+            fresh()
+            people = client.get('/v1/customer-admin/people', headers=AUTH).json()
+            assert {r['name'] for r in people['roles']} == {'Editors', 'Reviewers'} and all(p['kind'] == 'administrator' for p in people['people'])
+            r = client.post('/v1/customer-admin/members', headers=AUTH, json={'email': 'mia@example.invalid', 'first_name': 'Mia', 'last_name': 'Member', 'method': 'temporary_password'})
+            assert r.status_code == 201 and r.json()['setup'] == 'temporary_password' and len(r.json()['temporary_password']) >= 16, r.text
+            mia_principal = r.json()['principal_id']
+            assert r.json()['temporary_password'] not in json.dumps(owner.execute("SELECT json_agg(e) FROM bri.security_audit_events e").fetchone()[0])
+            assert client.post('/v1/customer-admin/members', headers=AUTH, json={'email': 'mia@example.invalid', 'first_name': 'M', 'last_name': 'M', 'method': 'temporary_password'}).status_code == 409
+            assert client.post('/v1/customer-admin/members', headers=AUTH, json={'email': 'cy@example.invalid', 'first_name': 'C', 'last_name': 'Y', 'method': 'temporary_password'}).status_code == 409
+            root = owner.execute("SELECT node_id FROM bri.org_nodes WHERE tenant_id=%s AND parent_node_id IS NULL", (T,)).fetchone()[0]
+            assert client.post('/v1/customer-admin/assignments', headers=AUTH, json={'principal_id': principal['ada@example.invalid'], 'role_id': reviewers, 'scope_node_id': root, 'assign': True}).status_code == 403
+            assert client.post('/v1/customer-admin/assignments', headers=AUTH, json={'principal_id': mia_principal, 'role_id': editors, 'scope_node_id': root, 'assign': True}).status_code == 200
+            assert client.post(f'/v1/customer-admin/members/{mia_principal}/status', headers=AUTH, json={'suspended': True}).json()['status'] == 'suspended'
+            assert client.post(f'/v1/customer-admin/members/{mia_principal}/status', headers=AUTH, json={'suspended': False}).json()['status'] == 'active'
+            assert client.post(f'/v1/customer-admin/members/{principal["cy@example.invalid"]}/status', headers=AUTH, json={'suspended': True}).status_code == 409
+            again = client.post(f'/v1/customer-admin/members/{mia_principal}/temporary-password', headers=AUTH)
+            assert again.status_code == 200 and again.json()['temporary_password'] != r.json()['temporary_password']
+            audit = [e['type'] for e in client.get('/v1/customer-admin/audit', headers=AUTH).json()['events']]
+            assert {'tenant.role.saved', 'tenant.member.added', 'tenant.role.assigned', 'tenant.member.suspended', 'tenant.member.restored',
+                    'platform.customer.module_enabled'} <= set(audit), audit
+            sign_in(verifier, cy)
+            assert client.post('/v1/auth/session', headers=AUTH).status_code == 201
+            fresh()
+            assert client.post('/v1/customer-admin/assignments', headers=AUTH, json={'principal_id': principal['ada@example.invalid'], 'role_id': reviewers, 'scope_node_id': root, 'assign': True}).status_code == 200
+            checks.append('R4-2. the customer administrator (TOTP within 15 min) creates roles from the allowlist only, adds a member with a '
+                          'temporary password (not stored or audited), assigns roles, suspends and restores; never their own roles '
+                          '(a second administrator assigns them); administrative history recorded')
+
+            r = client.post('/v1/customer-admin/structure', headers=AUTH, json={'name': 'Finance', 'node_type': 'department', 'parent_node_id': root})
+            assert r.status_code == 201, r.text
+            finance = r.json()['node_id']
+            team = client.post('/v1/customer-admin/structure', headers=AUTH, json={'name': 'Payroll', 'node_type': 'team', 'parent_node_id': finance}).json()['node_id']
+            assert client.put(f'/v1/customer-admin/structure/{finance}', headers=AUTH, json={'name': 'Finance', 'node_type': 'department', 'parent_node_id': team}).status_code == 422
+            assert client.delete(f'/v1/customer-admin/structure/{finance}', headers=AUTH).status_code == 409  # still has a team
+            assert client.delete(f'/v1/customer-admin/structure/{team}', headers=AUTH).status_code == 204
+            assert client.delete(f'/v1/customer-admin/structure/{root}', headers=AUTH).status_code == 409
+            checks.append('R4-3. organisation structure: departments and teams added, cycles refused, units in use and the root protected')
+
+            mia = owner.execute("SELECT id FROM auth.users WHERE email='mia@example.invalid'").fetchone()[0]
+            sign_in(verifier, mia)
+            r = client.post('/v1/auth/session', headers=AUTH)
+            assert r.status_code != 201, r.text  # no workspace until the temporary password is replaced
+            r = client.post('/v1/account/initial-password', headers=AUTH, json={'password': 'Mia-own-Password-2026'})
+            assert r.status_code == 204, (r.status_code, r.text)
+            assert provider.passwords[str(mia)] == 'Mia-own-Password-2026'
+            time.sleep(2.1)
+            sign_in(verifier, mia)  # a new sign-in with the own password (and authenticator)
+            r = client.post('/v1/auth/session', headers=AUTH)
+            assert r.status_code == 201, (r.status_code, r.text)
+            assert client.get('/v1/customer-admin/people', headers=AUTH).status_code == 403  # members are not administrators
+            draft = {'title': 'Expense policy', 'body': 'Expenses above 500 euro need approval by the department head.', 'category': 'policy', 'scope_node_id': finance}
+            r = client.post('/v1/library', headers=AUTH, json=draft)
+            assert r.status_code == 201 and r.json()['status'] == 'draft', r.text
+            record = r.json()['record_id']
+            assert client.post(f'/v1/library/{record}/submit', headers=AUTH).json()['status'] == 'in_review'
+            assert client.post(f'/v1/library/{record}/approve', headers=AUTH).status_code == 403  # no review permission (and own)
+            import base64 as _b64
+            bad = client.post('/v1/library/upload', headers=AUTH, json={'file_name': 'x.exe', 'content_base64': _b64.b64encode(b'MZ').decode(), 'category': 'other', 'scope_node_id': root})
+            assert bad.status_code == 422 and 'not supported' in bad.json()['detail']
+            up = client.post('/v1/library/upload', headers=AUTH, json={'file_name': 'Travel.md', 'content_base64': _b64.b64encode('# Travel\n\nTrain travel is preferred.'.encode()).decode(), 'category': 'guidance', 'scope_node_id': root})
+            assert up.status_code == 201 and up.json()['source']['kind'] == 'document' and 'Train travel' in up.json()['body'], up.text
+            sign_in(verifier, ada)
+            assert client.post('/v1/auth/session', headers=AUTH).status_code == 201
+            assert client.post(f'/v1/library/{record}/reject', headers=AUTH, json={'comment': None}).status_code == 422
+            assert client.post(f'/v1/library/{record}/approve', headers=AUTH, json={'comment': 'Fine'}).json()['status'] == 'approved'
+            sign_in(verifier, mia)
+            assert client.post('/v1/auth/session', headers=AUTH).status_code == 201
+            published = client.post(f'/v1/library/{record}/publish', headers=AUTH).json()
+            assert published['status'] == 'published' and published['published_version'] == 1
+            history = [h['action'] for h in published['history']]
+            assert history == ['created', 'submitted', 'approved', 'published'], history
+            edited = client.put(f'/v1/library/{record}', headers=AUTH, json={**draft, 'body': draft['body'] + ' Receipts are required.'}).json()
+            assert edited['status'] == 'draft' and edited['version'] == 2 and edited['published_version'] == 1
+            assert client.patch(f'/v1/library/{record}', headers=AUTH).status_code == 405
+            checks.append('R4-4. knowledge library: a member creates, uploads (.md accepted, unsupported refused), submits; a reviewer '
+                          'must explain rejection and approves; the editor publishes; editing keeps the published version; history complete')
+
+            sign_in(verifier, ada)  # reviewer role (read + ask) at the root covers Finance
+            assert client.post('/v1/auth/session', headers=AUTH).status_code == 201
+            listed = {r['title']: r['status'] for r in client.get('/v1/library', headers=AUTH).json()['records']}
+            assert listed.get('Expense policy') == 'published' and 'Travel' not in listed, listed  # drafts of others stay private
+            detail = client.get(f'/v1/library/{record}', headers=AUTH).json()
+            assert detail['version'] == 1 and 'Receipts' not in detail['body'] and detail['history'] == []
+            answer = client.post('/v1/intelligence/answers', headers=AUTH, json={'question': 'Who approves expenses above 500 euro?', 'scope_node_id': root, 'profile_id': 'decision-support'})
+            assert answer.status_code == 200 and answer.json()['status'] == 'answered' and answer.json()['generation'] == 'deterministic', answer.text
+            assert answer.json()['evidence'][0]['title'] == 'Expense policy' and answer.json()['evidence'][0]['source_id'] == record
+            none = client.post('/v1/intelligence/answers', headers=AUTH, json={'question': 'Who maintains the coffee machine?', 'scope_node_id': root, 'profile_id': 'decision-support'})
+            assert none.json()['status'] == 'insufficient_evidence'
+            sign_in(verifier, mia)
+            assert client.post('/v1/auth/session', headers=AUTH).status_code == 201
+            assert client.post(f'/v1/library/{record}/withdraw', headers=AUTH).json()['status'] == 'withdrawn'
+            sign_in(verifier, ada)
+            assert client.post('/v1/auth/session', headers=AUTH).status_code == 201
+            seen = {r['title']: r['status'] for r in client.get('/v1/library', headers=AUTH).json()['records']}
+            assert seen.get('Expense policy') == 'withdrawn', seen  # reviewers still see it, as withdrawn
+            assert client.get('/v1/library', headers=AUTH, params={'status': 'published'}).json()['records'] == []
+            gone = client.post('/v1/intelligence/answers', headers=AUTH, json={'question': 'Who approves expenses above 500 euro?', 'scope_node_id': root, 'profile_id': 'decision-support'})
+            assert gone.json()['status'] == 'insufficient_evidence'
+            verifier.identity = platform_identity
+            stale(30)
+            assert client.put(f'/v1/platform/customers/{T}/modules/knowledge', headers=AUTH, json={'enabled': False}).json()['enabled'] is False
+            sign_in(verifier, ada)
+            assert client.post('/v1/auth/session', headers=AUTH).status_code == 201
+            assert client.get('/v1/library', headers=AUTH).status_code == 404  # enforced by the API, not only hidden
+            assert owner.execute("SELECT count(*) FROM bri.library_records WHERE tenant_id<>%s", (T,)).fetchone()[0] == 0
+            assert owner.execute("SELECT count(*) FROM bri.library_versions WHERE body LIKE '%%Receipts%%'").fetchone()[0] == 1
+            checks.append('R4-5. readers see only published knowledge (the published version, no drafts or workflow history); BRI AI '
+                          'answers from it with sources and declines without evidence; withdrawal removes it from readers and BRI AI; '
+                          'disabling the module stops the library at the API')
 
         # Platform authority without membership is still bounded: not for AM7 customers, not after a revoked grant.
         sid = uuid4()
