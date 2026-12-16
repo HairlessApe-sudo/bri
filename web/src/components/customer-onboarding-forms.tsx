@@ -159,6 +159,40 @@ function when(value: string | null) {
 
 // Administrators of one customer with their setup progress and onboarding emails; send / resend instructions,
 // new temporary password (manual fallback).
+type MailCheckResult = { ok: boolean; stage: string | null; code: string | null; responseCode: number | null; detail?: string;
+  stages: { stage: string; ok: boolean; ms: number; note?: string }[] };
+const STAGE_LABELS: Record<string, string> = { configuration: 'Mail settings', dns: 'Find mail server', tcp: 'Connect', tls: 'Secure connection (TLS)',
+  greeting: 'Mail server ready', authentication: 'Sign in to mailbox', submission: 'Test email accepted' };
+
+// Checks the BRS mail server stage by stage and sends one test email to the BRI support mailbox.
+function MailCheck() {
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState<MailCheckResult | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  async function run() {
+    setBusy(true); setError(null); setResult(null);
+    try {
+      const { status, reply } = await send('/api/platform/mail-check', 'POST');
+      const check = (reply as { check?: MailCheckResult } | null)?.check;
+      if (status === 200 && check) setResult(check); else setError(outcomeText(reply));
+    } catch { setError(onboardingOutcomes.unavailable); }
+    finally { setBusy(false); }
+  }
+  return <div className="mail-check">
+    <button className="admin-button secondary small" type="button" disabled={busy} onClick={() => void run()}>{busy ? 'Checking…' : 'Check email delivery'}</button>
+    <span className="field-hint"> Sends one test email to the BRI support mailbox and reports each step.</span>
+    {error && <p className="field-error" role="alert">{error}</p>}
+    {result && <div role="status">
+      <ul className="mail-check-stages">{result.stages.map(s => <li key={s.stage} className={s.ok ? 'ok' : 'fail'}>
+        {s.ok ? '✓' : '✗'} {STAGE_LABELS[s.stage] ?? s.stage}{s.note ? ` (${s.note})` : ''}</li>)}
+        {!result.ok && result.stage === 'configuration' && <li className="fail">✗ Mail settings incomplete: {result.detail}</li>}</ul>
+      <p className={result.ok ? 'field-hint' : 'field-error'}>{result.ok
+        ? 'The BRS mail server accepted the test email. Check that it arrived in the support mailbox (and not in spam).'
+        : `Stopped at: ${STAGE_LABELS[result.stage ?? ''] ?? result.stage}${result.code ? ` (${result.code}${result.responseCode ? ` ${result.responseCode}` : ''})` : ''}.`}</p>
+    </div>}
+  </div>;
+}
+
 export function AdministratorAccountsPanel({ tenantId, invitations, enabled, activated }: { tenantId: string; invitations: boolean; enabled: boolean; activated: boolean }) {
   const [rows, setRows] = useState<AdministratorAccountRow[] | null>(null);
   const [failed, setFailed] = useState(false);
@@ -213,6 +247,7 @@ export function AdministratorAccountsPanel({ tenantId, invitations, enabled, act
         </td>}
       </tr>)}
     </tbody></table>
+    {invitations && <MailCheck />}
     {!activated && invitations && <p className="field-hint">Onboarding instructions are two emails: a welcome with the setup steps and a personal setup link that works once and expires. Sending again issues a new link; the earlier one stops working. Emails never contain a password. BRI shows whether the BRS mail server accepted the emails; delivery to the mailbox cannot be confirmed, but the status changes once the administrator completes account setup.</p>}
     {prompt}
   </>;

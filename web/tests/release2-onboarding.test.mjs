@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { ACCOUNT_SETUP, ADMINISTRATOR_CONFIRMATION, accountSetupRequired, completeBriAuth } from '../src/lib/auth-flow.mjs';
 import { TEMPLATES, escapeHtml, renderTemplate } from '../src/lib/email/templates.mjs';
-import { buildOnboardingEmails, parseOnboardingIssue, readOnboardingMailConfig, sendOnboardingEmails } from '../src/lib/email/onboarding-mail.mjs';
+import { buildOnboardingEmails, parseOnboardingIssue, readOnboardingMailConfig, sendOnboardingEmails, smtpFailure } from '../src/lib/email/onboarding-mail.mjs';
 import { onboardingPath, parseAdministratorAccounts, parseAdministratorRows, parseProvisioningReceipt, passwordAcceptable } from '../src/lib/customer-onboarding-client.mjs';
 import { customerOnboardingUrl } from '../src/lib/backend-proxy.mjs';
 
@@ -150,26 +150,49 @@ test('email templates: welcome without link or password, activation with the sin
   assert.throws(() => renderTemplate('password-recovery', {}));
 });
 
-test('sending: submitted only when the mail server accepted both; the second is not sent after a failure', async () => {
+test('sending: submitted only when both were accepted; partial and failed distinguished with the SMTP stage', async () => {
   const issue = parseOnboardingIssue(issueBody(), { principalId: '7d1f9a44-3c1b-4e5a-9b2c-1a2b3c4d5e6f', origin: ORIGIN });
   const config = readOnboardingMailConfig(mailEnv).config;
   const sent = [];
-  assert.equal(await sendOnboardingEmails(issue, config, async m => { sent.push(m.subject); return { accepted: [m.to] }; }), 'submitted');
+  assert.deepEqual(await sendOnboardingEmails(issue, config, async m => { sent.push(m.subject); return { accepted: [m.to] }; }),
+    { result: 'submitted', accepted: 2, failure: null });
   assert.deepEqual(sent.map(s => s.split(' ')[0]), ['Welcome', 'Activate']);
   const attempts = [];
-  assert.equal(await sendOnboardingEmails(issue, config, async m => { attempts.push(m.subject); throw new Error('421'); }), 'failed');
+  const auth = Object.assign(new Error('Invalid login: 535 Authentication credentials invalid for noreply@brstudios.nl'), { code: 'EAUTH', responseCode: 535, command: 'AUTH PLAIN' });
+  const failed = await sendOnboardingEmails(issue, config, async m => { attempts.push(m.subject); throw auth; });
+  assert.deepEqual(failed, { result: 'failed', accepted: 0, failure: { stage: 'authentication', code: 'EAUTH', responseCode: 535 } });
   assert.equal(attempts.length, 1);
-  assert.equal(await sendOnboardingEmails(issue, config, async () => ({ accepted: [], rejected: ['ada@example.nl'] })), 'failed');
-  assert.equal(await sendOnboardingEmails({ ...issue, setupUrl: 'https://evil.example/x' }, config, async () => { throw new Error('never'); }), 'failed');
+  assert.doesNotMatch(JSON.stringify(failed), /brstudios|credentials|Invalid/);  // never the server's reply text
+  let n = 0;
+  const partial = await sendOnboardingEmails(issue, config, async m => { if (n++) throw Object.assign(new Error('x'), { code: 'EMESSAGE', responseCode: 552, command: 'DATA' }); return { accepted: [m.to] }; });
+  assert.deepEqual(partial, { result: 'partial', accepted: 1, failure: { stage: 'message', code: 'EMESSAGE', responseCode: 552 } });
+  assert.equal((await sendOnboardingEmails(issue, config, async () => ({ accepted: [], rejected: ['ada@example.nl'] }))).failure.code, 'RECIPIENT_NOT_ACCEPTED');
+  assert.equal((await sendOnboardingEmails({ ...issue, setupUrl: 'https://evil.example/x' }, config, async () => { throw new Error('never'); })).failure.stage, 'content');
+});
+
+test('SMTP failures map to a stage and sanitised codes only', () => {
+  assert.deepEqual(smtpFailure({ code: 'EDNS' }), { stage: 'dns', code: 'EDNS', responseCode: null });
+  assert.equal(smtpFailure({ code: 'ENOTFOUND' }).stage, 'dns');
+  assert.equal(smtpFailure({ code: 'ECONNREFUSED' }).stage, 'tcp');
+  assert.equal(smtpFailure({ code: 'ETIMEDOUT' }).stage, 'connection');
+  assert.equal(smtpFailure({ code: 'ESOCKET', reason: 'self-signed certificate in certificate chain' }).stage, 'tls');
+  assert.equal(smtpFailure({ code: 'EENVELOPE', responseCode: 550, command: 'RCPT TO' }).stage, 'envelope');
+  assert.deepEqual(smtpFailure({ code: 'evil code; rm', responseCode: 9999 }), { stage: 'unknown', code: 'UNKNOWN', responseCode: null });
 });
 
 test('onboarding route: setup link never reaches the browser; outcome recorded; first-factor session only for account setup', () => {
   const route = read('lib/onboarding-route.ts');
   const send = route.slice(route.indexOf('export async function sendOnboardingInstructions'));
   assert.match(send, /readProxySessionToken\(supabase\.auth, true\)/);
-  assert.match(send, /onboardingReply\('sent', 200, \{ receipt: \{ principalId, recorded \} \}\)/);
-  assert.doesNotMatch(send, /receipt: \{[^}]*(setup|issue|token|email)/i);
-  assert.doesNotMatch(send, /console\.(log|info|warn|error)\([^)]*(issue|setupUrl|password|config\.)/);
+  assert.match(send, /const receipt = \{ principalId, recorded, accepted: sent\.accepted, stage: sent\.failure\?\.stage \?\? null \}/);
+  assert.doesNotMatch(send, /receipt = \{[^}]*(setup|issue\.|token|email)/i);
+  for (const line of send.match(/console\.\w+\([^;]*;/g) ?? []) assert.doesNotMatch(line, /setupUrl|password|issue\.email|config\.(user|password)|token/, line);
+  const check = route.slice(route.indexOf('export async function checkMailDelivery'));
+  assert.match(check, /readProxySessionToken\(supabase\.auth, true\)/);
+  assert.match(check, /platform_administrator !== true\) return onboardingReply\('denied', 403\)/);
+  const transport = read('lib/email/transport.ts');
+  assert.match(transport, /to: config\.support/);  // the test email goes only to the fixed support mailbox
+  assert.match(transport, /rejectUnauthorized: true[\s\S]*rejectUnauthorized: true/);
   assert.match(read('app/api/account/initial-password/route.ts'), /allowFirstFactor: true/);
   assert.equal((route.match(/allowFirstFactor/g) ?? []).length, 2);
   assert.match(read('lib/email/transport.ts'), /^import 'server-only';/);

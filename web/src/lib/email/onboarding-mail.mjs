@@ -53,19 +53,40 @@ export function buildOnboardingEmails(issue, config) {
   });
 }
 
+// A failure reduced to what is safe to log or show: the SMTP stage and codes only (never the server's reply
+// text, which can contain addresses, and never credentials or message content).
+export function smtpFailure(error) {
+  const code = typeof error?.code === 'string' && /^[A-Z_]{2,32}$/.test(error.code) ? error.code : 'UNKNOWN';
+  const responseCode = Number.isInteger(error?.responseCode) && error.responseCode >= 200 && error.responseCode < 600 ? error.responseCode : null;
+  const command = typeof error?.command === 'string' && /^[A-Z ]{2,16}$/.test(error.command) ? error.command.split(' ')[0] : null;
+  const stage = code === 'EDNS' || code === 'ENOTFOUND' || code === 'EAI_AGAIN' ? 'dns'
+    : code === 'ECONNREFUSED' || code === 'ECONNRESET' || code === 'EHOSTUNREACH' || code === 'ENETUNREACH' ? 'tcp'
+    : code === 'ETLS' || code === 'ESOCKET' && /CERT|SSL|TLS/i.test(String(error?.reason ?? '')) ? 'tls'
+    : code === 'ETIMEDOUT' || code === 'ECONNECTION' || code === 'ESOCKET' || code === 'EGREETING' ? 'connection'
+    : code === 'EAUTH' || command === 'AUTH' ? 'authentication'
+    : code === 'EENVELOPE' || command === 'MAIL' || command === 'RCPT' ? 'envelope'
+    : code === 'EMESSAGE' || command === 'DATA' ? 'message' : 'unknown';
+  return { stage, code, responseCode };
+}
+
 /**
- * Sends Welcome, then Activate. 'submitted' only when the mail server accepted both; the second is not sent
- * if the first fails. Acceptance by the mail server is not delivery to the mailbox.
+ * Sends Welcome, then Activate. 'submitted' only when the mail server accepted both; 'partial' when it accepted
+ * Welcome but not Activate (no usable link was delivered); 'failed' when nothing was accepted. The second email is
+ * not attempted after the first fails. Acceptance by the mail server is not delivery to the mailbox.
  */
 export async function sendOnboardingEmails(issue, config, sendMail) {
   let messages;
-  try { messages = buildOnboardingEmails(issue, config); } catch { return 'failed'; }
+  try { messages = buildOnboardingEmails(issue, config); } catch { return { result: 'failed', accepted: 0, failure: { stage: 'content', code: 'TEMPLATE', responseCode: null } }; }
+  let accepted = 0;
   for (const message of messages) {
+    let failure = null;
     try {
       const info = await sendMail(message);
-      const accepted = Array.isArray(info?.accepted) ? info.accepted.map(a => String(typeof a === 'string' ? a : a?.address).toLowerCase()) : [];
-      if (!accepted.includes(issue.email.toLowerCase())) return 'failed';
-    } catch { return 'failed'; }
+      const to = Array.isArray(info?.accepted) ? info.accepted.map(a => String(typeof a === 'string' ? a : a?.address).toLowerCase()) : [];
+      if (!to.includes(issue.email.toLowerCase())) failure = { stage: 'envelope', code: 'RECIPIENT_NOT_ACCEPTED', responseCode: null };
+    } catch (error) { failure = smtpFailure(error); }
+    if (failure) return { result: accepted ? 'partial' : 'failed', accepted, failure };
+    accepted += 1;
   }
-  return 'submitted';
+  return { result: 'submitted', accepted, failure: null };
 }

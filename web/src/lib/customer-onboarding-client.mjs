@@ -100,7 +100,9 @@ export function parseAdministratorAccounts(body) {
 export const onboardingOutcomes = Object.freeze({
   prepared: 'Administrators prepared. Share any temporary password securely; it is shown only now.',
   sent: 'Onboarding instructions (two emails) were accepted by the mail server. Delivery cannot be confirmed; the status changes when the administrator completes account setup.',
-  'send-failed': 'The onboarding instructions could not be sent completely. Try again (a new setup link replaces the earlier one) or issue a temporary password.',
+  'send-failed': 'The mail server did not accept the onboarding instructions; nothing was sent. Try again (a new setup link replaces the earlier one), use “Check email delivery”, or issue a temporary password.',
+  'send-partial': 'Only the welcome email was accepted; the email with the setup link was not. Send the instructions again: a new setup link replaces the earlier one.',
+  checked: 'Email delivery check completed.',
   reissued: 'New temporary password issued. Share it securely; it is shown only now.',
   denied: 'Not allowed. Confirm your platform authority and verify your authenticator, then try again.',
   conflict: 'An account is already in use by BRI, has already completed its setup, or is not waiting for setup. Nothing was changed for it.',

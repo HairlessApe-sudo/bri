@@ -19,7 +19,7 @@ export const COMMUNICATION: Readonly<Record<CommunicationStatus, { label: string
 export type AdministratorAccountRow = { principalId: string; email: string; name: string; stage: Stage; eligible: boolean; invitedAt: string | null; lastSignInAt: string | null;
   onboarding: { status: CommunicationStatus; lastSentAt: string | null; lastIssuedAt: string | null; submittedCount: number } };
 export function parseAdministratorAccounts(body: unknown): AdministratorAccountRow[] | null;
-export type OnboardingOutcome = 'prepared' | 'sent' | 'send-failed' | 'reissued' | 'denied' | 'conflict' | 'provider' | 'not-enabled' | 'session' | 'invalid' | 'unavailable';
+export type OnboardingOutcome = 'prepared' | 'sent' | 'send-failed' | 'send-partial' | 'checked' | 'reissued' | 'denied' | 'conflict' | 'provider' | 'not-enabled' | 'session' | 'invalid' | 'unavailable';
 export const onboardingOutcomes: Readonly<Record<OnboardingOutcome, string>>;
 export function onboardingOutcomeForStatus(status: number): OnboardingOutcome;
 export function onboardingPath(operation: 'administrators' | 'onboarding' | 'onboarding-outcome' | 'temporary-password', tenantId: string, principalId?: string): string | null;

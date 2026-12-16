@@ -3,7 +3,7 @@ import { NextResponse } from 'next/server';
 import { BackendRequestError, assertNoSpoofedIdentityHeaders, assertSameOriginMutation, customerOnboardingUrl, edgeHeaders, readProxySessionToken } from '@/lib/backend-proxy.mjs';
 import { MAX_ONBOARDING_BODY, OnboardingInputError, onboardingEnabled, onboardingOutcomeForStatus, onboardingOutcomes, type OnboardingOutcome } from '@/lib/customer-onboarding-client.mjs';
 import { createSupabaseServerClient } from '@/lib/supabase/server';
-import { smtpSender } from '@/lib/email/transport';
+import { smtpCheck, smtpSender } from '@/lib/email/transport';
 
 const headers = { 'cache-control': 'no-store, max-age=0', pragma: 'no-cache', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer' };
 export const onboardingReply = (outcome: OnboardingOutcome, status: number, extra: Record<string, unknown> = {}) =>
@@ -102,18 +102,55 @@ export async function sendOnboardingInstructions(request: Request, tenantId: str
     let issue = null;
     try { issue = parseOnboardingIssue(await issued.json(), { principalId, origin: mail.config.origin }); } catch { issue = null; }
     if (!issue) return onboardingReply('unavailable', 502);
-    const result = await sendOnboardingEmails(issue, mail.config, smtpSender(mail.config));
+    const sent = await sendOnboardingEmails(issue, mail.config, smtpSender(mail.config));
+    const result = sent.result === 'submitted' ? 'submitted' : 'failed';
+    // Sanitised: reference, counts, SMTP stage and codes only.
+    console.info(`[BRI_ONBOARDING_MAIL] reference=${issue.reference} result=${sent.result} accepted=${sent.accepted}/2`
+      + (sent.failure ? ` stage=${sent.failure.stage} code=${sent.failure.code} smtp=${sent.failure.responseCode ?? '-'}` : ''));
     let recorded = false;
     try {
       const reported = await call(outcomePath, { reference: issue.reference, outcome: result });
       recorded = reported.status === 200;
       void reported.body?.cancel().catch(() => {});
     } catch { recorded = false; }
-    return result === 'submitted'
-      ? onboardingReply('sent', 200, { receipt: { principalId, recorded } })
-      : onboardingReply('send-failed', 502, { receipt: { principalId, recorded } });
+    const receipt = { principalId, recorded, accepted: sent.accepted, stage: sent.failure?.stage ?? null };
+    return sent.result === 'submitted' ? onboardingReply('sent', 200, { receipt })
+      : onboardingReply(sent.result === 'partial' ? 'send-partial' : 'send-failed', 502, { receipt });
   } catch (error) {
     if (error instanceof BackendRequestError) return onboardingReply(error.status === 401 ? 'session' : error.status === 404 ? 'not-enabled' : 'denied', error.status);
+    return onboardingReply('unavailable', 503);
+  }
+}
+
+// Email delivery check (platform administrators): resolves, connects, completes TLS, authenticates and submits one
+// test message to the BRI support mailbox, and reports the first stage that fails. No customer data is involved.
+export async function checkMailDelivery(request: Request) {
+  const { readOnboardingMailConfig } = await import('@/lib/email/onboarding-mail.mjs');
+  if (!onboardingEnabled()) return onboardingReply('not-enabled', 404);
+  try {
+    assertSameOriginMutation(request.url, request.headers.get('origin'));
+    assertNoSpoofedIdentityHeaders(request.headers);
+    if (request.headers.has('authorization')) return onboardingReply('invalid', 400);
+    const raw = await readBounded(request, 0);
+    if (raw === null || raw.length) return onboardingReply('invalid', 400);
+    const supabase = await createSupabaseServerClient();
+    const token = await readProxySessionToken(supabase.auth, true);
+    if (!token) return onboardingReply('session', 401);
+    const { readWorkspaceContext } = await import('@/lib/backend-proxy.mjs');
+    const context = await readWorkspaceContext(token);
+    if (!('authorization' in context) || context.authorization?.platform_administrator !== true) return onboardingReply('denied', 403);
+    const mail = readOnboardingMailConfig(process.env);
+    if (mail.state !== 'ready') {
+      const names = mail.state === 'incomplete' ? mail.missing : mail.problems;
+      console.info(`[BRI_MAIL_CHECK] configuration=${mail.state} names=${names.join(',')}`);
+      return onboardingReply('checked', 200, { check: { ok: false, stage: 'configuration', detail: names.join(', '), stages: [] } });
+    }
+    const check = await smtpCheck(mail.config);
+    console.info(`[BRI_MAIL_CHECK] ok=${check.ok} stages=${check.stages.map(s => `${s.stage}:${s.ok ? 'ok' : 'fail'}`).join(',')}`
+      + (check.ok ? '' : ` code=${check.code} smtp=${check.responseCode ?? '-'}`));
+    return onboardingReply('checked', 200, { check });
+  } catch (error) {
+    if (error instanceof BackendRequestError) return onboardingReply(error.status === 401 ? 'session' : 'denied', error.status);
     return onboardingReply('unavailable', 503);
   }
 }
