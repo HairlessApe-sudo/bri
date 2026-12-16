@@ -35,7 +35,7 @@ async function routeAfterAuth(router: ReturnType<typeof useRouter>) {
     setupRequired: accountSetupRequired(userData?.user?.app_metadata),
     continueSetup,
   });
-  if (destination !== '/auth/account-setup') { try { window.sessionStorage.removeItem(ONBOARDING_CONTINUATION_KEY); } catch { /* storage unavailable */ } }
+  if (destination === '/workspace' || destination === '/auth/administrator-confirmation') { try { window.sessionStorage.removeItem(ONBOARDING_CONTINUATION_KEY); } catch { /* storage unavailable */ } }
   router.replace(destination);
   router.refresh();
 }

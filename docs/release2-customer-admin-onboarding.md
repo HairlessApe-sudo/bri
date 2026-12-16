@@ -135,3 +135,29 @@ and email; sign-ins, customer-internal activity and any credential, token or lin
   everywhere else; no onboarding after setup.
 * R2-9: platform audit history across managed customers with every filter, paging, invalid filters refused,
   customer administrators refused, AM7 and sign-in events excluded.
+
+## Production finding of 16 December 2026 and browser qualification
+
+**Finding.** Both Black Raven Studios administrators saw "BRI access is not available" after their authenticator
+was set up. Production logs: `POST /v1/account/initial-password` 204, then `POST /v1/auth/session` 403
+`account-ineligible`, and no confirmation request. Cause: hosted Supabase ends every session of an account whose
+password is changed through the admin API (`PUT /admin/users/{id}`, the call BRI uses to set the administrator's
+own password). The administrator was signed out right after saving the password and signed in again; that sign-in
+cleared the browser marker that leads to confirmation, so after authenticator setup the website tried to open a
+full BRI session, which a pending administrator correctly does not get. The database, the confirmation function
+and activation were not involved (confirmation does not depend on activation).
+
+**Correction (website only; no database change).**
+* After saving the password, the setup page signs the administrator in again with it (or, where the provider
+  requires a bot check, sends them to sign in once with a notice), then continues with the authenticator.
+* A fully verified account (password + TOTP) whose BRI session is refused as `account-ineligible` or
+  `no-tenant-access` goes to the onboarding page instead of an error: confirm, or see its status.
+* After confirmation, or when a confirmed administrator signs in before activation, the onboarding page shows
+  "awaiting activation". After activation the same sign-in opens the customer workspace.
+
+**Browser qualification** `tests/demo15_onboarding_browser.py`: Chrome (Playwright) through the production website
+build, the real API (real `SupabaseTokenVerifier`, over TLS) and the real database with the installed packages; only
+Supabase Auth is stood in, including its session ending on an admin password change. Checks: setup link path,
+single use, temporary password path (with the bot-check fallback), status before activation, resuming after closing
+the browser before confirmation (the production situation), activation, customer administrators entering their
+workspace. Run: `BRI_AM7_REFERENCE_DIR=... PYTHONPATH=.:src:tests python -m tests.demo15_onboarding_browser`.

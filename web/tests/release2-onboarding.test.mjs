@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { ACCOUNT_SETUP, ADMINISTRATOR_CONFIRMATION, accountSetupRequired, completeBriAuth } from '../src/lib/auth-flow.mjs';
+import { ACCOUNT_SETUP, ADMINISTRATOR_CONFIRMATION, AWAITING_ACTIVATION, SafeAuthError, accountSetupRequired, authNotice, completeBriAuth } from '../src/lib/auth-flow.mjs';
 import { TEMPLATES, escapeHtml, renderTemplate } from '../src/lib/email/templates.mjs';
 import { buildOnboardingEmails, parseOnboardingIssue, readOnboardingMailConfig, sendOnboardingEmails, smtpFailure } from '../src/lib/email/onboarding-mail.mjs';
 import { onboardingPath, parseAdministratorAccounts, parseAdministratorRows, parseProvisioningReceipt, passwordAcceptable } from '../src/lib/customer-onboarding-client.mjs';
@@ -78,6 +78,15 @@ test('account setup: password first, then authenticator, then confirmation; neve
   // After password and authenticator: confirmation, without starting a BRI session for the pending account.
   assert.equal(await completeBriAuth({ currentLevel: 'aal2', nextLevel: 'aal2', hasVerifiedTotp: true, startSession, continueSetup: true }), ADMINISTRATOR_CONFIRMATION);
   assert.equal(started, 0);
+  // Fully verified but no active BRI access yet (prepared administrator, organisation not active): onboarding, not an error.
+  const refused = reason => async () => { throw new SafeAuthError(reason); };
+  for (const reason of ['account-ineligible', 'no-tenant-access']) {
+    assert.equal(await completeBriAuth({ currentLevel: 'aal2', nextLevel: 'aal2', hasVerifiedTotp: true, startSession: refused(reason) }), ADMINISTRATOR_CONFIRMATION);
+  }
+  for (const reason of ['session-inactive', 'auth-unavailable', 'mfa-required']) {
+    await assert.rejects(completeBriAuth({ currentLevel: 'aal2', nextLevel: 'aal2', hasVerifiedTotp: true, startSession: refused(reason) }),
+      error => error.reason === reason);
+  }
   assert.equal(await completeBriAuth({ currentLevel: 'aal2', nextLevel: 'aal2', hasVerifiedTotp: true, startSession }), '/workspace');
   assert.equal(started, 1);
   assert.equal(passwordAcceptable('short1A'), false);
@@ -201,4 +210,21 @@ test('onboarding route: setup link never reaches the browser; outcome recorded; 
   assert.match(setup, /window\.history\.replaceState\(null, '', window\.location\.pathname\)/);
   assert.match(setup, /onClick=\{\(\) => void openLink\(\)\}/);  // the link is used only on an explicit click
   assert.match(setup, /verifyOtp\(\{ token_hash: token, type: 'recovery' \}\)/);
+});
+
+test('onboarding after the provider ends the session on password change; awaiting-activation status', () => {
+  const setup = read('components/account-setup-form.tsx');
+  // The provider logs the account out everywhere when an administrator call changes its password: sign in again.
+  assert.match(setup, /signInWithPassword\(\{ email, password: chosen \}\)/);
+  assert.match(setup, /router\.replace\('\/login\?reason=account-password-set'\)/);
+  assert.match(authNotice('account-password-set'), /Your password is saved/);
+  const session = read('lib/navigation-session.ts');
+  assert.match(session, /if \(context\.reason === 'no-tenant-access'\) redirect\(AWAITING_ACTIVATION\)/);
+  assert.equal(AWAITING_ACTIVATION, '/auth/administrator-confirmation?status=awaiting-activation');
+  const page = read('app/auth/administrator-confirmation/page.tsx');
+  assert.match(page, /status === 'awaiting-activation' \? <AwaitingActivation \/> : <AdministratorConfirmation/);
+  assert.match(page, /if \(auth\.destination !== WORKSPACE_HOME\) redirect/);  // still requires password + TOTP sign-in
+  const forms = read('components/customer-administration-forms.tsx');
+  assert.match(forms, /awaiting activation/);
+  assert.match(forms, /if \(session\.status === 201\) \{ window\.location\.assign\('\/workspace'\); return; \}/);
 });

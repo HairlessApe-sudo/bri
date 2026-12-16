@@ -2,7 +2,7 @@ import 'server-only';
 import { cache } from 'react';
 import { redirect } from 'next/navigation';
 import { readWorkspaceContext, resolveUiAuthMode } from '@/lib/backend-proxy.mjs';
-import { loginRoute, readWorkspaceAuth } from '@/lib/auth-flow.mjs';
+import { AWAITING_ACTIVATION, loginRoute, readWorkspaceAuth } from '@/lib/auth-flow.mjs';
 import { createSupabaseServerClient, supabaseEnvironmentReady } from '@/lib/supabase/server';
 import { WORKSPACE_HOME } from '@/lib/routes.mjs';
 
@@ -31,6 +31,8 @@ const acquire = cache(async () => {
   const context = await readWorkspaceContext(auth.accessToken);
   if (!('authorization' in context)) {
     if (context.reason === 'auth-unavailable') console.warn('[BRI_WORKSPACE_UNAVAILABLE] native-context', Math.round(performance.now() - start - proofMs));
+    // Fully signed in, access in place, organisation not active (yet): the onboarding status, not a sign-in error.
+    if (context.reason === 'no-tenant-access') redirect(AWAITING_ACTIVATION);
     redirect(loginRoute(context.reason));
   }
   console.info('[BRI_WORKSPACE_TIMING]', JSON.stringify({ build:'workspace-context-v1',proof_ms:Math.round(proofMs),native_context_ms:Math.round(performance.now()-start-proofMs),total_ms:Math.round(performance.now()-start) }));

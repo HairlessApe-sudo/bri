@@ -1,0 +1,570 @@
+"""Release 2: customer administrator onboarding through a real browser, end to end.
+
+Real Chrome (Playwright) -> real BRI website (production `next build` + `next start`) -> real BRI API (create_app over
+TLS, real SupabaseTokenVerifier) -> real bri_app database login and dedicated customer administration login on a
+disposable PostgreSQL with the installed packages (core, 0009-0012) and the original AM7 artifacts.
+
+Only Supabase Auth is replaced, by an in-process stand-in (`FakeAuth`) that implements the endpoints BRI and
+supabase-js use: password and refresh-token grants, the recovery `verify` of a single-use link, `/user`, TOTP factor
+enrolment, challenge and verification (RS256 tokens with aal/amr exactly as Supabase issues them, recovery links as
+`amr: recovery`), the admin API used for provisioning and JWKS. Accounts live in the cluster's auth.users table, so the
+database sees exactly what the provider holds.
+
+Workflow against an inactive customer (both onboarding paths):
+  B1  setup-link path: open link -> Continue -> password -> authenticator -> confirmation -> "awaiting activation"
+  B2  temporary-password path: sign in -> password -> authenticator -> confirmation -> "awaiting activation"
+  B3  a confirmed administrator signing in again before activation sees the onboarding status, not an error
+  B4  platform administrator activates (API, two eligible)
+  B5  each customer administrator signs in and enters the customer workspace
+
+Run: BRI_AM7_REFERENCE_DIR=... PYTHONPATH=.:src:tests python -m tests.demo15_onboarding_browser
+Needs: Chrome (/usr/bin/google-chrome or BRI_BROWSER_CHROME), Python playwright, uvicorn, cryptography, Node.
+"""
+import base64
+import hashlib
+import hmac
+import json
+import os
+import shutil
+import socket
+import ssl
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from functools import partial
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from unittest.mock import patch
+from urllib.parse import parse_qs, urlparse
+from uuid import uuid4
+
+import httpx
+import psycopg
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT), str(ROOT / 'src'), str(ROOT / 'tests')]
+
+from tests.demo09_customer_lifecycle_pg import ISSUER, REAL_AM7, Cluster, replay  # noqa: E402
+from tests.demo14_customer_workflow_pg import (ENV, URL, FakeProvider, install_0009_0010, install_0010,  # noqa: E402
+                                               install_0011, install_0012)
+
+HOSTED = 'https://bwqdyibvuecgthtatrtv.supabase.co'
+AUTH_PORT, API_PORT, WEB_PORT = 54321, 54322, 54323
+WEB = f'http://localhost:{WEB_PORT}'
+EDGE = 'browser-test-edge-token-' + 'x' * 24
+PUBLISHABLE = 'sb_publishable_browser_test'
+
+
+# ---------------------------------------------------------------- tokens and TOTP
+def b64(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).rstrip(b'=').decode()
+
+
+def totp(secret: str, at: float | None = None) -> str:
+    key = base64.b32decode(secret + '=' * (-len(secret) % 8))
+    counter = struct.pack('>Q', int((at or time.time()) // 30))
+    digest = hmac.new(key, counter, hashlib.sha1).digest()
+    offset = digest[-1] & 15
+    return f'{(struct.unpack(">I", digest[offset:offset + 4])[0] & 0x7fffffff) % 1_000_000:06d}'
+
+
+class FakeAuth:
+    """Supabase Auth as far as BRI and supabase-js use it. Users are rows of the cluster's auth.users."""
+
+    def __init__(self, owner, provider: FakeProvider):
+        from cryptography.hazmat.primitives.asymmetric import rsa
+        self.owner, self.provider = owner, provider
+        self.key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        self.kid = 'browser-test'
+        self.factors: dict[str, list[dict]] = {}
+        self.refresh: dict[str, dict] = {}
+        self.challenges: dict[str, str] = {}
+        self.lock = threading.Lock()
+        def admin(request):  # hosted GoTrue: an admin password change logs the user out everywhere
+            response = provider(request)
+            if request.method == 'PUT' and request.url.path.startswith('/auth/v1/admin/users/') and b'"password"' in request.content:
+                self.end_sessions(request.url.path.rsplit('/', 1)[1])
+            return response
+        self.admin = admin
+        self.revoked: set[str] = set()
+        self.refuse_next_password_grant: set[str] = set()  # stands in for a required bot check (Turnstile)
+
+    # -- tokens
+    def jwk(self):
+        numbers = self.key.public_key().public_numbers()
+        to = lambda n: b64(n.to_bytes((n.bit_length() + 7) // 8, 'big'))
+        return {'kty': 'RSA', 'n': to(numbers.n), 'e': to(numbers.e), 'kid': self.kid, 'alg': 'RS256', 'use': 'sig'}
+
+    def sign(self, claims):
+        from cryptography.hazmat.primitives import hashes
+        from cryptography.hazmat.primitives.asymmetric import padding
+        head = b64(json.dumps({'alg': 'RS256', 'typ': 'JWT', 'kid': self.kid}).encode())
+        body = b64(json.dumps(claims).encode())
+        signature = self.key.sign(f'{head}.{body}'.encode(), padding.PKCS1v15(), hashes.SHA256())
+        return f'{head}.{body}.{b64(signature)}'
+
+    def claims_of(self, token):
+        from cryptography.hazmat.primitives import hashes
+        from cryptography.hazmat.primitives.asymmetric import padding
+        try:
+            head, body, signature = token.split('.')
+            self.key.public_key().verify(base64.urlsafe_b64decode(signature + '=' * (-len(signature) % 4)),
+                                         f'{head}.{body}'.encode(), padding.PKCS1v15(), hashes.SHA256())
+            claims = json.loads(base64.urlsafe_b64decode(body + '=' * (-len(body) % 4)))
+        except Exception:
+            return None
+        return claims if claims.get('exp', 0) > time.time() else None
+
+    def user(self, uid):
+        row = self.owner.execute('SELECT id, email, raw_app_meta_data, raw_user_meta_data, email_confirmed_at FROM auth.users '
+                                 'WHERE id=%s', (uid,)).fetchone()
+        if row is None:
+            return None
+        factors = [{'id': f['id'], 'factor_type': 'totp', 'status': f['status'], 'friendly_name': f['friendly_name'],
+                    'created_at': '2026-12-16T00:00:00Z', 'updated_at': '2026-12-16T00:00:00Z'} for f in self.factors.get(str(uid), [])]
+        return {'id': str(row[0]), 'aud': 'authenticated', 'role': 'authenticated', 'email': row[1],
+                'app_metadata': row[2] or {}, 'user_metadata': row[3] or {}, 'email_confirmed_at': '2026-12-16T00:00:00Z',
+                'identities': [], 'factors': factors, 'is_anonymous': False, 'created_at': '2026-12-16T00:00:00Z'}
+
+    def session(self, uid, sid, aal, amr):
+        user = self.user(uid)
+        now = int(time.time())
+        claims = {'iss': ISSUER, 'sub': str(uid), 'aud': 'authenticated', 'role': 'authenticated', 'exp': now + 3600,
+                  'iat': now, 'email': user['email'], 'phone': '', 'app_metadata': user['app_metadata'],
+                  'user_metadata': user['user_metadata'], 'aal': aal, 'amr': amr, 'session_id': str(sid), 'is_anonymous': False}
+        refresh = uuid4().hex
+        self.refresh[refresh] = {'uid': str(uid), 'sid': str(sid), 'aal': aal, 'amr': amr}
+        return {'access_token': self.sign(claims), 'token_type': 'bearer', 'expires_in': 3600, 'expires_at': now + 3600,
+                'refresh_token': refresh, 'user': user}
+
+    def end_sessions(self, uid):
+        with self.lock:
+            for token, state in list(self.refresh.items()):
+                if state['uid'] == str(uid):
+                    del self.refresh[token]
+                    self.revoked.add(state['sid'])
+
+    def verified_totp(self, uid):
+        return any(f['status'] == 'verified' for f in self.factors.get(str(uid), []))
+
+    # -- request handling (shared by the HTTP server and the API's verifier transport)
+    def handle(self, method, path, query, headers, body):
+        with self.lock:
+            return self._handle(method, path, query, headers, body)
+
+    def _handle(self, method, path, query, headers, body):
+        bearer = (headers.get('authorization') or '').removeprefix('Bearer ').strip()
+        claims = self.claims_of(bearer) if bearer and bearer.count('.') == 2 else None
+        if path == '/auth/v1/.well-known/jwks.json':
+            return 200, {'keys': [self.jwk()]}
+        if path == '/auth/v1/token' and query.get('grant_type') == 'password':
+            row = self.owner.execute('SELECT id FROM auth.users WHERE lower(email)=lower(%s)', (body.get('email', ''),)).fetchone()
+            if row is not None and str(row[0]) in self.refuse_next_password_grant:
+                self.refuse_next_password_grant.discard(str(row[0]))
+                return 400, {'code': 'captcha_failed', 'error_code': 'captcha_failed', 'msg': 'captcha protection: request disallowed'}
+            if row is None or self.provider.passwords.get(str(row[0])) != body.get('password'):
+                return 400, {'code': 'invalid_credentials', 'error_code': 'invalid_credentials', 'msg': 'Invalid login credentials'}
+            self.owner.execute('UPDATE auth.users SET last_sign_in_at=clock_timestamp() WHERE id=%s', (row[0],))
+            return 200, self.session(row[0], uuid4(), 'aal1', [{'method': 'password', 'timestamp': int(time.time())}])
+        if path == '/auth/v1/token' and query.get('grant_type') == 'refresh_token':
+            state = self.refresh.pop(body.get('refresh_token', ''), None)
+            if state is None:
+                return 400, {'code': 'refresh_token_not_found', 'error_code': 'refresh_token_not_found', 'msg': 'Invalid Refresh Token'}
+            return 200, self.session(state['uid'], state['sid'], state['aal'], state['amr'])
+        if path == '/auth/v1/verify' and method == 'POST':
+            token = body.get('token_hash')
+            uid = next((u for u, t in self.provider.links.items() if t == token), None) if body.get('type') == 'recovery' else None
+            if uid is None:
+                return 403, {'code': 'otp_expired', 'error_code': 'otp_expired', 'msg': 'Email link is invalid or has expired'}
+            del self.provider.links[uid]  # single use
+            return 200, self.session(uid, uuid4(), 'aal1', [{'method': 'recovery', 'timestamp': int(time.time())}])
+        if claims is None or claims.get('session_id') in self.revoked:
+            return 403 if claims else 401, {'code': 'session_not_found', 'error_code': 'session_not_found', 'msg': 'Session from session_id claim in JWT does not exist'}
+        uid = claims['sub']
+        if path == '/auth/v1/user' and method == 'GET':
+            return 200, self.user(uid)
+        if path == '/auth/v1/user' and method == 'PUT':
+            if 'password' in body:
+                self.provider.passwords[uid] = body['password']
+            return 200, self.user(uid)
+        if path == '/auth/v1/logout':
+            return 204, None
+        if path == '/auth/v1/factors' and method == 'POST':
+            secret = base64.b32encode(os.urandom(20)).decode().rstrip('=')
+            factor = {'id': str(uuid4()), 'secret': secret, 'status': 'unverified', 'friendly_name': body.get('friendly_name') or ''}
+            self.factors.setdefault(uid, []).append(factor)
+            return 200, {'id': factor['id'], 'type': 'totp', 'friendly_name': factor['friendly_name'],
+                         'totp': {'qr_code': '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>',
+                                  'secret': secret, 'uri': f'otpauth://totp/BRI?secret={secret}'}}
+        if path.startswith('/auth/v1/factors/'):
+            parts = path.split('/')
+            factor = next((f for f in self.factors.get(uid, []) if f['id'] == parts[4]), None)
+            if factor is None:
+                return 404, {'code': 'mfa_factor_not_found', 'msg': 'Factor not found'}
+            if method == 'DELETE':
+                self.factors[uid].remove(factor)
+                return 200, {'id': factor['id']}
+            if parts[-1] == 'challenge':
+                challenge = str(uuid4())
+                self.challenges[challenge] = factor['id']
+                return 200, {'id': challenge, 'type': 'totp', 'expires_at': int(time.time()) + 300}
+            if parts[-1] == 'verify':
+                if self.challenges.pop(body.get('challenge_id'), None) != factor['id'] or body.get('code') != totp(factor['secret']):
+                    return 422, {'code': 'mfa_verification_failed', 'error_code': 'mfa_verification_failed', 'msg': 'Invalid TOTP code entered'}
+                factor['status'] = 'verified'
+                amr = [{'method': 'totp', 'timestamp': int(time.time())}] + [a for a in claims['amr'] if a['method'] != 'totp']
+                return 200, self.session(uid, claims['session_id'], 'aal2', amr)
+        return 404, {'msg': 'not found'}
+
+    def transport(self):
+        """httpx transport for the API's SupabaseTokenVerifier (hosted origin, routed here)."""
+        def handler(request):
+            body = json.loads(request.content) if request.content else {}
+            status, payload = self.handle(request.method, request.url.path, dict(request.url.params), request.headers, body)
+            return httpx.Response(status, json=payload) if payload is not None else httpx.Response(status)
+        return httpx.MockTransport(handler)
+
+    def serve(self):
+        auth = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def _cors(self):
+                self.send_header('access-control-allow-origin', WEB)
+                self.send_header('access-control-allow-credentials', 'true')
+                self.send_header('access-control-allow-headers', '*')
+                self.send_header('access-control-allow-methods', 'GET,POST,PUT,DELETE,OPTIONS')
+
+            def do_OPTIONS(self):
+                self.send_response(204); self._cors(); self.end_headers()
+
+            def _any(self):
+                url = urlparse(self.path)
+                length = int(self.headers.get('content-length') or 0)
+                raw = self.rfile.read(length) if length else b''
+                try:
+                    body = json.loads(raw) if raw else {}
+                except ValueError:
+                    body = {}
+                query = {k: v[0] for k, v in parse_qs(url.query).items()}
+                status, payload = auth.handle(self.command, url.path, query, {k.lower(): v for k, v in self.headers.items()}, body)
+                data = b'' if payload is None else json.dumps(payload).encode()
+                self.send_response(status); self._cors()
+                self.send_header('content-type', 'application/json'); self.send_header('content-length', str(len(data)))
+                self.end_headers(); self.wfile.write(data)
+            do_GET = do_POST = do_PUT = do_DELETE = _any
+
+        server = ThreadingHTTPServer(('127.0.0.1', AUTH_PORT), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        return server
+
+
+# ---------------------------------------------------------------- servers
+def certificate(folder: Path):
+    subprocess.run(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1', '-subj', '/CN=127.0.0.1',
+                    '-addext', 'subjectAltName=IP:127.0.0.1', '-keyout', str(folder / 'key.pem'), '-out', str(folder / 'cert.pem')],
+                   check=True, capture_output=True)
+    return folder / 'cert.pem', folder / 'key.pem'
+
+
+def port_free(port):
+    with socket.socket() as probe:
+        return probe.connect_ex(('127.0.0.1', port)) != 0
+
+
+def wait_port(port, timeout=120):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        with socket.socket() as probe:
+            if probe.connect_ex(('127.0.0.1', port)) == 0:
+                return
+        time.sleep(0.3)
+    raise RuntimeError(f'port {port} not ready')
+
+
+def web_environment(cert: Path):
+    return {**{k: v for k, v in os.environ.items() if k in ('PATH', 'HOME', 'LANG')},
+            'NODE_ENV': 'production', 'BRI_UI_AUTH_MODE': 'supabase', 'NEXT_PUBLIC_SUPABASE_URL': f'http://127.0.0.1:{AUTH_PORT}',
+            'NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY': PUBLISHABLE, 'BRI_API_ORIGIN': f'https://127.0.0.1:{API_PORT}',
+            'BRI_API_EDGE_TOKEN': EDGE, 'BRI_WEB_ORIGIN': WEB, 'NODE_EXTRA_CA_CERTS': str(cert),
+            'BRI_UI_CUSTOMER_DIRECTORY': 'qualified', 'BRI_UI_CUSTOMER_LIFECYCLE': 'qualified', 'BRI_UI_PLATFORM_INSIGHT': 'qualified',
+            'BRI_UI_CUSTOMER_ADMIN_PREPARATION': 'qualified', 'BRI_UI_CUSTOMER_ONBOARDING': 'qualified', 'BRI_UI_PLATFORM_AUDIT': 'qualified'}
+
+
+def start_web(cert: Path):
+    web = ROOT / 'web'
+    assert port_free(WEB_PORT), f'port {WEB_PORT} is in use'
+    env = web_environment(cert)
+    if os.environ.get('BRI_BROWSER_REUSE_BUILD') != '1':
+        subprocess.run(['npx', 'next', 'build'], cwd=web, env=env, check=True, capture_output=True, timeout=900)
+    process = subprocess.Popen(['npx', 'next', 'start', '-H', 'localhost', '-p', str(WEB_PORT)], cwd=web, env=env,
+                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
+    wait_port(WEB_PORT)
+    return process
+
+
+# ---------------------------------------------------------------- browser steps
+class Browser:
+    def __init__(self, playwright, chrome):
+        self.browser = playwright.chromium.launch(executable_path=chrome, headless=True)
+        self.context = self.browser.new_context()
+        self.page = self.context.new_page()
+        self.page.set_default_timeout(30000)
+        self.requests = []
+        self.page.on('request', lambda r: self.requests.append((r.method, urlparse(r.url).path)) if '/api/' in r.url else None)
+        self.responses = []
+        self.page.on('response', lambda r: self.responses.append((urlparse(r.url).path, r.status, self._body(r))) if '/api/' in r.url else None)
+        self.cookies = lambda: [(c['name'], c['secure'], len(c['value'])) for c in self.context.cookies()]
+
+    @staticmethod
+    def _body(response):
+        try:
+            return response.text()[:200]
+        except Exception:
+            return ''
+
+    def close(self):
+        self.browser.close()
+
+    def path(self):
+        return urlparse(self.page.url).path
+
+    def wait_path(self, path, timeout=30000):
+        try:
+            self.page.wait_for_url(lambda url: urlparse(url).path == path, timeout=timeout)
+        except Exception:
+            text = self.page.locator('body').inner_text()[:600].replace('\n', ' | ')
+            raise AssertionError(f'expected {path}, at {self.page.url}; page: {text}; responses: {self.responses[-4:]}; cookies: {self.cookies()}') from None
+
+    def set_password(self, password):
+        self.wait_path('/auth/account-setup')
+        self.page.get_by_label('New password', exact=True).fill(password)
+        self.page.get_by_label('Repeat new password', exact=True).fill(password)
+        self.page.get_by_role('button', name='Save password and continue').click()
+
+    def enrol_authenticator(self):
+        self.wait_path('/auth/mfa/enroll')
+        start = self.page.get_by_role('button', name='Set up TOTP authenticator')
+        if start.count():
+            start.click()
+        secret = self.page.locator('code.totp-secret').inner_text(timeout=30000).strip()
+        self.page.get_by_label('Enter the six-digit code from your app').fill(totp(secret))
+        self.page.get_by_role('button', name='Verify authenticator').click()
+        return secret
+
+    def sign_in(self, email, password, secret=None):
+        self.page.goto(f'{WEB}/login')
+        self.page.get_by_label('Email', exact=True).fill(email)
+        self.page.get_by_label('Password', exact=True).fill(password)
+        self.page.get_by_role('button', name='Continue securely').click()
+        if secret:
+            self.wait_path('/auth/mfa/challenge')
+            self.page.get_by_label('Authenticator code').fill(totp(secret))
+            self.page.get_by_role('button', name='Verify and continue').click()
+
+    def see(self, text, timeout=30000):
+        try:
+            self.page.get_by_text(text).first.wait_for(timeout=timeout)
+        except Exception:
+            body = self.page.locator('body').inner_text()[:700].replace('\n', ' | ')
+            raise AssertionError(f'expected text {text!r} at {self.page.url}; page: {body}; responses: {self.responses[-4:]}') from None
+
+    def confirm(self):
+        self.wait_path('/auth/administrator-confirmation')
+        self.page.get_by_role('button', name='Confirm my administrator access').click()
+        self.see('Administrator access confirmed')
+
+
+# ---------------------------------------------------------------- the workflow
+def qualify():
+    from playwright.sync_api import sync_playwright
+    from bri.api.app import ApiSettings, create_app
+    from bri.api.authentication import SupabaseTokenVerifier
+    from bri.api.database import Database
+    import uvicorn
+    assert REAL_AM7, 'requires the original AM7 artifacts (BRI_AM7_REFERENCE_DIR)'
+    chrome = os.environ.get('BRI_BROWSER_CHROME', '/usr/bin/google-chrome')
+    assert Path(chrome).exists(), f'Chrome not found at {chrome}'
+    checks, folder = [], Path(tempfile.mkdtemp(prefix='bri-browser-'))
+    web = None
+    try:
+        cert, key = certificate(folder)
+        with Cluster() as cluster:
+            owner, migration, platform_uid = replay(cluster)
+            install_0009_0010(migration); install_0010(migration); install_0011(owner, migration); install_0012(migration)
+            owner.execute('INSERT INTO bri.provider_event_source(issuer) VALUES (%s)', (ISSUER,))
+            provider = FakeProvider(owner)
+            auth = FakeAuth(owner, provider)
+            auth_server = auth.serve()
+            provider.passwords[str(platform_uid)] = 'Platform-Password-2026'
+            platform_secret = base64.b32encode(os.urandom(20)).decode().rstrip('=')
+            auth.factors[str(platform_uid)] = [{'id': str(uuid4()), 'secret': platform_secret, 'status': 'verified', 'friendly_name': 'p'}]
+
+            app_dsn = f'postgresql://bri_app@/postgres?host={cluster.tmp}'
+            real_connect, real_client = psycopg.connect, httpx.Client
+
+            def routed_connect(*args, **kwargs):
+                if args and args[0] == URL:
+                    return real_connect(host=cluster.tmp, dbname='postgres', user='bri_customer_admin_api')
+                return real_connect(*args, **kwargs)
+            env = {**ENV, 'BRI_CUSTOMER_ONBOARDING': 'qualified', 'BRI_SUPABASE_ADMIN_KEY': 'test-admin-key',
+                   'BRI_ADMIN_INVITATIONS': 'qualified', 'BRI_WEB_ORIGIN': WEB, 'BRI_PLATFORM_AUDIT': 'qualified',
+                   'BRI_SETUP_LINK_SECONDS': '86400', 'BRI_API_EDGE_TOKEN': EDGE}
+            with patch.dict(os.environ, env), \
+                 patch('bri.api.database.is_approved_app_target', return_value=True), \
+                 patch('bri.api.database.Database._connect_args', lambda self: {'connect_timeout': 5}), \
+                 patch('psycopg.connect', side_effect=routed_connect), \
+                 patch('bri.api.customer_onboarding.httpx.Client', partial(real_client, transport=httpx.MockTransport(auth.admin))):
+                settings = ApiSettings(environment='hosted-development', auth_mode='supabase', dev_auth_enabled=False,
+                                       supabase_url=HOSTED, supabase_publishable_key=PUBLISHABLE)
+                verifier = SupabaseTokenVerifier(HOSTED, PUBLISHABLE, client=httpx.AsyncClient(transport=auth.transport()))
+                app = create_app(settings=settings, database=Database(HOSTED, app_dsn), token_verifier=verifier)
+                server = uvicorn.Server(uvicorn.Config(app, host='127.0.0.1', port=API_PORT, ssl_certfile=str(cert),
+                                                       ssl_keyfile=str(key), log_level=os.environ.get('BRI_BROWSER_API_LOG', 'warning'), lifespan='off'))
+                threading.Thread(target=server.run, daemon=True).start()
+                wait_port(API_PORT)
+                api = real_client(base_url=f'https://127.0.0.1:{API_PORT}', verify=str(cert), headers={'x-bri-edge-token': EDGE}, timeout=30)
+
+                # Platform administrator (provider sign-in with password + TOTP), inactive customer, two administrators.
+                time.sleep(2.1)
+                _, first = auth.handle('POST', '/auth/v1/token', {'grant_type': 'password'}, {},
+                                       {'email': 'platform@example.invalid', 'password': 'Platform-Password-2026'})
+                factor = auth.factors[str(platform_uid)][0]
+                bearer = {'authorization': f"Bearer {first['access_token']}"}
+                _, challenge = auth.handle('POST', f"/auth/v1/factors/{factor['id']}/challenge", {}, bearer, {})
+                _, platform = auth.handle('POST', f"/auth/v1/factors/{factor['id']}/verify", {}, bearer,
+                                          {'challenge_id': challenge['id'], 'code': totp(platform_secret)})
+                api.headers['authorization'] = f"Bearer {platform['access_token']}"
+                assert api.post('/v1/auth/session').status_code == 201
+                r = api.post('/v1/platform/customers', json={'tenant_id': 'tenant-browser', 'display_name': 'Browser Customer',
+                                                             'sector': 'internal-development', 'root_name': 'Browser Customer'})
+                assert r.status_code == 201, r.text
+                r = api.post('/v1/platform/customers/tenant-browser/administrators', json={'administrators': [
+                    {'email': 'link@example.invalid', 'first_name': 'Lina', 'last_name': 'Link', 'method': 'invitation'},
+                    {'email': 'temp@example.invalid', 'first_name': 'Tom', 'last_name': 'Temp', 'method': 'temporary_password'},
+                    {'email': 'resume@example.invalid', 'first_name': 'Kim', 'last_name': 'Resume', 'method': 'temporary_password'}]})
+                assert r.status_code == 201, r.text
+                prepared = {a['email']: a for a in r.json()['administrators']}
+                temporary = prepared['temp@example.invalid']['temporary_password']
+                r = api.post(f"/v1/platform/customers/tenant-browser/administrators/{prepared['link@example.invalid']['principal_id']}/onboarding")
+                assert r.status_code == 201, r.text
+                setup_url = r.json()['setup_url']
+                assert setup_url.startswith(f'{WEB}/auth/account-setup?token_hash=')
+                assert api.get('/v1/platform/customers/tenant-browser').json()['activated'] is False
+                checks.append('setup: inactive customer with three prepared administrators (setup link, two temporary passwords)')
+
+                web = start_web(cert)
+                with sync_playwright() as playwright:
+                    # B1: single-use setup link
+                    lina = Browser(playwright, chrome)
+                    lina.page.goto(setup_url)
+                    lina.page.get_by_role('button', name='Continue').wait_for()
+                    assert lina.path() == '/auth/account-setup' and 'token_hash' not in lina.page.url, lina.page.url  # token removed
+                    lina.page.get_by_role('button', name='Continue').click()
+                    lina.set_password('Lina-Own-Password-2026')
+                    lina_secret = lina.enrol_authenticator()
+                    lina.confirm()
+                    lina.see('awaiting activation')
+                    assert ('POST', '/api/customer-administrator/confirmation') in lina.requests
+                    assert lina.page.get_by_text('BRI access is not available').count() == 0
+                    checks.append('B1. setup link: Continue -> password (provider ends the session; signed in again automatically) -> '
+                                  'authenticator -> confirmation -> awaiting activation')
+                    # The link worked once only.
+                    replay_browser = Browser(playwright, chrome)
+                    replay_browser.page.goto(setup_url)
+                    replay_browser.page.get_by_role('button', name='Continue').click()
+                    replay_browser.see('This setup link has expired or has already been used')
+                    replay_browser.close()
+                    checks.append('B1b. the used setup link is refused on a second use')
+
+                    # B2: temporary password; the automatic sign-in after the password change is refused (as with a
+                    # required bot check), so the administrator signs in once with the new password.
+                    tom = Browser(playwright, chrome)
+                    tom.sign_in('temp@example.invalid', temporary)
+                    tom_uid = owner.execute("SELECT id FROM auth.users WHERE email='temp@example.invalid'").fetchone()[0]
+                    auth.refuse_next_password_grant.add(str(tom_uid))
+                    tom.set_password('Tom-Own-Password-2026')
+                    tom.wait_path('/login')
+                    tom.see('Your password is saved')
+                    tom.sign_in('temp@example.invalid', 'Tom-Own-Password-2026')
+                    tom_secret = tom.enrol_authenticator()
+                    tom.confirm()
+                    tom.see('awaiting activation')
+                    assert tom.page.get_by_text('BRI access is not available').count() == 0
+                    checks.append('B2. temporary password: sign-in -> password -> (sign-in again) -> authenticator -> confirmation -> awaiting activation')
+
+                    # B3: a confirmed administrator signing in again before activation reaches the onboarding page.
+                    lina.close(); lina = Browser(playwright, chrome)
+                    time.sleep(1.1)
+                    lina.sign_in('link@example.invalid', 'Lina-Own-Password-2026', lina_secret)
+                    lina.wait_path('/auth/administrator-confirmation')
+                    lina.see('awaiting activation')
+                    assert lina.page.get_by_role('button', name='Confirm my administrator access').count() == 0
+                    assert lina.page.get_by_text('BRI access is not available').count() == 0
+                    checks.append('B3. a confirmed administrator signing in before activation reaches onboarding and sees "awaiting activation", not an error')
+
+                    # B3b: the production situation of 16 Dec: password and authenticator done, browser closed before
+                    # confirming. A normal sign-in later resumes at confirmation; nothing is reset or enrolled again.
+                    kim = Browser(playwright, chrome)
+                    kim.sign_in('resume@example.invalid', prepared['resume@example.invalid']['temporary_password'])
+                    kim.set_password('Kim-Own-Password-2026')
+                    kim_secret = kim.enrol_authenticator()
+                    kim.wait_path('/auth/administrator-confirmation')
+                    kim.close(); kim = Browser(playwright, chrome)
+                    time.sleep(1.1)
+                    kim.sign_in('resume@example.invalid', 'Kim-Own-Password-2026', kim_secret)
+                    kim.confirm()
+                    kim.see('awaiting activation')
+                    kim_uid = owner.execute("SELECT id FROM auth.users WHERE email='resume@example.invalid'").fetchone()[0]
+                    assert len(auth.factors[str(kim_uid)]) == 1  # the same authenticator, not enrolled again
+                    kim.close()
+                    checks.append('B3b. password and authenticator done, browser closed before confirming: a later sign-in resumes at '
+                                  'confirmation with the same password and authenticator')
+
+                    # B4: activation by the platform administrator.
+                    accounts = {a['email']: a for a in api.get('/v1/platform/customers/tenant-browser/administrators').json()}
+                    assert all(accounts[m]['eligible'] for m in ('link@example.invalid', 'temp@example.invalid')), accounts
+                    r = api.post('/v1/platform/customers/tenant-browser/activation')
+                    assert r.status_code == 200, r.text
+                    checks.append('B4. both administrators eligible; customer activated')
+
+                    # B5: customer administrators enter their workspace.
+                    for person, (mail, password, secret) in ((lina, ('link@example.invalid', 'Lina-Own-Password-2026', lina_secret)),
+                                                             (tom, ('temp@example.invalid', 'Tom-Own-Password-2026', tom_secret))):
+                        person.close(); person = Browser(playwright, chrome)
+                        time.sleep(1.1)
+                        person.sign_in(mail, password, secret)
+                        person.page.wait_for_url(lambda url: urlparse(url).path.startswith('/workspace'), timeout=30000)
+                        person.see('Sign out')  # the workspace rendered: the API returned this account's workspace context
+                        assert person.page.get_by_text('Platform Administration').count() == 0  # customer scope only
+                        assert person.page.get_by_text('No active tenant access').count() == 0
+                        person.close()
+                    checks.append('B5. after activation both customer administrators sign in and enter the customer workspace')
+                server.should_exit = True
+            auth_server.shutdown()
+    finally:
+        if web is not None:
+            import signal
+            try:
+                os.killpg(web.pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+            try:
+                output = web.communicate(timeout=10)[0].decode(errors='replace')
+            except Exception:
+                output = ''
+            if os.environ.get('BRI_BROWSER_SHOW_WEB_LOG') == '1':
+                print(output[-6000:])
+        shutil.rmtree(folder, ignore_errors=True)
+    for line in checks:
+        print('PASS', line)
+    print(f'Onboarding browser qualification passed ({len(checks)} checks)')
+
+
+if __name__ == '__main__':
+    qualify()

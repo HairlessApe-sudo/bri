@@ -13,6 +13,7 @@ const notices = new Map([
   ['session-cleanup-pending', 'You are signed out. The BRI session revocation could not be confirmed; it will expire automatically.'],
   ['recovery-link-invalid', 'That recovery link is invalid or expired. Request a new one.'],
   ['password-updated', 'Your password was updated. Sign in with your new password and verify your authenticator.'],
+  ['account-password-set', 'Your password is saved. Sign in with your email address and new password to continue with your authenticator app.'],
 ]);
 
 export function authNotice(reason) {
@@ -23,6 +24,7 @@ export class SafeAuthError extends Error {
   constructor(reason) {
     super(authNotice(reason) || authNotice('auth-unavailable'));
     this.name = 'SafeAuthError';
+    this.reason = typeof reason === 'string' ? reason : 'auth-unavailable';
   }
 }
 
@@ -111,6 +113,7 @@ export function resolveMfaRoute({ currentLevel, nextLevel, hasVerifiedTotp }) {
 export const ACCOUNT_SETUP = '/auth/account-setup';
 
 export const ADMINISTRATOR_CONFIRMATION = '/auth/administrator-confirmation';
+export const AWAITING_ACTIVATION = '/auth/administrator-confirmation?status=awaiting-activation';
 // Set by account setup in this browser tab: after the authenticator is enrolled, the administrator continues
 // to confirmation instead of a workspace their pending account cannot open yet. Navigation only; the API decides.
 export const ONBOARDING_CONTINUATION_KEY = 'bri-account-setup-continue';
@@ -127,7 +130,16 @@ export async function completeBriAuth({ currentLevel, nextLevel, hasVerifiedTotp
   const destination = resolveMfaRoute({ currentLevel, nextLevel, hasVerifiedTotp });
   if (destination === WORKSPACE_HOME && setupRequired) return ACCOUNT_SETUP;
   if (destination === WORKSPACE_HOME && continueSetup) return ADMINISTRATOR_CONFIRMATION;
-  if (destination === WORKSPACE_HOME) await startSession();
+  if (destination === WORKSPACE_HOME) {
+    try { await startSession(); }
+    catch (error) {
+      // Fully verified (password + TOTP) but no active BRI access yet: a prepared customer administrator still
+      // onboarding, or one whose organisation awaits activation. The onboarding page lets them confirm their own
+      // access and shows where they stand; it grants nothing (the API decides confirmation).
+      if (error?.reason === 'account-ineligible' || error?.reason === 'no-tenant-access') return ADMINISTRATOR_CONFIRMATION;
+      throw error;
+    }
+  }
   return destination;
 }
 

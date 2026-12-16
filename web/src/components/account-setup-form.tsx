@@ -18,11 +18,13 @@ export function AccountSetupForm({ enabled }: { enabled: boolean }) {
   const [password, setPassword] = useState('');
   const [repeat, setRepeat] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const [email, setEmail] = useState<string | null>(null);
 
   async function continueWithAccount(cancelled = () => false) {
     const auth = createSupabaseBrowserClient().auth;
     const { data: userData } = await auth.getUser();
     if (!userData?.user) { router.replace('/login?reason=session-expired'); return; }
+    setEmail(userData.user.email ?? null);
     if (!accountSetupRequired(userData.user.app_metadata)) { router.replace(ADMINISTRATOR_CONFIRMATION); return; }
     const { data: factors } = await auth.mfa.listFactors();
     const verified = Boolean(factors?.totp?.some(f => f.status === 'verified'));
@@ -79,13 +81,20 @@ export function AccountSetupForm({ enabled }: { enabled: boolean }) {
         try { const body = await response.json(); if (typeof body?.message === 'string') detail = body.message; } catch { /* keep default */ }
         setError(detail); setPhase('ready'); return;
       }
+      // The provider ends every session of an account whose password is changed by an administrator call, so
+      // continue in a new session signed in with the new password (password evidence for BRI as well). Where the
+      // provider requires a bot check for sign-in, the administrator signs in once on the sign-in page instead.
+      const chosen = password;
       setPassword(''); setRepeat('');
-      const auth = createSupabaseBrowserClient().auth;
-      await auth.refreshSession();
-      const { data: factors } = await auth.mfa.listFactors();
-      if (factors?.totp?.some(f => f.status === 'verified')) { router.replace(ADMINISTRATOR_CONFIRMATION); return; }
-      try { window.sessionStorage.setItem(ONBOARDING_CONTINUATION_KEY, '1'); } catch { /* the confirmation link on sign-in still works */ }
-      router.replace('/auth/mfa/enroll');
+      try {
+        const auth = createSupabaseBrowserClient().auth;
+        try { window.sessionStorage.setItem(ONBOARDING_CONTINUATION_KEY, '1'); } catch { /* the onboarding page is reached anyway */ }
+        await auth.signOut({ scope: 'local' }).catch(() => {});
+        const signedIn = email ? await auth.signInWithPassword({ email, password: chosen }) : null;
+        if (!signedIn || signedIn.error || !signedIn.data?.session) { router.replace('/login?reason=account-password-set'); return; }
+        const { data: factors } = await auth.mfa.listFactors();
+        router.replace(factors?.totp?.some(f => f.status === 'verified') ? '/auth/mfa/challenge' : '/auth/mfa/enroll');
+      } catch { router.replace('/login?reason=account-password-set'); }
     } catch { setError('Your password could not be saved. Nothing was changed; try again.'); setPhase('ready'); }
   }
 

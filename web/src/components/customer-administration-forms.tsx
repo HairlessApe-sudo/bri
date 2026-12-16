@@ -67,12 +67,22 @@ export function ActivationControl({ customer, freshness }: { customer: { name: s
   </div>;
 }
 
+export function AwaitingActivation() {
+  return <div className="outcome-panel outcome-success onboarding-complete" role="status">
+    <p><strong>Administrator access confirmed — your organisation is awaiting activation.</strong></p>
+    <p>You have completed your part of the onboarding: your password, your authenticator app and your confirmation are in place. Black Raven Studios activates your organisation in BRI once at least two of its administrators have confirmed their access.</p>
+    <p>There is nothing else to do now. After activation, sign in at <a href="/login">bri.brstudios.nl</a> with your email address, password and authenticator code to open your organisation’s workspace.</p>
+  </div>;
+}
+
 export function AdministratorConfirmation({ enabled }: { enabled: boolean }) {
   const [pending, setPending] = useState(false);
   const [result, setResult] = useState<(LifecycleResponse & { tenantId?: string; first?: boolean }) | null>(null);
+  // After confirmation: can this account open its workspace yet? Only the BRI API decides (session start).
+  const [access, setAccess] = useState<'checking' | 'awaiting-activation' | null>(null);
   const { ensureFresh, prompt } = useAuthenticatorStepUp();
   async function submit() {
-    setPending(true); setResult(null);
+    setPending(true); setResult(null); setAccess(null);
     try {
       const sent = await withStepUp(ensureFresh, () => postLifecycle('/api/customer-administrator/confirmation'));
       if (!sent) return;
@@ -81,16 +91,26 @@ export function AdministratorConfirmation({ enabled }: { enabled: boolean }) {
       const verified = status === 200 && body?.outcome === 'confirmed' && typeof receipt?.tenantId === 'string';
       const outcome: LifecycleOutcome = verified ? 'confirmed' : body?.outcome && body.outcome !== 'confirmed' ? body.outcome : 'unavailable';
       setResult({ outcome, detail: lifecycleOutcomes[outcome], tenantId: receipt?.tenantId, first: receipt?.firstConfirmation });
+      if (verified) {
+        setAccess('checking');
+        try {
+          // A BRI session starts once the account has active access; the workspace then decides whether the
+          // organisation is active (it redirects back here with the awaiting-activation status if not).
+          const session = await fetch('/api/bri/v1/auth/session', { method: 'POST', credentials: 'same-origin', cache: 'no-store' });
+          if (session.status === 201) { window.location.assign('/workspace'); return; }
+          setAccess('awaiting-activation');
+        } catch { setAccess('awaiting-activation'); }
+      }
     } catch { setResult({ outcome: 'unavailable', detail: lifecycleOutcomes.unavailable }); }
     finally { setPending(false); }
   }
   if (!enabled) return <p className="field-hint" role="note">{lifecycleOutcomes.held}</p>;
+  if (result?.outcome === 'confirmed' && access === 'awaiting-activation') return <AwaitingActivation />;
   return <div>
-    <button className="admin-button" type="button" onClick={() => void submit()} disabled={pending}>{pending ? 'Confirming…' : 'Confirm my administrator access'}</button>
+    <button className="admin-button" type="button" onClick={() => void submit()} disabled={pending || access === 'checking'}>{pending || access === 'checking' ? 'Confirming…' : 'Confirm my administrator access'}</button>
     {prompt}
-    {result && <div className={result.outcome === 'confirmed' ? 'outcome-panel outcome-success' : 'outcome-panel outcome-error'} role={result.outcome === 'confirmed' ? 'status' : 'alert'}>
-      <p><strong>{result.outcome === 'confirmed' ? (result.first ? 'Administrator access confirmed.' : 'Eligibility refreshed.') : 'Not confirmed.'}</strong> {result.detail}</p>
-      {result.outcome === 'confirmed' && <p>Customer <span className="mono">{result.tenantId}</span>. If the customer is already active, continue to <a href="/workspace">your workspace</a>.</p>}
+    {result && result.outcome !== 'confirmed' && <div className="outcome-panel outcome-error" role="alert">
+      <p><strong>Not confirmed.</strong> {result.detail}</p>
     </div>}
   </div>;
 }
