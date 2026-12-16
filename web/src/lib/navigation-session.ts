@@ -5,6 +5,7 @@ import { readWorkspaceContext, resolveUiAuthMode } from '@/lib/backend-proxy.mjs
 import { AWAITING_ACTIVATION, loginRoute, readWorkspaceAuth } from '@/lib/auth-flow.mjs';
 import { createSupabaseServerClient, supabaseEnvironmentReady } from '@/lib/supabase/server';
 import { WORKSPACE_HOME } from '@/lib/routes.mjs';
+import { profileNames } from '@/lib/account-profile.mjs';
 
 // React request-scoped memoization: never a cross-request/user/tenant cache.
 // This resolves current authorization; it never creates or renews a BRI session.
@@ -61,15 +62,19 @@ export async function readPlatformCustomers(id?: string) {
   return platformCustomers(session.context, session.accessToken, id);
 }
 
-export async function readOwnAccountIdentity() {
+// The signed-in account's own profile, for the sidebar and My Account. No account identifiers leave this
+// function. Deduplicated within one server request (layout and page both read it).
+export const readOwnAccountIdentity = cache(async () => {
   try {
     const session = await acquire();
     if (session.mode === 'synthetic') return null;
     const { data, error } = await session.client.auth.getUser(session.accessToken);
     if (error || !data.user) return null;
-    return { id:data.user.id,email:data.user.email ?? null,emailConfirmed:Boolean(data.user.email_confirmed_at) };
+    const verifiedAuthenticators = (data.user.factors ?? []).filter(f => f.factor_type === 'totp' && f.status === 'verified').length;
+    return { email: data.user.email ?? null, emailConfirmed: Boolean(data.user.email_confirmed_at), ...profileNames(data.user.user_metadata),
+      authenticatorConfigured: verifiedAuthenticators > 0 };
   } catch { return null; }
-}
+});
 
 // 0009 insight reads: platform sessions only; the BRI API and database authorize again.
 export async function readCustomerStructure(tenant: string) {
@@ -87,11 +92,11 @@ export async function readCustomerAudit(tenant: string, options: { type?: string
 }
 
 // 0012 platform audit history and its administrator filter: platform sessions only.
-export async function readPlatformAudit(filters: import('./platform-customers').PlatformAuditFilters) {
+export async function readPlatformAudit(filters: import('./platform-customers').PlatformAuditFilters, limit?: number) {
   const session = await acquire();
   if (session.mode !== 'supabase' || !session.context.authorization.platform_administrator) return null;
   const { platformAudit } = await import('./platform-customers');
-  return platformAudit(session.accessToken, filters);
+  return platformAudit(session.accessToken, filters, limit);
 }
 
 export async function readAdministratorOptions(tenant: string) {

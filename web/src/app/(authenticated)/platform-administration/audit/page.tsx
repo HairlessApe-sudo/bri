@@ -39,6 +39,10 @@ export default async function PlatformAuditPage({ searchParams }: { searchParams
   try { page = await readPlatformAudit({ ...filters, before: one('before'), beforeId: one('before_id') }); } catch { unavailable = true; }
   const kept = Object.fromEntries(Object.entries({ customer, administrator, type, outcome, from: fromDate, to: toDate }).filter(([, v]) => v));
   const filtered = Object.keys(kept).length > 0;
+  const exportHref = `/api/platform/audit/export?${new URLSearchParams({ scope: 'filtered', ...kept })}`;
+  const exportNotice = ({ 'too-many': 'There are more than 10,000 matching events. Choose a shorter period or narrower filters and export again.',
+    'period-required': 'Choose both a start and an end date to export a period.', 'period-invalid': 'The start date is after the end date. Choose a valid period.',
+    unavailable: 'The export could not be prepared just now. Nothing was exported; try again.' } as Record<string, string>)[one('export')] ?? null;
   const nextHref = page?.next ? `?${new URLSearchParams({ ...kept, before: page.next.before, before_id: page.next.beforeId })}` : null;
 
   return <>
@@ -66,6 +70,20 @@ export default async function PlatformAuditPage({ searchParams }: { searchParams
       </form>
       {invalidPeriod && <p className="field-error" role="alert">The start date is after the end date, so the period is ignored.</p>}
       <p className="field-hint">Dates are in Amsterdam time. Choose a customer to filter by one of its administrators.</p>
+    </section>
+
+    <section className="content-panel" aria-labelledby="audit-export-title">
+      <div className="panel-toolbar"><div><p className="section-kicker">EXPORT</p><h2 id="audit-export-title">Export to CSV</h2></div>
+        <a className="admin-button" href={exportHref} download data-export="filtered">Export CSV</a></div>
+      <p className="field-hint">Export CSV downloads every event matching the filters above{filtered ? '' : ' (all events)'}, not only the page shown. Or export all events in a period:</p>
+      <form className="audit-filter audit-export-period" method="get" action="/api/platform/audit/export">
+        <input type="hidden" name="scope" value="range" />
+        <label className="admin-field">From<input type="date" name="from" required defaultValue={fromDate} /></label>
+        <label className="admin-field">To (inclusive)<input type="date" name="to" required defaultValue={toDate} /></label>
+        <div className="admin-form-actions"><button className="admin-button secondary" type="submit" data-export="range">Export period</button></div>
+      </form>
+      {exportNotice && <p className="field-error" role="alert">{exportNotice}</p>}
+      <p className="field-hint">Times are given in Amsterdam time and in UTC. Passwords, setup links and email contents are never included.</p>
     </section>
 
     <section className="content-panel" aria-labelledby="audit-list-title">

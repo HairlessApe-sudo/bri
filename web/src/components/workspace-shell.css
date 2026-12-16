@@ -10,7 +10,7 @@
 .theme-customer .sidebar{background:#020618;border-right:1px solid var(--line)}
 .theme-customer .main-area{background:radial-gradient(ellipse at 70% -10%,rgba(43,127,255,.11),transparent 55%),var(--canvas)}
 .theme-customer .topbar{background:rgba(2,6,24,.82);border-bottom:1px solid var(--line);backdrop-filter:blur(8px);gap:14px}
-.theme-customer .topbar{justify-content:flex-start}.theme-customer .topbar>.connection-status{margin-left:auto}
+.theme-customer .topbar{justify-content:flex-start}.theme-customer .topbar>.connection-status{margin-left:auto;margin-right:16px}.theme-customer .topbar>.topbar-support{margin-left:0}
 .theme-customer .breadcrumb{color:var(--muted)}.theme-customer .breadcrumb span{color:#45556c}
 .theme-customer .topbar-support{color:var(--body);font-size:11px;font-weight:600}.theme-customer .topbar-support:hover{color:#fff}
 .theme-customer .logout-button{background:transparent;border:1px solid var(--line-strong);color:var(--ink);border-radius:8px}
@@ -100,3 +100,39 @@
   .module-card{min-height:0}
 }
 @media(prefers-reduced-motion:reduce){.connection-status[data-connection="connecting"] i{animation:none}.module-card{transition:none}}
+
+/* ---------- Signed-in person (both environments) ---------- */
+.sidebar-account{display:flex;align-items:center;gap:11px}
+.account-avatar{flex:none;display:grid;place-items:center;width:38px;height:38px;border-radius:50%;background:linear-gradient(135deg,#155dfc,#51a2ff);color:#fff;font-size:13px;font-weight:700;letter-spacing:.02em}
+.account-text{display:grid;gap:2px;min-width:0}
+.account-name{color:#fff;font-size:13px;font-weight:600;overflow-wrap:anywhere}
+.account-roles{color:#90a1b9;font-size:11px;line-height:1.35}
+.account-link{justify-self:start;margin-top:3px;color:#8ec5ff;font-size:11px;font-weight:600;text-decoration:none}
+.account-link:hover{color:#fff;text-decoration:underline}
+
+/* ---------- My Account (shared; the shell supplies the theme) ---------- */
+.account-sections{display:grid;gap:22px;max-width:860px}
+.account-panel h2{margin:0 0 16px}
+.account-panel h3{margin:6px 0 2px;font-size:15px}
+.account-form{display:grid;gap:14px}
+.account-form label{display:grid;gap:6px;font-size:12px;font-weight:600;color:var(--ink,#242934)}
+.account-form input{height:40px;padding:0 12px;border:1px solid var(--line-strong,#c9ced8);border-radius:8px;background:var(--canvas,#fff);color:var(--ink,#242934);font:inherit;font-size:14px;font-weight:400}
+.account-form input:focus{outline:3px solid #8ec5ff;outline-offset:1px;border-color:#51a2ff}
+.account-field-row{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+.account-code{max-width:200px}.account-code input{letter-spacing:.3em;font-variant-numeric:tabular-nums}
+.account-facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px;margin:2px 0}
+.account-facts>div{padding:11px 13px;border:1px solid var(--line-strong,#e1e5ec);border-radius:10px}
+.account-facts dt{margin:0;font-size:11px;color:var(--muted,#64748b)}
+.account-facts dd{margin:4px 0 0;color:var(--ink,#242934);font-size:14px;overflow-wrap:anywhere}
+.account-pill{display:inline-flex;align-items:center;gap:6px;padding:3px 9px;border-radius:999px;font-size:11px;font-weight:700}
+.account-pill::before{content:'';width:6px;height:6px;border-radius:50%;background:currentColor}
+.account-pill.positive{color:var(--ok,#15803d);background:var(--ok-bg,#f0fdf4)}
+.account-pill.warning{color:var(--warn,#b45309);background:var(--warn-bg,#fffbeb)}
+.account-notice{margin:0;padding:10px 12px;border-radius:8px;font-size:13px;line-height:1.5}
+.account-notice.success{color:var(--ok,#15803d);background:var(--ok-bg,#f0fdf4);border:1px solid color-mix(in srgb,currentColor 30%,transparent)}
+.account-notice.error{color:var(--bad,#b91c1c);background:var(--bad-bg,#fef2f2);border:1px solid color-mix(in srgb,currentColor 30%,transparent)}
+.account-actions{display:flex;justify-content:flex-start}
+.account-button{height:40px;padding:0 18px;border:0;border-radius:8px;background:var(--accent,#155dfc);color:#fff;font:inherit;font-size:13px;font-weight:600;cursor:pointer}
+.account-button:hover:not(:disabled){background:var(--accent-hover,#1447e6)}
+.account-button:disabled{opacity:.5;cursor:not-allowed}
+@media(max-width:650px){.account-field-row{grid-template-columns:1fr}.sidebar-account{display:none}}

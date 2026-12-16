@@ -20,7 +20,7 @@ const accountLink = { href: '/account', label: 'Account', short: '06' };
 
 type AuthMode = 'synthetic' | 'supabase';
 
-export function AppShell({ children, authMode, workspace = 'customer', navigationContext }: { children: React.ReactNode; authMode: AuthMode; workspace?: 'customer' | 'platform'; navigationContext?: ReturnType<typeof parseWorkspaceContext> }) {
+export function AppShell({ children, authMode, workspace = 'customer', navigationContext, account }: { children: React.ReactNode; authMode: AuthMode; workspace?: 'customer' | 'platform'; navigationContext?: ReturnType<typeof parseWorkspaceContext>; account?: { name: string; initials: string; roles: string[] } }) {
   const pathname = usePathname();
   const router = useRouter();
   const [loggingOut, setLoggingOut] = useState(false);
@@ -94,8 +94,13 @@ export function AppShell({ children, authMode, workspace = 'customer', navigatio
           <span className="nav-index">{item.short}</span>{item.label}<span className="nav-arrow">↗</span>
         </Link>)}
       </nav>}
-      {customer ? <div className="sidebar-bottom"><span className="small-label">PRIVATE TO</span><span className="instance-address">{organisationName ?? 'Your organisation'}</span><span className="sidebar-footnote">Only people your organisation authorises can see its information.</span></div>
-        : <div className="sidebar-bottom"><span className="small-label">{hosted ? 'ACCESS MODEL' : 'LOCAL INSTANCE'}</span><span className="instance-address">{hosted ? 'Server-resolved' : '127.0.0.1'}</span><span className="sidebar-footnote">{hosted ? (platform ? 'BRS platform authority does not include access to customer data.' : 'Access is checked for every request.') : 'Development identity and permissions are selected by the local server configuration.'}</span></div>}
+      {hosted && account ? <div className="sidebar-bottom sidebar-account">
+          <span className="account-avatar" aria-hidden="true">{account.initials}</span>
+          <span className="account-text"><strong className="account-name">{account.name}</strong>
+            <span className="account-roles">{account.roles.length ? account.roles.join(' · ') : 'No role assigned'}</span>
+            <Link className="account-link" href="/account">My account</Link></span>
+        </div>
+        : !hosted ? <div className="sidebar-bottom"><span className="small-label">LOCAL INSTANCE</span><span className="instance-address">127.0.0.1</span><span className="sidebar-footnote">Development identity and permissions are selected by the local server configuration.</span></div> : null}
     </aside>
     <main className="main-area">
       <header className="topbar"><span className="breadcrumb">BRI <span>/</span> {customer ? (organisationName ?? 'My Workspace') : selectedWorkspace?.name ?? (platform ? 'Platform' : 'Workspace')}</span>{customer ? <ConnectionStatus /> : <span className="topbar-status"><i /> {hosted ? 'Authenticated' : 'Local environment'}</span>}<SupportLink className="topbar-support" />{hosted && <button className="logout-button" type="button" onClick={logout} disabled={loggingOut}>{loggingOut ? 'Signing out…' : 'Sign out'}</button>}</header>

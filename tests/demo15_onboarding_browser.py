@@ -24,6 +24,8 @@ Run: BRI_AM7_REFERENCE_DIR=... PYTHONPATH=.:src:tests python -m tests.demo15_onb
 Needs: Chrome (/usr/bin/google-chrome or BRI_BROWSER_CHROME), Python playwright, uvicorn, cryptography, Node.
 """
 import base64
+import csv
+import io
 import hashlib
 import hmac
 import json
@@ -95,6 +97,8 @@ class FakeAuth:
         self.admin = admin
         self.revoked: set[str] = set()
         self.refuse_next_password_grant: set[str] = set()  # stands in for a required bot check (Turnstile)
+        self.password_updates: list[str] = []
+        self.end_all_on_password_update = False  # worst case: the provider also ends the current session
 
     # -- tokens
     def jwk(self):
@@ -192,7 +196,23 @@ class FakeAuth:
             return 200, self.user(uid)
         if path == '/auth/v1/user' and method == 'PUT':
             if 'password' in body:
+                # Hosted GoTrue: an account with a verified factor changes its password only at aal2; the current
+                # password is checked when supplied ("require current password"); other sessions are signed out.
+                if self.verified_totp(uid) and claims.get('aal') != 'aal2':
+                    return 401, {'code': 'insufficient_aal', 'error_code': 'insufficient_aal', 'msg': 'AAL2 session is required'}
+                if 'current_password' in body and self.provider.passwords.get(uid) != body['current_password']:
+                    return 400, {'code': 'invalid_credentials', 'error_code': 'invalid_credentials', 'msg': 'Invalid current password'}
+                if self.provider.passwords.get(uid) == body['password']:
+                    return 422, {'code': 'same_password', 'error_code': 'same_password', 'msg': 'New password should be different'}
                 self.provider.passwords[uid] = body['password']
+                self.password_updates.append(uid)
+                for token, state in list(self.refresh.items()):
+                    if state['uid'] == uid and (self.end_all_on_password_update or state['sid'] != claims['session_id']):
+                        del self.refresh[token]
+                        self.revoked.add(state['sid'])
+            if isinstance(body.get('data'), dict):
+                self.owner.execute("UPDATE auth.users SET raw_user_meta_data=coalesce(raw_user_meta_data,'{}'::jsonb) || %s::jsonb WHERE id=%s",
+                                   (json.dumps(body['data']), uid))
             return 200, self.user(uid)
         if path == '/auth/v1/logout':
             return 204, None
@@ -453,6 +473,152 @@ def release3_permission_pages(person, checks):
                   '"No access" in plain language; My account shows no technical detail')
 
 
+# ---------------------------------------------------------------- Release 3 account and audit export
+def sidebar_person(browser):
+    block = browser.page.locator('.sidebar-account')
+    block.wait_for()
+    return block.inner_text()
+
+
+def release3_account(person, auth, owner, secret, checks, playwright, chrome):
+    page = person.page
+    text = sidebar_person(person)
+    assert 'Lina Link' in text and 'Organisation administrator' in text and 'My account' in text, text
+    body = page.locator('body').inner_text()
+    for word in ('ACCESS MODEL', 'Server-resolved', 'resolved by the BRI API'):
+        assert word not in body, word
+    person.page.locator('.sidebar-account a', has_text='My account').click()
+    person.wait_path('/account')
+    page.get_by_label('First name').wait_for()
+    body = page.locator('body').inner_text()
+    uid = str(owner.execute("SELECT id FROM auth.users WHERE email='link@example.invalid'").fetchone()[0])
+    assert uid not in body and 'Account reference' not in body and 'Supabase' not in body, 'identifier or provider shown'
+    assert 'link@example.invalid' in body and 'Confirmed' in body and 'Set up' in body
+    assert page.get_by_label('Email address').count() == 0  # read-only: shown as text, never an input
+    shot(person, 'account-customer-desktop')
+    # Personal information: save, sidebar follows, persisted for BRI (the database reads the same profile data).
+    page.get_by_label('First name').fill('Lina-Maria')
+    page.get_by_label('Last name').fill('  van Link ')
+    page.get_by_role('button', name='Save changes').click()
+    person.see('Your name has been saved.')
+    page.locator('.sidebar-account', has_text='Lina-Maria van Link').wait_for(timeout=15000)
+    meta = owner.execute("SELECT raw_user_meta_data FROM auth.users WHERE id=%s", (uid,)).fetchone()[0]
+    assert meta['first_name'] == 'Lina-Maria' and meta['last_name'] == 'van Link', meta
+    page.reload(); assert page.get_by_label('First name').input_value() == 'Lina-Maria'
+    page.get_by_label('First name').fill('')
+    page.get_by_role('button', name='Save changes').click()
+    person.see('Enter your first name')
+    checks.append('A1-A2. sidebar shows the signed-in name, role and My account link (no technical text); My account shows no '
+                  'identifier; first and last name are saved, validated and reflected in the sidebar and in BRI\'s profile data')
+
+    # Account security: every wrong input is refused with a clear message and nothing changes.
+    page.reload(); page.get_by_label('Current password').wait_for()
+    def attempt(current, new, repeat, code):
+        page.get_by_label('Current password').fill(current)
+        page.get_by_label('New password', exact=True).fill(new)
+        page.get_by_label('Confirm new password').fill(repeat)
+        page.get_by_label('Authenticator code').fill(code)
+        page.get_by_role('button', name='Change password').click()
+    before = len(auth.password_updates)
+    attempt('Lina-Own-Password-2026', 'Lina-New-Password-2027', 'Lina-New-Password-2028', totp(secret)); person.see('are not the same')
+    attempt('Lina-Own-Password-2026', 'short', 'short', totp(secret)); person.see('At least 12 characters')
+    attempt('Wrong-Password-2026', 'Lina-New-Password-2027', 'Lina-New-Password-2027', totp(secret)); person.see('current password is not correct')
+    wrong = f'{(int(totp(secret)) + 1) % 1_000_000:06d}'
+    attempt('Lina-Own-Password-2026', 'Lina-New-Password-2027', 'Lina-New-Password-2027', wrong); person.see('authenticator code was not accepted')
+    assert len(auth.password_updates) == before and auth.provider.passwords[uid] == 'Lina-Own-Password-2026'
+    # Success: the signed-in session continues; other sessions end; the old password stops working.
+    other = Browser(playwright, chrome, DESKTOP)
+    other.sign_in('link@example.invalid', 'Lina-Own-Password-2026', secret)
+    other.page.wait_for_url(lambda url: urlparse(url).path.startswith('/workspace'), timeout=30000)
+    attempt('Lina-Own-Password-2026', 'Lina-New-Password-2027', 'Lina-New-Password-2027', totp(secret))
+    person.see('Your password has been changed.')
+    assert auth.provider.passwords[uid] == 'Lina-New-Password-2027'
+    page.goto(f'{WEB}/workspace'); page.get_by_role('heading', level=1).wait_for()
+    assert urlparse(page.url).path == '/workspace', page.url  # still signed in, no onboarding-style failure
+    other.page.goto(f'{WEB}/workspace')
+    other.page.wait_for_url(lambda url: urlparse(url).path.startswith('/login') or urlparse(url).path.startswith('/auth/'), timeout=30000)
+    other.close()
+    fresh = Browser(playwright, chrome, DESKTOP)
+    fresh.page.goto(f'{WEB}/login')
+    fresh.page.get_by_label('Email', exact=True).fill('link@example.invalid')
+    fresh.page.get_by_label('Password', exact=True).fill('Lina-Own-Password-2026')
+    fresh.page.get_by_role('button', name='Continue securely').click()
+    fresh.see('could not be verified')
+    fresh.close()
+    checks.append('A3. password change refuses a mismatch, a weak password, a wrong current password and a wrong authenticator '
+                  'code without changing anything; on success this session continues, the other device is signed out and '
+                  'the old password no longer works')
+    # Worst case: the provider also ends this session. The user is taken to sign-in and the new password works.
+    time.sleep(31)  # a new authenticator window
+    auth.end_all_on_password_update = True
+    page.goto(f'{WEB}/account'); page.get_by_label('Current password').wait_for()
+    attempt('Lina-New-Password-2027', 'Lina-Third-Password-2028', 'Lina-Third-Password-2028', totp(secret))
+    person.wait_path('/login')
+    person.see('Your password was updated')
+    auth.end_all_on_password_update = False
+    time.sleep(1.1)
+    person.sign_in('link@example.invalid', 'Lina-Third-Password-2028', secret)
+    person.page.wait_for_url(lambda url: urlparse(url).path.startswith('/workspace'), timeout=30000)
+    checks.append('A3b. if the provider also ends the current session, the user lands on sign-in with a clear message and '
+                  'signs in with the new password and authenticator')
+    # A customer administrator cannot export the platform audit history.
+    response = person.page.request.get(f'{WEB}/api/platform/audit/export?scope=filtered', max_redirects=0)
+    assert response.status in (401, 403), response.status
+    checks.append(f'E0. a customer administrator gets {response.status} from the audit export')
+
+
+def release3_platform(admin, owner, checks):
+    page = admin.page
+    text = sidebar_person(admin)
+    assert 'BRS platform administrator' in text and 'My account' in text and 'platform' in text, text
+    page.goto(f'{WEB}/account'); page.get_by_label('First name').wait_for()
+    assert page.locator('.theme-customer').count() == 0
+    body = page.locator('body').inner_text()
+    uid = str(owner.execute("SELECT id FROM auth.users WHERE email='platform@example.invalid'").fetchone()[0])
+    assert uid not in body and 'Account reference' not in body
+    page.get_by_label('First name').fill('Raymond'); page.get_by_label('Last name').fill('Owner')
+    page.get_by_role('button', name='Save changes').click(); admin.see('Your name has been saved.')
+    page.locator('.sidebar-account', has_text='Raymond Owner').wait_for(timeout=15000)
+    shot(admin, 'account-platform-desktop')
+    checks.append('A4. the platform administrator has the same My account in the light platform theme, with name and role in the sidebar')
+
+    # Audit export: current filters (all pages) and a period.
+    page.goto(f'{WEB}/platform-administration/audit')
+    page.get_by_role('link', name='Export CSV').wait_for()
+    shot(admin, 'audit-platform-desktop')
+    shown = page.locator('.count-pill').inner_text()
+    total = int(re.match(r'(\d+)', shown).group(1))
+    assert '+' not in shown, shown  # fewer than one page of events in this run
+    with page.expect_download() as download:
+        page.get_by_role('link', name='Export CSV').click()
+    data = Path(download.value.path()).read_text(encoding='utf-8-sig')
+    rows = list(csv.reader(io.StringIO(data)))
+    assert rows[0][:4] == ['Date and time (Amsterdam)', 'Date and time (UTC)', 'Customer', 'Event'], rows[0]
+    assert len(rows) - 1 == total and all(len(r) == 8 for r in rows), (len(rows), total)
+    assert any(r[2] == 'Browser Customer' for r in rows[1:])
+    assert not re.search(r'token|https?://|tenant-browser|[0-9a-f]{8}-[0-9a-f]{4}-|link-password|own-password', data.lower()), 'sensitive data in export'
+    assert download.value.suggested_filename.startswith('bri-audit-filtered-')
+    filtered_rows = len(rows) - 1
+    page.goto(f'{WEB}/platform-administration/audit?outcome=failure')
+    with page.expect_download() as narrowed:
+        page.get_by_role('link', name='Export CSV').click()
+    narrowed_rows = list(csv.reader(io.StringIO(Path(narrowed.value.path()).read_text(encoding='utf-8-sig'))))
+    assert all(r[7] in ('Failed', 'Sending failed') for r in narrowed_rows[1:]) and len(narrowed_rows) - 1 <= filtered_rows
+    today = time.strftime('%Y-%m-%d')
+    page.goto(f'{WEB}/platform-administration/audit')
+    form = page.locator('form.audit-export-period')
+    form.get_by_label('From').fill(today); form.get_by_label('To (inclusive)').fill(today)
+    with page.expect_download() as period:
+        form.get_by_role('button', name='Export period').click()
+    period_rows = list(csv.reader(io.StringIO(Path(period.value.path()).read_text(encoding='utf-8-sig'))))
+    assert len(period_rows) - 1 == filtered_rows, (len(period_rows), filtered_rows)
+    assert period.value.suggested_filename.startswith('bri-audit-period-')
+    page.goto(f'{WEB}/api/platform/audit/export?scope=range&from={today}')
+    admin.see('Choose both a start and an end date')
+    checks.append(f'E1-E3. Export CSV downloads all {filtered_rows} events the audit page shows for these filters, a narrowed filter exports only matching rows, a period export matches, a period '
+                  'without an end date is refused with a message; no identifiers, links or secrets in the file')
+
+
 # ---------------------------------------------------------------- the workflow
 def qualify():
     from playwright.sync_api import sync_playwright
@@ -651,6 +817,7 @@ def qualify():
                     shot(lina, 'workspace-lina-structure-permission')
                     checks.append('R3-6. with organisation:read the structure card becomes "Ready to set up" with its next action and the '
                                   'navigation gains Organisation; knowledge stays "Not assigned" and is never requested')
+                    release3_account(people['lina'], auth, owner, lina_secret, checks, playwright, chrome)
                     for person in people.values():
                         person.close()
 
@@ -666,6 +833,7 @@ def qualify():
                     assert admin.page.locator('.theme-customer').count() == 0
                     assert admin.page.locator('#workspace-selector option', has_text='BRS Platform Administration').count() == 1
                     shot(admin, 'platform-administration-desktop')
+                    release3_platform(admin, owner, checks)
                     admin.close()
                     checks.append('R3-7. the platform administrator keeps the light BRS Platform Administration, sees no customer name '
                                   'and gets no customer workspace')

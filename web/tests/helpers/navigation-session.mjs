@@ -9,6 +9,7 @@ export function navigationHarness({mode='supabase',auth={accessToken:'exact-nati
  const imports={
   'server-only':{},
   '@/lib/routes.mjs':{WORKSPACE_HOME:'/workspace'},
+  '@/lib/account-profile.mjs':require('../../src/lib/account-profile.mjs'),
   'react':{cache:fn=>{let called=false,result;return(...args)=>{if(!called){called=true;result=fn(...args);}return result;};}},
   'next/navigation':{redirect:where=>{throw Object.assign(new Error('redirect'),{where});}},
   '@/lib/backend-proxy.mjs':{resolveUiAuthMode:()=>mode,readWorkspaceContext:async token=>{calls.context++;calls.tokens.push(token);return context;}},

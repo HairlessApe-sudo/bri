@@ -130,3 +130,5 @@
 
 .audit-filter-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px 16px;align-items:end}.audit-filter-grid .admin-form-actions{grid-column:1/-1}.audit-filter-grid select,.audit-filter-grid input{width:100%}
 .mail-check{margin:12px 0}.mail-check-stages{list-style:none;margin:8px 0;padding:0;display:grid;gap:3px;font-size:13px}.mail-check-stages .ok{color:var(--positive,#17663a)}.mail-check-stages .fail{color:var(--danger,#b42318)}
+a.admin-button{display:inline-flex;align-items:center;text-decoration:none}
+.audit-export-period{display:flex;flex-wrap:wrap;gap:12px 16px;align-items:end;margin:6px 0 4px}.audit-export-period .admin-field{min-width:180px}
