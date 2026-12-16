@@ -27,4 +27,34 @@ class WorkspaceContextTests(unittest.TestCase):
   self.assertEqual(client.get('/v1/me/workspaces',headers={'Authorization':'Bearer valid-supabase-token'}).status_code,403)
   self.assertEqual(client.get('/v1/me/workspaces?tenant_id=other',headers={'Authorization':'Bearer valid-supabase-token'}).status_code,400)
 
+ def test_customer_navigation_shows_own_organisation_name_read_inside_the_guarded_context(self):
+  from contextlib import contextmanager
+  from bri.api.database import TenantSession
+  p=Principal(AUTH_USER_ID,frozenset({TENANT_ID}),(),role_bindings=((TENANT_ID,'admin'),))
+  queries=[]
+  class Row:
+   def __init__(self,value):self.value=value
+   def fetchone(self):return self.value
+  class Connection:
+   def __init__(self,value):self.value=value
+   def execute(self,sql,params):
+    queries.append((sql,params))
+    if isinstance(self.value,Exception):raise self.value
+    return Row(self.value)
+  for value,expected in [(('Black Raven Studios',),{'name':'Black Raven Studios'}),(None,None),(('',),None),(('x'*161,),None),(('bad\nname',),None),(RuntimeError('denied'),None)]:
+   client,_,db=make_app(principal=p)
+   original=db.protected_tenant_context
+   @contextmanager
+   def guarded(tenant_id,**kwargs):
+    with original(tenant_id,**kwargs):
+     yield TenantSession(tenant_id,Connection(value))
+   db.protected_tenant_context=guarded
+   body=client.get('/v1/me/workspaces',headers={'Authorization':'Bearer valid-supabase-token'}).json()
+   self.assertEqual(body.get('organisation'),expected)
+   self.assertEqual(body['workspace'],'customer')
+   self.assertEqual(body['authorization']['customers'][0]['administrator'],True)
+   # The ordinary (non-navigation) context stays exactly {'workspace':'customer'}.
+   self.assertEqual(client.get('/v1/me/workspace',headers={'Authorization':'Bearer valid-supabase-token'}).json(),{'workspace':'customer'})
+  self.assertTrue(all(q==('SELECT display_name FROM bri.tenants WHERE tenant_id=%s',(TENANT_ID,)) for q in queries))
+
 if __name__=='__main__':unittest.main()

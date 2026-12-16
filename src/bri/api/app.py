@@ -930,6 +930,17 @@ def create_app(
         return ('activated' if row['activated'] else 'not-activated',
                 'meets-floor' if row['eligible_administrators'] >= row['required_administrators'] else 'below-floor')
 
+    def _organisation_name(scope: Any) -> str | None:
+        connection = getattr(scope, "connection", None)
+        if connection is None:
+            return None
+        try:
+            row = connection.execute("SELECT display_name FROM bri.tenants WHERE tenant_id=%s", (scope.tenant_id,)).fetchone()
+        except Exception:  # noqa: BLE001 -- the name is presentation only; the context stays valid without it
+            return None
+        name = row[0] if row else None
+        return name if isinstance(name, str) and 0 < len(name) <= 160 and name.isprintable() else None
+
     async def _workspace_response(
         request: Request,
         navigation: bool = False,
@@ -994,8 +1005,14 @@ def create_app(
                         with active_database.protected_tenant_context(
                             next(iter(principal.tenant_ids)), auth_user_id=identity.auth_user_id,
                             session_id=identity.session_id, principal_id=principal.subject_id, issuer=identity.issuer,
-                        ):
-                            return context_response({"workspace": "customer"})
+                        ) as scope:
+                            base: dict[str, Any] = {"workspace": "customer"}
+                            if navigation:
+                                # Release 3: the organisation's own name, read inside its guarded context (RLS).
+                                name = _organisation_name(scope)
+                                if name:
+                                    base["organisation"] = {"name": name}
+                            return context_response(base)
                     except ProtectedAccessDenied:
                         pass
                 raise HTTPException(status_code=403, detail="No usable client context could be confirmed",

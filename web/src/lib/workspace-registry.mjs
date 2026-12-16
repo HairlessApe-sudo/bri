@@ -1,16 +1,17 @@
 // Navigation metadata only. Every operation remains independently authorized by BRI.
 export const workspaceRegistry = Object.freeze([
-  { id:'platform', name:'Platform Workspace', scope:'operational', implemented:true, requiredPermissions:[], moduleEntitlements:null, licensing:null,
+  { id:'platform', name:'My Workspace', scope:'operational', implemented:true, requiredPermissions:[], moduleEntitlements:null, licensing:null,
     navigation:[
       {id:'overview',label:'Overview',href:'/workspace',requiredPermissions:[]},
       {id:'organisation',label:'Organisation',href:'/organization',requiredPermissions:['organisation:read']},
       {id:'knowledge',label:'Knowledge Base',href:'/knowledge',requiredPermissions:['knowledge:read']},
-      {id:'decision-support',label:'Decision Support',href:'/intelligence',requiredPermissions:['knowledge:read','ai_question:ask']},
+      // Release 10 (BRI AI). Not released to customer workspaces; the route stays independently authorized.
+      {id:'decision-support',label:'Decision Support',href:'/intelligence',implemented:false,requiredPermissions:['knowledge:read','ai_question:ask']},
       {id:'process-mining',label:'Process Mining',href:null,implemented:false,requiredPermissions:[]},
       {id:'software-requests',label:'Software Requests',href:null,implemented:false,requiredPermissions:[]},
       {id:'strategic-planning',label:'Strategic Planning',href:null,implemented:false,requiredPermissions:[]},
     ]},
-  { id:'platform-administration',name:'Platform Administration',scope:'platform',implemented:true,requiredPermissions:[],requiredRole:'platform_superadmin',moduleEntitlements:null,licensing:null,
+  { id:'platform-administration',name:'BRS Platform Administration',scope:'platform',implemented:true,requiredPermissions:[],requiredRole:'platform_superadmin',moduleEntitlements:null,licensing:null,
     navigation:[{id:'overview',label:'Overview',href:'/platform-administration',requiredPermissions:[]},
       {id:'customers',label:'Customers',href:'/platform-administration/customers',requiredPermissions:[]},
       {id:'audit',label:'Audit history',href:'/platform-administration/audit',requiredPermissions:[]}]},
@@ -23,7 +24,7 @@ function keys(value,wanted) {
 }
 export function parseWorkspaceContext(value) {
   if (!value || !['platform','customer'].includes(value.workspace)
-      || !keys(value,value.workspace==='platform'?['workspace','noordlicht','authorization']:['workspace','authorization'])
+      || !keys(value,value.workspace==='platform'?['workspace','noordlicht','authorization']:('organisation' in value?['workspace','organisation','authorization']:['workspace','authorization']))
       || !keys(value.authorization,['platform_administrator','customers'])
       || typeof value.authorization.platform_administrator!=='boolean'
       || value.authorization.platform_administrator!==(value.workspace==='platform')
@@ -38,7 +39,14 @@ export function parseWorkspaceContext(value) {
   });
   if (value.workspace==='customer' && customers.length!==1) throw new Error('Customer scope unavailable');
   if (value.workspace==='platform' && (!keys(value.noordlicht,['activation','eligibility']) || !['activated','not-activated'].includes(value.noordlicht.activation) || !['meets-floor','below-floor','unavailable'].includes(value.noordlicht.eligibility))) throw new Error('Invalid platform status');
-  return {workspace:value.workspace,authorization:{platform_administrator:value.authorization.platform_administrator===true,customers},...(value.workspace==='platform'?{noordlicht:{activation:value.noordlicht.activation,eligibility:value.noordlicht.eligibility}}:{})};
+  // Presentation only: the organisation's own name, read inside its guarded tenant context.
+  let organisation=null;
+  if ('organisation' in value) {
+    const name=value.organisation?.name;
+    if (!keys(value.organisation,['name']) || typeof name!=='string' || !name.trim() || name.length>160 || /[\x00-\x1f\x7f]/.test(name)) throw new Error('Invalid organisation');
+    organisation={name:name.trim()};
+  }
+  return {workspace:value.workspace,...(organisation?{organisation}:{}),authorization:{platform_administrator:value.authorization.platform_administrator===true,customers},...(value.workspace==='platform'?{noordlicht:{activation:value.noordlicht.activation,eligibility:value.noordlicht.eligibility}}:{})};
 }
 export function availableWorkspaces(context) {
   const permissions=new Set(context.authorization.customers.flatMap(c=>c.permissions));

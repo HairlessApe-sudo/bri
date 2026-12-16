@@ -16,6 +16,9 @@ Workflow against an inactive customer (both onboarding paths):
   B3  a confirmed administrator signing in again before activation sees the onboarding status, not an error
   B4  platform administrator activates (API, two eligible)
   B5  each customer administrator signs in and enters the customer workspace
+Release 3 (customer workspace): R3-1..5 identity, theme, connection status, module states and wording on desktop and
+mobile; R3-6 a permission changes the module state; R3-7 platform administration stays separate; R3-8 direct navigation.
+Set BRI_BROWSER_SHOTS=<dir> to keep screenshots.
 
 Run: BRI_AM7_REFERENCE_DIR=... PYTHONPATH=.:src:tests python -m tests.demo15_onboarding_browser
 Needs: Chrome (/usr/bin/google-chrome or BRI_BROWSER_CHROME), Python playwright, uvicorn, cryptography, Node.
@@ -309,10 +312,23 @@ def start_web(cert: Path):
 
 
 # ---------------------------------------------------------------- browser steps
+DESKTOP = {'viewport': {'width': 1366, 'height': 900}}
+MOBILE = {'viewport': {'width': 390, 'height': 844}, 'is_mobile': True, 'has_touch': True, 'device_scale_factor': 2}
+SHOTS = os.environ.get('BRI_BROWSER_SHOTS')
+TECHNICAL = ('FastAPI', 'PostgreSQL', 'development identity', 'identity and scope', 'Access denied', 'Platform Workspace',
+             'Authorization is enforced', 'Supabase', 'tenant', 'HTTP ')
+
+
+def shot(browser, name):
+    if SHOTS:
+        Path(SHOTS).mkdir(parents=True, exist_ok=True)
+        browser.page.screenshot(path=str(Path(SHOTS) / f'{name}.png'), full_page=True)
+
+
 class Browser:
-    def __init__(self, playwright, chrome):
+    def __init__(self, playwright, chrome, options=None):
         self.browser = playwright.chromium.launch(executable_path=chrome, headless=True)
-        self.context = self.browser.new_context()
+        self.context = self.browser.new_context(**(options or {}))
         self.page = self.context.new_page()
         self.page.set_default_timeout(30000)
         self.requests = []
@@ -323,6 +339,9 @@ class Browser:
 
     @staticmethod
     def _body(response):
+        # Reading a body inside the event callback can hold back later events; only for diagnosis.
+        if os.environ.get('BRI_BROWSER_BODIES') != '1':
+            return ''
         try:
             return response.text()[:200]
         except Exception:
@@ -378,6 +397,58 @@ class Browser:
         self.wait_path('/auth/administrator-confirmation')
         self.page.get_by_role('button', name='Confirm my administrator access').click()
         self.see('Administrator access confirmed')
+
+
+# ---------------------------------------------------------------- Release 3 checks
+def release3_workspace(person, checks, label):
+    page = person.page
+    page.locator('.theme-customer').wait_for()
+    status = page.locator('.connection-status')
+    status.and_(page.locator('[data-connection="connected"]')).wait_for(timeout=30000)
+    assert 'Connected' in status.inner_text(), status.inner_text()
+    heading = page.get_by_role('heading', level=1)
+    assert heading.inner_text().strip() == 'Browser Customer', heading.inner_text()
+    body = page.locator('body').inner_text()
+    for word in TECHNICAL:
+        assert word not in body, (label, word)
+    assert 'MY WORKSPACE' in body and 'Organisation administrator' in body
+    assert 'Noordlicht' not in body  # another organisation's name never appears
+    cards = {c.get_attribute('data-module'): c.get_attribute('data-state') for c in page.locator('.module-card').all()}
+    assert cards == {'organisation': 'no-permission', 'knowledge': 'no-permission', 'account': 'available'}, cards
+    assert page.locator('[data-module="organisation"]').inner_text().count('Not assigned') == 1
+    assert 'user and role management' in page.locator('[data-module="organisation"]').inner_text()
+    assert page.get_by_text('Decision support', exact=False).count() == 0 and page.get_by_text('Decision Support').count() == 0
+    nav = [a.inner_text().strip() for a in page.locator('nav[aria-label="Main navigation"] a').all()]
+    assert len(nav) == 2 and 'Overview' in nav[0] and 'My Account' in nav[1], nav
+    assert ('GET', '/api/bri/v1/organizations/structure') not in person.requests and ('GET', '/api/bri/v1/knowledge') not in person.requests
+    assert not [r for r in person.responses if r[1] in (401, 403) and r[0].startswith('/api/bri/')], person.responses
+    background = page.evaluate("getComputedStyle(document.querySelector('.main-area')).backgroundColor")
+    overflow = page.evaluate('document.documentElement.scrollWidth - window.innerWidth')
+    assert overflow <= 1, (label, overflow)
+    shot(person, f'workspace-{label.split()[0]}')
+    checks.append(f'R3-1..5 {label}: "Browser Customer" shown, dark customer theme ({background}), Connected status, '
+                  'Organisation/Knowledge "Not assigned" with a plain explanation, account available, unreleased modules hidden, '
+                  'no data request was made without permission (no 401/403), no technical wording, no horizontal overflow')
+
+
+def release3_permission_pages(person, checks):
+    page = person.page
+    with page.expect_response(lambda r: urlparse(r.url).path == '/api/bri/v1/organizations/structure') as structure:
+        page.goto(f'{WEB}/organization')
+    assert structure.value.status == 403, structure.value.status  # the API still refuses; the page does not bypass it
+    person.see('No access')
+    body = page.locator('body').inner_text()
+    for word in TECHNICAL:
+        assert word not in body, ('organization', word)
+    shot(person, 'organisation-direct-desktop')
+    page.goto(f'{WEB}/account')
+    person.see('My account')
+    body = page.locator('body').inner_text()
+    for word in TECHNICAL:
+        assert word not in body, ('account', word)
+    shot(person, 'account-desktop')
+    checks.append('R3-8. opening /organization directly without permission is still refused by the API (403) and shown as '
+                  '"No access" in plain language; My account shows no technical detail')
 
 
 # ---------------------------------------------------------------- the workflow
@@ -533,18 +604,69 @@ def qualify():
                     assert r.status_code == 200, r.text
                     checks.append('B4. both administrators eligible; customer activated')
 
-                    # B5: customer administrators enter their workspace.
-                    for person, (mail, password, secret) in ((lina, ('link@example.invalid', 'Lina-Own-Password-2026', lina_secret)),
-                                                             (tom, ('temp@example.invalid', 'Tom-Own-Password-2026', tom_secret))):
-                        person.close(); person = Browser(playwright, chrome)
+                    # B5: customer administrators enter their workspace (Release 3: desktop and mobile).
+                    people = {}
+                    for name, (mail, password, secret), viewport in (
+                            ('lina', ('link@example.invalid', 'Lina-Own-Password-2026', lina_secret), DESKTOP),
+                            ('tom', ('temp@example.invalid', 'Tom-Own-Password-2026', tom_secret), MOBILE)):
+                        (lina if name == 'lina' else tom).close()
+                        person = Browser(playwright, chrome, viewport)
                         time.sleep(1.1)
                         person.sign_in(mail, password, secret)
                         person.page.wait_for_url(lambda url: urlparse(url).path.startswith('/workspace'), timeout=30000)
-                        person.see('Sign out')  # the workspace rendered: the API returned this account's workspace context
-                        assert person.page.get_by_text('Platform Administration').count() == 0  # customer scope only
+                        person.see('Sign out')
                         assert person.page.get_by_text('No active tenant access').count() == 0
-                        person.close()
+                        people[name] = person
                     checks.append('B5. after activation both customer administrators sign in and enter the customer workspace')
+
+                    for name, person in people.items():
+                        release3_workspace(person, checks, label=f'{name} ({"desktop" if name == "lina" else "mobile"})')
+                    release3_permission_pages(people['lina'], checks)
+
+                    # R3-6: module states follow the account's own permissions. Test-only role on this disposable cluster
+                    # (assigning access through the product is Release 5); the assignment ends the session, so sign in again.
+                    root = owner.execute("SELECT node_id FROM bri.org_nodes WHERE tenant_id='tenant-browser' AND parent_node_id IS NULL").fetchone()[0]
+                    lina_pid = owner.execute("SELECT p.principal_id FROM bri.auth_identity_links i JOIN bri.auth_principals p USING(principal_id) "
+                                             "JOIN auth.users u ON u.id=i.auth_user_id WHERE u.email='link@example.invalid'").fetchone()[0]
+                    owner.execute("INSERT INTO bri.app_roles(tenant_id,role_id,display_name) VALUES ('tenant-browser','r3-structure-viewer','Structure viewer')")
+                    owner.execute("INSERT INTO bri.role_permissions(tenant_id,role_id,permission) VALUES ('tenant-browser','r3-structure-viewer','organisation:read')")
+                    owner.execute("INSERT INTO bri.auth_role_assignments(tenant_id,principal_id,role_id,scope_node_id,status,assigned_by_principal_id) "
+                                  "VALUES ('tenant-browser',%s,'r3-structure-viewer',%s,'active',%s)", (lina_pid, root, lina_pid))
+                    people['lina'].close()
+                    lina = Browser(playwright, chrome, DESKTOP)
+                    time.sleep(1.1)
+                    lina.sign_in('link@example.invalid', 'Lina-Own-Password-2026', lina_secret)
+                    lina.page.wait_for_url(lambda url: urlparse(url).path.startswith('/workspace'), timeout=30000)
+                    people['lina'] = lina
+                    card = lina.page.locator('[data-module="organisation"][data-state="empty"]')
+                    card.wait_for(timeout=30000)
+                    assert 'Ready to set up' in card.inner_text() and 'structure has not been set up yet' in card.inner_text(), card.inner_text()
+                    assert card.get_by_role('link').count() == 1
+                    assert ('GET', '/api/bri/v1/organizations/structure') in lina.requests
+                    assert ('GET', '/api/bri/v1/knowledge') not in lina.requests
+                    assert lina.page.locator('[data-module="knowledge"][data-state="no-permission"]').count() == 1
+                    assert lina.page.locator('nav[aria-label="Main navigation"] a', has_text='Organisation').count() == 1
+                    shot(lina, 'workspace-lina-structure-permission')
+                    checks.append('R3-6. with organisation:read the structure card becomes "Ready to set up" with its next action and the '
+                                  'navigation gains Organisation; knowledge stays "Not assigned" and is never requested')
+                    for person in people.values():
+                        person.close()
+
+                    # R3-7: platform administration stays separate and unchanged in presentation.
+                    admin = Browser(playwright, chrome, DESKTOP)
+                    admin.sign_in('platform@example.invalid', 'Platform-Password-2026', platform_secret)
+                    admin.page.wait_for_url(lambda url: urlparse(url).path.startswith('/workspace'), timeout=30000)
+                    admin.page.get_by_role('heading', level=1, name='My workspace').wait_for()
+                    assert admin.page.locator('.theme-customer').count() == 0
+                    assert admin.page.get_by_text('Browser Customer').count() == 0
+                    admin.page.goto(f'{WEB}/platform-administration')
+                    admin.page.get_by_role('heading', level=1).first.wait_for()
+                    assert admin.page.locator('.theme-customer').count() == 0
+                    assert admin.page.locator('#workspace-selector option', has_text='BRS Platform Administration').count() == 1
+                    shot(admin, 'platform-administration-desktop')
+                    admin.close()
+                    checks.append('R3-7. the platform administrator keeps the light BRS Platform Administration, sees no customer name '
+                                  'and gets no customer workspace')
                 server.should_exit = True
             auth_server.shutdown()
     finally:

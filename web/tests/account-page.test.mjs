@@ -22,11 +22,11 @@ test('account renders only provider-verified safe identity fields using exact ad
 });
 test('synthetic mode requests no provider identity and uses no fictional fallback',async()=>{
  const page=load({mode:'synthetic',user:{email:'hidden'}});
- assert.match(await page.render(),/Identity unavailable/);assert.equal(page.calls.user,0);
+ assert.match(await page.render(),/Account information unavailable/);assert.equal(page.calls.user,0);
 });
 test('provider errors and absent users hide identity and diagnostics',async()=>{
  for(const options of [{user:null},{user:{email:'hidden@example.invalid'},error:Error('PRIVATE')},{throws:true}]) {
-  const html=await load(options).render();assert.match(html,/Identity unavailable/);assert.doesNotMatch(html,/hidden@example|PRIVATE/);
+  const html=await load(options).render();assert.match(html,/Account information unavailable/);assert.doesNotMatch(html,/hidden@example|PRIVATE/);
  }
 });
 test('account independently requires native admission and MFA even if a layout was already mounted',async()=>{

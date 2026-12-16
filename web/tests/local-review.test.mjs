@@ -146,7 +146,7 @@ test('confirmation controls stage a choice before submitting and expose no reaso
 });
 
 test('review errors distinguish denied identity and not found without leaking a diagnostic', () => {
-  for (const [status, label] of [[401, 'Identity required'], [403, 'Access denied'], [404, 'Proposal not found']]) {
+  for (const [status, label] of [[401, 'Sign in required'], [403, 'No access'], [404, 'Proposal not found']]) {
     const html = render(ReviewError, { error: Object.assign(new Error('private diagnostic'), { status }) });
     assert.match(html, new RegExp(label));
     assert.doesNotMatch(html, /private diagnostic|Approve|Reject/);

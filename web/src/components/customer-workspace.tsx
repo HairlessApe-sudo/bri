@@ -1,0 +1,65 @@
+'use client';
+
+import Link from 'next/link';
+import { useRemote } from '@/components/data-state';
+import { ModuleIcon } from '@/components/workspace-icons';
+import type { KnowledgeRecord, OrganizationStructure } from '@/lib/api';
+import { MODULE_STATES, moduleState, shouldLoad, stateExplanation, stateLabels, visibleModules } from '@/lib/customer-workspace.mjs';
+
+type Module = ReturnType<typeof visibleModules>[number];
+
+export function CustomerWorkspace({ organisationName, administrator, permissions }: {
+  organisationName: string | null; administrator: boolean; permissions: string[];
+}) {
+  const granted = new Set(permissions);
+  const modules = visibleModules();
+  const byId = Object.fromEntries(modules.map((module) => [module.id, module]));
+  // Data is requested only for modules the account may read; denial is never provoked to render a card.
+  const structure = useRemote<OrganizationStructure>(byId.organisation && shouldLoad(byId.organisation, granted) ? byId.organisation.source : null);
+  const knowledge = useRemote<KnowledgeRecord[]>(byId.knowledge && shouldLoad(byId.knowledge, granted) ? byId.knowledge.source : null);
+  const facts: Record<string, { remote: typeof structure | typeof knowledge | null; count: number | null; metric: string }> = {
+    organisation: { remote: structure, count: structure.data ? structure.data.nodes.filter((node) => node.parent_node_id).length : null, metric: 'departments and teams' },
+    knowledge: { remote: knowledge, count: knowledge.data ? knowledge.data.length : null, metric: 'approved records' },
+  };
+  const name = organisationName ?? 'Your organisation';
+
+  return <div className="customer-home">
+    <section className="workspace-hero" aria-labelledby="workspace-title">
+      <div className="workspace-hero-text">
+        <p className="workspace-kicker">MY WORKSPACE</p>
+        <h1 id="workspace-title">{name}</h1>
+        <p>Your organisation&rsquo;s own BRI environment. Everything here is private to {organisationName ?? 'your organisation'} and visible only to the people it authorises.</p>
+        <div className="workspace-badges">
+          <span className="workspace-badge"><ModuleIcon name="shield" className="badge-icon" />{administrator ? 'Organisation administrator' : 'Member'}</span>
+          <span className="workspace-badge subtle">Customer workspace</span>
+        </div>
+      </div>
+    </section>
+
+    <section aria-labelledby="modules-title">
+      <div className="workspace-section-head"><h2 id="modules-title">Modules</h2><p>Modules appear here as they become available to your organisation.</p></div>
+      <div className="module-grid">
+        {modules.map((module) => <ModuleCard key={module.id} module={module} administrator={administrator}
+          state={moduleState(module, { permissions: granted, remote: facts[module.id]?.remote ?? null, count: facts[module.id]?.count ?? null })}
+          count={facts[module.id]?.count ?? null} metric={facts[module.id]?.metric} />)}
+      </div>
+    </section>
+  </div>;
+}
+
+function ModuleCard({ module, state, administrator, count, metric }: { module: Module; state: string; administrator: boolean; count: number | null; metric?: string }) {
+  const { label, tone } = stateLabels[state];
+  const open = state === MODULE_STATES.AVAILABLE || state === MODULE_STATES.EMPTY;
+  const headingId = `module-${module.id}`;
+  return <article className={`module-card state-${state}`} aria-labelledby={headingId} data-module={module.id} data-state={state}>
+    <div className="module-card-top">
+      <span className="module-icon-wrap"><ModuleIcon name={module.icon} /></span>
+      <span className={`module-state tone-${tone}`}>{label}</span>
+    </div>
+    <h3 id={headingId}>{module.title}</h3>
+    {state === MODULE_STATES.EMPTY && module.empty ? <p className="module-empty-title">{module.empty.title}</p> : null}
+    <p className="module-copy">{stateExplanation(module, state, { administrator })}</p>
+    {state === MODULE_STATES.AVAILABLE && count !== null && metric ? <p className="module-metric"><strong>{count.toLocaleString()}</strong> {metric}</p> : null}
+    {open ? <Link className="module-action" href={module.href}>{state === MODULE_STATES.EMPTY ? 'View' : 'Open'} <span aria-hidden="true">→</span><span className="sr-only"> {module.title}</span></Link> : null}
+  </article>;
+}

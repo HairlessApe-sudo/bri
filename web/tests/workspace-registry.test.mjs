@@ -27,9 +27,10 @@ test('operational modules require explicit own usable-customer permissions; futu
  const value={workspace:'customer',authorization:{platform_administrator:false,customers:[{tenant_id:'tenant-a',administrator:false,permissions:['knowledge:read','organisation:read','ai_question:ask']}]}};
  const list=availableWorkspaces(parseWorkspaceContext(value));
  assert.deepEqual(list.map(x=>x.id),['platform']);
- assert.deepEqual(list[0].navigation.map(x=>x.id),['overview','organisation','knowledge','decision-support']);
+ assert.deepEqual(list[0].navigation.map(x=>x.id),['overview','organisation','knowledge']);
+ assert.equal(list[0].name,'My Workspace');
  assert.equal(list[0].navigation.find(x=>x.id==='knowledge').label,'Knowledge Base');
- assert.equal(list.flatMap(x=>x.navigation).some(x=>['process-mining','software-requests','strategic-planning','billing'].includes(x.id)),false);
+ assert.equal(list.flatMap(x=>x.navigation).some(x=>['process-mining','software-requests','strategic-planning','billing','decision-support'].includes(x.id)),false);
  assert.throws(()=>parseWorkspaceContext({...value,authorization:{...value.authorization,platform_administrator:'true'}}));
  assert.throws(()=>parseWorkspaceContext({...value,unexpected:'data'}));
 });

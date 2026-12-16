@@ -4,10 +4,10 @@ import { errorMessageForStatus } from '../src/lib/client-errors.mjs';
 import { BackendRequestError, assertNoSpoofedIdentityHeaders, assertSameOriginMutation, buildBackendRequest, prepareProxyRequest, resolveUiAuthMode } from '../src/lib/backend-proxy.mjs';
 
 test('maps access denied, identity, missing record, and server failures to explicit states', () => {
-  assert.match(errorMessageForStatus(403), /Access denied/);
-  assert.match(errorMessageForStatus(401), /identity was not accepted/);
+  assert.match(errorMessageForStatus(403), /do not have access/); assert.doesNotMatch([401,403,404,500,418].map(errorMessageForStatus).join(' '), /development|identity|scope|FastAPI|PostgreSQL|HTTP/);
+  assert.match(errorMessageForStatus(401), /session has ended/);
   assert.match(errorMessageForStatus(404), /not available/);
-  assert.match(errorMessageForStatus(503), /API is unavailable/);
+  assert.match(errorMessageForStatus(503), /temporarily unavailable/);
 });
 
 const config = {

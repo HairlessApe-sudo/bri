@@ -28,15 +28,15 @@ export function useRemote<T>(path: string | null, refreshKey = 0, decode?: (valu
 export function StateMessage({ loading, error, empty, children }: {
   loading?: boolean; error?: Error | null; empty?: boolean; children?: React.ReactNode;
 }) {
-  if (loading) return <div className="state-message" role="status"><span className="spinner" />Loading from BRI…</div>;
+  if (loading) return <div className="state-message" role="status"><span className="spinner" />Loading…</div>;
   if (error) {
     const status = (error as Error & { status?: number }).status;
     return <div className={`state-message ${status === 403 || status === 401 ? 'state-denied' : 'state-error'}`} role="alert">
-      <strong>{status === 403 ? 'Access denied' : status === 401 ? 'Identity required' : 'Could not load this information'}</strong>
+      <strong>{status === 403 ? 'No access' : status === 401 ? 'Sign in required' : status === 404 ? 'Not available' : 'Temporarily unavailable'}</strong>
       <span>{error.message}</span>
     </div>;
   }
-  if (empty) return <div className="state-message">No information is available for this identity and scope.</div>;
+  if (empty) return <div className="state-message">Nothing has been added here yet.</div>;
   return children;
 }
 
