@@ -4,22 +4,26 @@ import Link from 'next/link';
 import { useRemote } from '@/components/data-state';
 import { ModuleIcon } from '@/components/workspace-icons';
 import type { KnowledgeRecord, OrganizationStructure } from '@/lib/api';
-import { MODULE_STATES, moduleState, shouldLoad, stateExplanation, stateLabels, visibleModules } from '@/lib/customer-workspace.mjs';
+import { MODULE_STATES, customerEnabled, moduleState, shouldLoad, stateExplanation, stateLabels, visibleModules } from '@/lib/customer-workspace.mjs';
 
 type Module = ReturnType<typeof visibleModules>[number];
 
-export function CustomerWorkspace({ organisationName, administrator, permissions }: {
-  organisationName: string | null; administrator: boolean; permissions: string[];
+export function CustomerWorkspace({ organisationName, administrator, permissions, features = [], enabledModules = null }: {
+  organisationName: string | null; administrator: boolean; permissions: string[]; features?: string[]; enabledModules?: string[] | null;
 }) {
   const granted = new Set(permissions);
-  const modules = visibleModules();
+  const modules = visibleModules(undefined, { features, administrator });
+  // Platform module settings apply only once BRS manages them (the context then carries the enabled list).
+  const enabledFor = (module: Module) => (enabledModules === null ? null : customerEnabled(module, enabledModules));
   const byId = Object.fromEntries(modules.map((module) => [module.id, module]));
   // Data is requested only for modules the account may read; denial is never provoked to render a card.
   const structure = useRemote<OrganizationStructure>(byId.organisation && shouldLoad(byId.organisation, granted) ? byId.organisation.source : null);
   const knowledge = useRemote<KnowledgeRecord[]>(byId.knowledge && shouldLoad(byId.knowledge, granted) ? byId.knowledge.source : null);
-  const facts: Record<string, { remote: typeof structure | typeof knowledge | null; count: number | null; metric: string }> = {
+  const library = useRemote<{ records: unknown[] }>(byId.library && shouldLoad(byId.library, granted, enabledFor(byId.library)) ? byId.library.source : null);
+  const facts: Record<string, { remote: { loading: boolean; error: Error | null } | null; count: number | null; metric: string }> = {
     organisation: { remote: structure, count: structure.data ? structure.data.nodes.filter((node) => node.parent_node_id).length : null, metric: 'departments and teams' },
     knowledge: { remote: knowledge, count: knowledge.data ? knowledge.data.length : null, metric: 'approved records' },
+    library: { remote: library, count: library.data ? library.data.records.length : null, metric: 'records you can see' },
   };
   const name = organisationName ?? 'Your organisation';
 
@@ -40,7 +44,7 @@ export function CustomerWorkspace({ organisationName, administrator, permissions
       <div className="workspace-section-head"><h2 id="modules-title">Modules</h2><p>Modules appear here as they become available to your organisation.</p></div>
       <div className="module-grid">
         {modules.map((module) => <ModuleCard key={module.id} module={module} administrator={administrator}
-          state={moduleState(module, { permissions: granted, remote: facts[module.id]?.remote ?? null, count: facts[module.id]?.count ?? null })}
+          state={moduleState(module, { permissions: granted, customerEnabled: enabledFor(module), remote: facts[module.id]?.remote ?? null, count: facts[module.id]?.count ?? null })}
           count={facts[module.id]?.count ?? null} metric={facts[module.id]?.metric} />)}
       </div>
     </section>

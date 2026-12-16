@@ -3,8 +3,12 @@ export const workspaceRegistry = Object.freeze([
   { id:'platform', name:'My Workspace', scope:'operational', implemented:true, requiredPermissions:[], moduleEntitlements:null, licensing:null,
     navigation:[
       {id:'overview',label:'Overview',href:'/workspace',requiredPermissions:[]},
+      {id:'library',label:'Knowledge library',href:'/library',requiredPermissions:[],feature:'library',requiredModule:'knowledge',
+        anyPermissions:['knowledge:read','knowledge:propose','knowledge:review','knowledge:publish']},
+      {id:'ai',label:'BRI AI',href:'/ask',requiredPermissions:['knowledge:read','ai_question:ask'],feature:'ai',requiredModule:'ai'},
       {id:'organisation',label:'Organisation',href:'/organization',requiredPermissions:['organisation:read']},
-      {id:'knowledge',label:'Knowledge Base',href:'/knowledge',requiredPermissions:['knowledge:read']},
+      {id:'knowledge',label:'Knowledge Base',href:'/knowledge',requiredPermissions:['knowledge:read'],hiddenWithFeature:'library'},
+      {id:'administration',label:'Administration',href:'/administration',requiredPermissions:[],feature:'administration',administratorOnly:true},
       // Release 10 (BRI AI). Not released to customer workspaces; the route stays independently authorized.
       {id:'decision-support',label:'Decision Support',href:'/intelligence',implemented:false,requiredPermissions:['knowledge:read','ai_question:ask']},
       {id:'process-mining',label:'Process Mining',href:null,implemented:false,requiredPermissions:[]},
@@ -24,7 +28,8 @@ function keys(value,wanted) {
 }
 export function parseWorkspaceContext(value) {
   if (!value || !['platform','customer'].includes(value.workspace)
-      || !keys(value,value.workspace==='platform'?['workspace','noordlicht','authorization']:('organisation' in value?['workspace','organisation','authorization']:['workspace','authorization']))
+      || !keys(value,value.workspace==='platform'?['workspace','noordlicht','authorization']
+        :['workspace','authorization',...('organisation' in value?['organisation']:[]),...('modules' in value?['modules']:[])])
       || !keys(value.authorization,['platform_administrator','customers'])
       || typeof value.authorization.platform_administrator!=='boolean'
       || value.authorization.platform_administrator!==(value.workspace==='platform')
@@ -46,12 +51,28 @@ export function parseWorkspaceContext(value) {
     if (!keys(value.organisation,['name']) || typeof name!=='string' || !name.trim() || name.length>160 || /[\x00-\x1f\x7f]/.test(name)) throw new Error('Invalid organisation');
     organisation={name:name.trim()};
   }
-  return {workspace:value.workspace,...(organisation?{organisation}:{}),authorization:{platform_administrator:value.authorization.platform_administrator===true,customers},...(value.workspace==='platform'?{noordlicht:{activation:value.noordlicht.activation,eligibility:value.noordlicht.eligibility}}:{})};
+  // The optional modules Black Raven Studios has enabled for this organisation (presentation; the API enforces them).
+  let modules=null;
+  if ('modules' in value) {
+    if (!Array.isArray(value.modules) || value.modules.length>8 || value.modules.some(m=>!['knowledge','ai'].includes(m))) throw new Error('Invalid modules');
+    modules=[...new Set(value.modules)].sort();
+  }
+  return {workspace:value.workspace,...(organisation?{organisation}:{}),...(modules?{modules}:{}),authorization:{platform_administrator:value.authorization.platform_administrator===true,customers},...(value.workspace==='platform'?{noordlicht:{activation:value.noordlicht.activation,eligibility:value.noordlicht.eligibility}}:{})};
 }
-export function availableWorkspaces(context) {
+// features: the website switches that are on (server-resolved; see workspace-features.mjs). Navigation only:
+// every page and API route checks access again.
+export function availableWorkspaces(context, features=[]) {
   const permissions=new Set(context.authorization.customers.flatMap(c=>c.permissions));
+  const on=new Set(features);
+  const administrator=context.workspace==='customer' && context.authorization.customers.some(c=>c.administrator);
+  const modules=new Set(context.modules??[]);
+  const visible=n=>n.implemented!==false && n.href && n.requiredPermissions.every(p=>permissions.has(p))
+    && (!n.feature || on.has(n.feature)) && !(n.hiddenWithFeature && on.has(n.hiddenWithFeature))
+    && (!n.requiredModule || modules.has(n.requiredModule))
+    && (!n.anyPermissions || n.anyPermissions.some(p=>permissions.has(p)))
+    && (!n.administratorOnly || administrator);
   return workspaceRegistry.filter(w=>w.implemented && (w.scope==='operational' || (w.scope==='platform' && context.authorization.platform_administrator)))
-    .map(w=>({...w,navigation:w.navigation.filter(n=>n.implemented!==false && n.href && n.requiredPermissions.every(p=>permissions.has(p)))}));
+    .map(w=>({...w,navigation:w.navigation.filter(visible)}));
 }
 export function workspaceForPath(path,list,previous='platform') {
   if (path==='/account' || path.startsWith('/account/')) return list.some(w=>w.id===previous)?previous:list[0]?.id;

@@ -44,10 +44,12 @@ export function parseOnboardingIssue(body, { principalId, origin }) {
 }
 
 /** Builds both emails; throws (nothing is sent) if any value is unusable. */
-export function buildOnboardingEmails(issue, config) {
+export function buildOnboardingEmails(issue, config, audience = 'administrator') {
   const input = { ...issue, supportEmail: config.support };
   const headers = { 'Auto-Submitted': 'auto-generated', 'X-Auto-Response-Suppress': 'All' };
-  return ['customer-administrator-welcome', 'customer-administrator-activation'].map(name => {
+  const names = audience === 'user' ? ['customer-user-welcome', 'customer-user-activation']
+    : ['customer-administrator-welcome', 'customer-administrator-activation'];
+  return names.map(name => {
     const { subject, html, text } = renderTemplate(name, input, { origin: config.origin });
     return { from: config.from, to: issue.email, replyTo: config.support, subject, html, text, headers };
   });
@@ -74,9 +76,9 @@ export function smtpFailure(error) {
  * Welcome but not Activate (no usable link was delivered); 'failed' when nothing was accepted. The second email is
  * not attempted after the first fails. Acceptance by the mail server is not delivery to the mailbox.
  */
-export async function sendOnboardingEmails(issue, config, sendMail) {
+export async function sendOnboardingEmails(issue, config, sendMail, audience = 'administrator') {
   let messages;
-  try { messages = buildOnboardingEmails(issue, config); } catch { return { result: 'failed', accepted: 0, failure: { stage: 'content', code: 'TEMPLATE', responseCode: null } }; }
+  try { messages = buildOnboardingEmails(issue, config, audience); } catch { return { result: 'failed', accepted: 0, failure: { stage: 'content', code: 'TEMPLATE', responseCode: null } }; }
   let accepted = 0;
   for (const message of messages) {
     let failure = null;

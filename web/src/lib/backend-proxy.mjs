@@ -105,6 +105,15 @@ export function customerOnboardingUrl(path, env = process.env) {
   return new URL(path, backendOrigin(env, 'supabase')).toString();
 }
 
+/** Fixed backend URL for a Release 4 workspace route already admitted by workspaceRoute (server-only callers). */
+export function workspaceApiUrl(path, search = '', env = process.env) {
+  if (resolveUiAuthMode(env) !== 'supabase') throw new BackendRequestError('Not found', 404);
+  const url = new URL(path, backendOrigin(env, 'supabase'));
+  if (url.pathname !== path) throw new BackendRequestError('Not found', 404);
+  url.search = search;
+  return url.toString();
+}
+
 export function resolveUiAuthMode(env = process.env) {
   const mode = env.BRI_UI_AUTH_MODE;
   if (!mode) {

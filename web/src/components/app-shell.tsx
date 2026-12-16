@@ -20,13 +20,13 @@ const accountLink = { href: '/account', label: 'Account', short: '06' };
 
 type AuthMode = 'synthetic' | 'supabase';
 
-export function AppShell({ children, authMode, workspace = 'customer', navigationContext, account }: { children: React.ReactNode; authMode: AuthMode; workspace?: 'customer' | 'platform'; navigationContext?: ReturnType<typeof parseWorkspaceContext>; account?: { name: string; initials: string; roles: string[] } }) {
+export function AppShell({ children, authMode, workspace = 'customer', navigationContext, account, features = [] }: { children: React.ReactNode; authMode: AuthMode; workspace?: 'customer' | 'platform'; navigationContext?: ReturnType<typeof parseWorkspaceContext>; account?: { name: string; initials: string; roles: string[] }; features?: string[] }) {
   const pathname = usePathname();
   const router = useRouter();
   const [loggingOut, setLoggingOut] = useState(false);
   const [logoutError, setLogoutError] = useState('');
   const [lastWorkspace, setLastWorkspace] = useState('platform');
-  const workspaces = navigationContext ? availableWorkspaces(navigationContext) : [];
+  const workspaces = navigationContext ? availableWorkspaces(navigationContext, features) : [];
   const activeWorkspace = workspaceForPath(pathname, workspaces, lastWorkspace);
   const selectedWorkspace = workspaces.find(item => item.id === activeWorkspace);
   const modular = Boolean(navigationContext);

@@ -480,6 +480,7 @@ class Database:
         auth_user_id: str | None = None,
         synthetic_principal_id: str | None = None,
         protected: tuple[str, str, str] | None = None,
+        protected_write: bool = False,
     ) -> Iterator[TenantSession]:
         if not isinstance(tenant_id, str) or not tenant_id or len(tenant_id) > 128:
             raise DatabaseUnavailable("tenant database context failed")
@@ -497,12 +498,13 @@ class Database:
                 raise DatabaseUnavailable("synthetic identity context is invalid")
             with self._connect() as connection:
                 if protected is not None:
-                    if not read_only or auth_user_id is None or synthetic_principal_id is not None:
+                    if read_only == protected_write or auth_user_id is None or synthetic_principal_id is not None:
                         raise ProtectedAccessDenied("invalid protected scope")
-                    # Hosted data paths are read-only. Authorization and every
-                    # business SELECT see one snapshot. A change that commits
-                    # concurrently cannot expose newer rows under older grants.
-                    connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+                    # Hosted reads are read-only. Authorization and every business statement see one snapshot; a
+                    # change that commits concurrently cannot expose newer rows under older grants. Release 4 writes
+                    # (structure, knowledge library) use the same guarded snapshot and the same tenant isolation.
+                    connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY" if read_only
+                                       else "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ WRITE")
                 elif read_only:
                     connection.execute("SET TRANSACTION READ ONLY")
                 role = connection.execute("SELECT current_user").fetchone()
@@ -567,6 +569,22 @@ class Database:
         except (ValueError, TypeError, AttributeError) as exc:
             raise ProtectedAccessDenied("invalid verified identity") from exc
         with self._tenant_transaction(tenant_id, read_only=True, auth_user_id=user, protected=protected) as session:
+            yield session
+
+    @contextmanager
+    def protected_tenant_write_context(self, tenant_id: str, *, auth_user_id: str, session_id: str,
+                                       principal_id: str, issuer: str) -> Iterator[TenantSession]:
+        """The guarded context of protected_tenant_context, writable (Release 4 structure and knowledge library).
+        The same identity, session, activation and tenant checks; row-level security still isolates the tenant."""
+        if issuer != f"{self.supabase_url.rstrip('/')}/auth/v1":
+            raise ProtectedAccessDenied("unexpected identity issuer")
+        try:
+            protected = (str(UUID(session_id)), str(UUID(principal_id)), issuer)
+            user = str(UUID(auth_user_id))
+        except (ValueError, TypeError, AttributeError) as exc:
+            raise ProtectedAccessDenied("invalid verified identity") from exc
+        with self._tenant_transaction(tenant_id, read_only=False, auth_user_id=user, protected=protected,
+                                      protected_write=True) as session:
             yield session
 
     @contextmanager

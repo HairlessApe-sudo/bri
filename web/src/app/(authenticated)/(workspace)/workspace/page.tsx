@@ -1,6 +1,7 @@
 import OperationalDashboard from '@/components/operational-dashboard';
 import { CustomerWorkspace } from '@/components/customer-workspace';
 import { availableWorkspaces } from '@/lib/workspace-registry.mjs';
+import { enabledFeatures } from '@/lib/workspace-features.mjs';
 import { requireNavigationContext } from '@/lib/navigation-session';
 export const dynamic='force-dynamic';
 export default async function Page() {
@@ -9,7 +10,8 @@ export default async function Page() {
  if(session.mode==='synthetic') return <OperationalDashboard />;
  if(session.context.workspace==='customer' && session.context.authorization.customers.length===1) {
   const customer=session.context.authorization.customers[0];
-  return <CustomerWorkspace organisationName={session.context.organisation?.name ?? null} administrator={customer.administrator} permissions={customer.permissions} />;
+  return <CustomerWorkspace organisationName={session.context.organisation?.name ?? null} administrator={customer.administrator} permissions={customer.permissions}
+    features={enabledFeatures()} enabledModules={session.context.modules ?? null} />;
  }
  const operational=availableWorkspaces(session.context).find(w=>w.id==='platform');
  return <><header className="page-heading"><p className="eyebrow">MY WORKSPACE / OVERVIEW</p><h1>My workspace</h1><p className="lede">Your platform account is not a member of any customer organisation.</p></header>

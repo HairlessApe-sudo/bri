@@ -129,7 +129,9 @@ export async function completeBriAuth({ currentLevel, nextLevel, hasVerifiedTotp
   if (setupRequired && hasVerifiedTotp !== true) return ACCOUNT_SETUP;
   const destination = resolveMfaRoute({ currentLevel, nextLevel, hasVerifiedTotp });
   if (destination === WORKSPACE_HOME && setupRequired) return ACCOUNT_SETUP;
-  if (destination === WORKSPACE_HOME && continueSetup) return ADMINISTRATOR_CONFIRMATION;
+  // After account setup the BRI API decides: an organisation user (or an already confirmed administrator) gets a
+  // session and the workspace; a prepared administrator is refused and continues at confirmation below.
+  void continueSetup;
   if (destination === WORKSPACE_HOME) {
     try { await startSession(); }
     catch (error) {

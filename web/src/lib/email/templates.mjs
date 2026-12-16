@@ -131,7 +131,49 @@ function customerAdministratorActivation(input, { origin } = {}) {
   return { subject: `Activate your BRI account — ${v.customerName}`, html, text };
 }
 
+// Organisation users (invited by their own organisation's administrator): same layout and setup steps, without the
+// administrator confirmation and activation steps.
+const USER_FOOTER = support => [
+  'This email was sent by BRI, Black Raven Studios, because an administrator of your organisation created a BRI account for you.',
+  `Questions? Contact your organisation’s BRI administrator or BRI support: ${support}. BRI and Black Raven Studios will never ask for your password or authenticator code.`,
+];
+
+function customerUserWelcome(input, { origin } = {}) {
+  const v = administratorValues(input, origin);
+  const { html, text } = renderLayout({
+    preheader: `Your BRI account for ${v.customerName} is ready to be set up.`,
+    title: 'Welcome to BRI',
+    blocks: [
+      { paragraphs: [`Dear ${v.firstName}${v.lastName ? ` ${v.lastName}` : ''},`,
+        `An administrator of ${v.customerName} has created a BRI (Black Raven Intelligence) account for you. BRI is your organisation’s environment for its knowledge and decision support.`] },
+      { heading: 'Your account', paragraphs: [`Organisation: ${v.customerName}`, `Account email address: ${v.email}`, `BRI sign-in address: ${v.loginUrl}`] },
+      { heading: 'Setting up your account', paragraphs: ['A separate email, “Activate your BRI account”, contains your personal setup link. Then:'],
+        steps: [
+          'Open the setup link from the “Activate your BRI account” email and choose Continue.',
+          'Choose your own password of at least 12 characters, with upper- and lower-case letters and a digit. Do not reuse a password from another service.',
+          'Set up an authenticator app (for example Microsoft Authenticator, Google Authenticator or 1Password): scan the QR code BRI shows and enter the 6-digit code. BRI asks for a code from this app every time you sign in.',
+        ] },
+      { heading: 'After setup', paragraphs: [`Sign in at ${v.loginUrl} with your email address, your password and a code from your authenticator app. What you can see in BRI is decided by your organisation’s administrators.`] },
+      { note: 'Keep your authenticator app safe. If you lose access to it, contact your organisation’s BRI administrator.' },
+    ],
+    footer: USER_FOOTER(v.supportEmail),
+  });
+  return { subject: `Welcome to BRI — your account for ${v.customerName}`, html, text };
+}
+
+function customerUserActivation(input, options = {}) {
+  const rendered = customerAdministratorActivation(input, options);
+  const v = administratorValues(input, options.origin);
+  const swap = value => value
+    .replaceAll(`set up your BRI administrator account for ${v.customerName}`, `set up your BRI account for ${v.customerName}`)
+    .replaceAll('Ask your Black Raven Studios contact or BRI support', 'Ask your organisation’s BRI administrator or BRI support')
+    .replaceAll(FOOTER(v.supportEmail)[0], USER_FOOTER(v.supportEmail)[0]);
+  return { subject: rendered.subject, html: swap(rendered.html), text: swap(rendered.text) };
+}
+
 export const TEMPLATES = Object.freeze({
+  'customer-user-welcome': customerUserWelcome,
+  'customer-user-activation': customerUserActivation,
   'customer-administrator-welcome': customerAdministratorWelcome,
   'customer-administrator-activation': customerAdministratorActivation,
 });

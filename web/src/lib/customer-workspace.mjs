@@ -26,11 +26,25 @@ export const customerModules = Object.freeze([
     summary: 'Departments, teams and how they relate.',
     empty: { title: 'Your structure has not been set up yet', next: 'Departments and teams will be set up here by your organisation\u2019s administrators.' },
     noPermission: 'Viewing the organisation structure has not been assigned to your account.' },
-  { id: 'knowledge', title: 'Knowledge library', icon: 'library', href: '/knowledge', released: true,
+  { id: 'knowledge', title: 'Knowledge library', icon: 'library', href: '/knowledge', released: true, hiddenWithFeature: 'library',
     permission: 'knowledge:read', source: '/api/bri/v1/knowledge',
     summary: 'Approved organisational knowledge with its sources.',
     empty: { title: 'No approved knowledge yet', next: 'Approved knowledge will appear here once it has been added and approved.' },
     noPermission: 'Viewing the knowledge library has not been assigned to your account.' },
+  { id: 'library', title: 'Knowledge library', icon: 'library', href: '/library', released: true, feature: 'library', module: 'knowledge',
+    permission: null, anyPermissions: ['knowledge:read', 'knowledge:propose', 'knowledge:review', 'knowledge:publish'],
+    source: '/api/workspace/library', count: (data) => Array.isArray(data?.records) ? data.records.length : null, metric: 'records',
+    summary: 'Your organisation’s knowledge: create, review, publish and find it.',
+    empty: { title: 'No knowledge yet', next: 'Add the first record or upload a document to start your library.' },
+    noPermission: 'The knowledge library has not been assigned to your account.', administratorAssigns: true },
+  { id: 'ai', title: 'BRI AI', icon: 'insight', href: '/ask', released: true, feature: 'ai', module: 'ai',
+    permission: 'ai_question:ask', source: null,
+    summary: 'Ask questions and get answers based on your organisation’s published knowledge.',
+    empty: null, noPermission: 'Asking BRI AI has not been assigned to your account.', administratorAssigns: true },
+  { id: 'administration', title: 'Administration', icon: 'shield', href: '/administration', released: true, feature: 'administration',
+    administratorOnly: true, permission: null, source: null,
+    summary: 'Users, roles, organisation structure and the administrative history of your organisation.',
+    empty: null, noPermission: '' },
   { id: 'decision-support', title: 'Decision support', icon: 'insight', href: '/intelligence', released: false,
     permission: 'ai_question:ask', source: null, summary: '', empty: null, noPermission: '' },
   { id: 'account', title: 'My account', icon: 'account', href: '/account', released: true,
@@ -38,9 +52,22 @@ export const customerModules = Object.freeze([
     summary: 'Your sign-in, security and authenticator.', empty: null, noPermission: '' },
 ]);
 
-/** Released modules only: unreleased modules never render, not even as disabled cards. */
-export function visibleModules(modules = customerModules) {
-  return modules.filter((module) => module.released === true);
+/**
+ * Released modules only: unreleased modules never render, not even as disabled cards. `features` are the website
+ * switches that are on; `administrator` shows administration to organisation administrators only.
+ */
+/** @param {readonly any[]} [modules] @param {{features?: string[], administrator?: boolean}} [options] */
+export function visibleModules(modules = customerModules, { features = [], administrator = false } = {}) {
+  const on = new Set(features);
+  return modules.filter((module) => module.released === true && (!module.feature || on.has(module.feature))
+    && !(module.hiddenWithFeature && on.has(module.hiddenWithFeature)) && (!module.administratorOnly || administrator));
+}
+
+/** null: no platform setting applies; true/false: whether BRS has enabled the module for this organisation. */
+/** @param {any} module @param {string[]|null|undefined} modules @returns {boolean|null} */
+export function customerEnabled(module, modules) {
+  if (!module.module) return null;
+  return Array.isArray(modules) ? modules.includes(module.module) : false;
 }
 
 export function permissionsFor(context) {
@@ -48,18 +75,24 @@ export function permissionsFor(context) {
 }
 
 /** Should the workspace request this module's data? Never without the permission. */
-export function shouldLoad(module, permissions, customerEnabled = null) {
-  return Boolean(module.source) && customerEnabled !== false && (!module.permission || permissions.has(module.permission));
+function permitted(module, permissions) {
+  return (!module.permission || permissions.has(module.permission))
+    && (!module.anyPermissions || module.anyPermissions.some((p) => permissions.has(p)));
+}
+
+/** @param {any} module @param {Set<string>} permissions @param {boolean|null} [enabled] */
+export function shouldLoad(module, permissions, enabled = null) {
+  return Boolean(module.source) && enabled !== false && permitted(module, permissions);
 }
 
 /**
- * @param {{permission: string|null, source: string|null}} module
+ * @param {{permission: string|null, source: string|null, anyPermissions?: string[]}} module
  * @param {{permissions: Set<string>, customerEnabled?: boolean|null, remote?: {loading?: boolean, error?: (Error & {status?: number})|null}|null, count?: number|null}} options
  * @returns {string}
  */
 export function moduleState(module, { permissions, customerEnabled = null, remote = null, count = null }) {
   if (customerEnabled === false) return MODULE_STATES.NOT_ENABLED;
-  if (module.permission && !permissions.has(module.permission)) return MODULE_STATES.NO_PERMISSION;
+  if (!permitted(module, permissions)) return MODULE_STATES.NO_PERMISSION;
   if (!module.source) return MODULE_STATES.AVAILABLE;
   if (!remote || remote.loading) return MODULE_STATES.LOADING;
   if (remote.error) {
@@ -85,10 +118,10 @@ export const stateLabels = Object.freeze({
 export function stateExplanation(module, state, { administrator = false } = {}) {
   switch (state) {
     case MODULE_STATES.NOT_ENABLED:
-      return 'This module is not enabled for your organisation. Contact Black Raven Studios to discuss enabling it.';
+      return 'This module is not part of your organisation’s BRI subscription yet. Contact Black Raven Studios to discuss enabling it.';
     case MODULE_STATES.NO_PERMISSION:
       return administrator
-        ? `${module.noPermission} Assigning access to this module is not yet available to administrators. Contact Black Raven Studios support if you need it.`
+        ? `${module.noPermission} ${module.administratorAssigns ? 'Another administrator of your organisation can assign it to you under Administration.' : 'Assigning access to this module is not yet available to administrators. Contact Black Raven Studios support if you need it.'}`
         : `${module.noPermission} Ask one of your organisation's administrators if you need it.`;
     case MODULE_STATES.UNAVAILABLE:
       return 'This information cannot be loaded right now. Try again in a moment.';

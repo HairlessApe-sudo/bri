@@ -10,6 +10,8 @@ import { continuityState, formatDate, lifecycleLabel, lifecycleTone, onboardingS
 import { readPlatformCustomers, requireNavigationContext } from '@/lib/navigation-session';
 import { platformAuditEnabled } from '@/lib/platform-customers';
 import { lifecycleEnabled, preparationEnabled } from '@/lib/customer-admin-client.mjs';
+import { CustomerModulesPanel } from '@/components/customer-modules-panel';
+import { featureEnabled } from '@/lib/workspace-features.mjs';
 export const dynamic = 'force-dynamic';
 
 export default async function CustomerDetailPage({ params }: { params: Promise<{ customerId: string }> }) {
@@ -36,7 +38,7 @@ export default async function CustomerDetailPage({ params }: { params: Promise<{
     <header className="page-heading"><div><p className="eyebrow">PLATFORM ADMINISTRATION / CUSTOMERS</p>
       <h1>{customer.name}</h1><p className="lede">Customer management. Status is read from BRI for your verified platform session; it does not grant access to this customer’s knowledge, financial information or operational intelligence.</p></div>
       <div className="page-actions"><StatusPill tone={lifecycleTone(customer) === 'positive' ? 'positive' : 'pending'}>{lifecycleLabel(customer)}</StatusPill></div></header>
-    <SectionNav items={[['overview', 'Overview'], ...(activated ? [] : [['onboarding', 'Onboarding'] as [string, string]]), ['administrators', 'Administrators'], ['lifecycle', 'Lifecycle']]} />
+    <SectionNav items={[['overview', 'Overview'], ...(activated ? [] : [['onboarding', 'Onboarding'] as [string, string]]), ...(featureEnabled('modules') ? [['modules', 'Modules'] as [string, string]] : []), ['administrators', 'Administrators'], ['lifecycle', 'Lifecycle']]} />
 
     <section className="content-panel" id="overview" aria-labelledby="overview-title">
       <div className="panel-toolbar"><div><p className="section-kicker">CUSTOMER</p><h2 id="overview-title">Overview</h2></div></div>
@@ -49,6 +51,8 @@ export default async function CustomerDetailPage({ params }: { params: Promise<{
         <div><dt>Source</dt><dd>{customer.source}</dd></div>
       </dl>
     </section>
+
+    {featureEnabled('modules') && <CustomerModulesPanel tenantId={customer.tenantId} customerName={customer.name} freshness={onboarding ? PLATFORM_FRESHNESS_SECONDS : undefined} />}
 
     {!activated && <section className="content-panel" id="onboarding" aria-labelledby="onboarding-title">
       <div className="panel-toolbar"><div><p className="section-kicker">ONBOARDING</p><h2 id="onboarding-title">Onboarding status</h2></div></div>

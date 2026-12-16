@@ -1012,6 +1012,10 @@ def create_app(
                                 name = _organisation_name(scope)
                                 if name:
                                     base["organisation"] = {"name": name}
+                                # Release 4: the optional modules BRS has enabled for this organisation.
+                                if os.environ.get("BRI_CUSTOMER_MODULES") == "qualified":
+                                    from bri.api.customer_workspace import enabled_modules
+                                    base["modules"] = enabled_modules(scope)
                             return context_response(base)
                     except ProtectedAccessDenied:
                         pass
@@ -1706,10 +1710,32 @@ def create_app(
             raise HTTPException(status_code=422, detail="Invalid question request")
         if scope_id not in _authorized_scopes(principal, "knowledge:read") or session.tenant_id is None:
             raise HTTPException(status_code=403, detail="Scope not authorized")
+        library_items = None
+        if os.environ.get("BRI_CUSTOMER_MODULES") == "qualified":
+            from bri.api.customer_workspace import enabled_modules
+            if "ai" not in enabled_modules(session):
+                raise HTTPException(status_code=404, detail="BRI AI is not enabled for your organisation")
+        if os.environ.get("BRI_KNOWLEDGE_LIBRARY") == "qualified":
+            from bri.api.customer_workspace import Library, descendants
+            library = Library(session, principal)
+            subtree = descendants(library.tree, [scope_id])
+
+            def library_items() -> tuple[KnowledgeItem, ...]:
+                # Published library knowledge in the chosen unit and its sub-units that this caller may read,
+                # re-read at every stage like all other evidence.
+                return tuple(KnowledgeItem(
+                    record_id=f"library:{e['record_id']}:{e['version']}", tenant_id=session.tenant_id, scope_id=scope_id,
+                    validation_state="approved", title=e["title"], source_version=f"version {e['version']}",
+                    source_location=e["file_name"] or "Knowledge library", content=e["body"], source_id=e["record_id"],
+                    source_version_id=str(e["version"]), extraction_id=f"library-{e['record_id']}-v{e['version']}",
+                    content_sha256=e["sha256"], extractor_name="bri-library",
+                    extractor_version="1") for e in library.published_evidence() if e["scope_node_id"] in subtree)
         try:
             result = questions.service().answer(
                 principal=principal, tenant_id=session.tenant_id, scope_id=scope_id, profile_id=profile_id,
-                question=question.strip(), read_items=lambda: read_authorized_knowledge(session, principal))
+                question=question.strip(),
+                read_items=(lambda: read_authorized_knowledge(session, principal) + library_items()) if library_items
+                else (lambda: read_authorized_knowledge(session, principal)))
         except questions.ConfigurationError as exc:
             raise HTTPException(status_code=503, detail="Question answering is not configured") from exc
         return JSONResponse(headers={"Cache-Control": "no-store"}, content=result)
@@ -1785,5 +1811,17 @@ def create_app(
         database=active_database,
         services_factory=configuration_services_factory,
     ))
+
+    # Release 4: customer modules, customer administration, organisation structure, knowledge library.
+    from bri.api.customer_workspace_routes import register as register_customer_workspace
+
+    def customer_admin_dsn() -> str:
+        dsn = os.environ.get('BRI_CUSTOMER_ADMIN_DATABASE_URL')
+        if not dsn:
+            raise HTTPException(status_code=404, detail='Customer administration is not enabled')
+        return dsn
+
+    register_customer_workspace(app, current_principal=current_principal, verify_remote_identity=verify_remote_identity,
+                                database=active_database, settings=active_settings, customer_admin_dsn=customer_admin_dsn)
 
     return app

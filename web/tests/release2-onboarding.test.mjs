@@ -75,9 +75,12 @@ test('account setup: password first, then authenticator, then confirmation; neve
   assert.equal(await completeBriAuth({ currentLevel: 'aal1', nextLevel: 'aal1', hasVerifiedTotp: false, startSession, setupRequired: true }), ACCOUNT_SETUP);
   // An existing authenticator is verified before the password can be changed.
   assert.equal(await completeBriAuth({ currentLevel: 'aal1', nextLevel: 'aal2', hasVerifiedTotp: true, startSession, setupRequired: true }), '/auth/mfa/challenge');
-  // After password and authenticator: confirmation, without starting a BRI session for the pending account.
-  assert.equal(await completeBriAuth({ currentLevel: 'aal2', nextLevel: 'aal2', hasVerifiedTotp: true, startSession, continueSetup: true }), ADMINISTRATOR_CONFIRMATION);
-  assert.equal(started, 0);
+  // After password and authenticator, the API decides: an organisation user gets the workspace (Release 4) ...
+  assert.equal(await completeBriAuth({ currentLevel: 'aal2', nextLevel: 'aal2', hasVerifiedTotp: true, startSession, continueSetup: true }), '/workspace');
+  assert.equal(started, 1);
+  // ... and a prepared administrator, refused a session, continues at confirmation.
+  assert.equal(await completeBriAuth({ currentLevel: 'aal2', nextLevel: 'aal2', hasVerifiedTotp: true, continueSetup: true,
+    startSession: async () => { throw new SafeAuthError('account-ineligible'); } }), ADMINISTRATOR_CONFIRMATION);
   // Fully verified but no active BRI access yet (prepared administrator, organisation not active): onboarding, not an error.
   const refused = reason => async () => { throw new SafeAuthError(reason); };
   for (const reason of ['account-ineligible', 'no-tenant-access']) {
@@ -88,7 +91,7 @@ test('account setup: password first, then authenticator, then confirmation; neve
       error => error.reason === reason);
   }
   assert.equal(await completeBriAuth({ currentLevel: 'aal2', nextLevel: 'aal2', hasVerifiedTotp: true, startSession }), '/workspace');
-  assert.equal(started, 1);
+  assert.equal(started, 2);
   assert.equal(passwordAcceptable('short1A'), false);
   assert.equal(passwordAcceptable('alllowercase123'), false);
   assert.equal(passwordAcceptable('Mixed-Case-Pass1'), true);
@@ -136,7 +139,7 @@ test('onboarding issue from the BRI API is accepted only in its exact form', () 
 });
 
 test('email templates: welcome without link or password, activation with the single-use link; branded, escaped', () => {
-  assert.deepEqual(Object.keys(TEMPLATES).sort(), ['customer-administrator-activation', 'customer-administrator-welcome']);
+  assert.deepEqual(Object.keys(TEMPLATES).sort(), ['customer-administrator-activation', 'customer-administrator-welcome', 'customer-user-activation', 'customer-user-welcome']);
   const issue = parseOnboardingIssue(issueBody(), { principalId: '7d1f9a44-3c1b-4e5a-9b2c-1a2b3c4d5e6f', origin: ORIGIN });
   const [welcome, activation] = buildOnboardingEmails(issue, readOnboardingMailConfig(mailEnv).config);
   assert.equal(welcome.subject, 'Welcome to BRI — administrator account for Black Raven Studios');

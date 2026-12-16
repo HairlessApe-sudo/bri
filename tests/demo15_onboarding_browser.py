@@ -317,7 +317,9 @@ def web_environment(cert: Path):
             'NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY': PUBLISHABLE, 'BRI_API_ORIGIN': f'https://127.0.0.1:{API_PORT}',
             'BRI_API_EDGE_TOKEN': EDGE, 'BRI_WEB_ORIGIN': WEB, 'NODE_EXTRA_CA_CERTS': str(cert),
             'BRI_UI_CUSTOMER_DIRECTORY': 'qualified', 'BRI_UI_CUSTOMER_LIFECYCLE': 'qualified', 'BRI_UI_PLATFORM_INSIGHT': 'qualified',
-            'BRI_UI_CUSTOMER_ADMIN_PREPARATION': 'qualified', 'BRI_UI_CUSTOMER_ONBOARDING': 'qualified', 'BRI_UI_PLATFORM_AUDIT': 'qualified'}
+            'BRI_UI_CUSTOMER_ADMIN_PREPARATION': 'qualified', 'BRI_UI_CUSTOMER_ONBOARDING': 'qualified', 'BRI_UI_PLATFORM_AUDIT': 'qualified',
+            **({'BRI_UI_CUSTOMER_MODULES': 'qualified', 'BRI_UI_CUSTOMER_ADMINISTRATION': 'qualified', 'BRI_UI_ORGANISATION_EDITOR': 'qualified',
+                'BRI_UI_KNOWLEDGE_LIBRARY': 'qualified', 'BRI_UI_BRI_AI': 'qualified'} if os.environ.get('BRI_BROWSER_RELEASE4') == '1' else {})}
 
 
 def start_web(cert: Path):
@@ -435,13 +437,21 @@ def release3_workspace(person, checks, label):
     assert 'MY WORKSPACE' in body and 'Organisation administrator' in body
     assert 'Noordlicht' not in body  # another organisation's name never appears
     cards = {c.get_attribute('data-module'): c.get_attribute('data-state') for c in page.locator('.module-card').all()}
-    assert cards == {'organisation': 'no-permission', 'knowledge': 'no-permission', 'account': 'available'}, cards
+    expected = ({'organisation': 'no-permission', 'library': 'not-enabled', 'ai': 'not-enabled', 'administration': 'available', 'account': 'available'}
+                if os.environ.get('BRI_BROWSER_RELEASE4') == '1' else
+                {'organisation': 'no-permission', 'knowledge': 'no-permission', 'account': 'available'})
+    assert cards == expected, cards
     assert page.locator('[data-module="organisation"]').inner_text().count('Not assigned') == 1
     assert 'Contact Black Raven Studios support' in page.locator('[data-module="organisation"]').inner_text()
+    if os.environ.get('BRI_BROWSER_RELEASE4') == '1':
+        assert 'not part of your organisation’s BRI subscription' in page.locator('[data-module="library"]').inner_text()
     assert not re.search(r'release|\bR\d', body, re.I), 'customer text references internal releases'
     assert page.get_by_text('Decision support', exact=False).count() == 0 and page.get_by_text('Decision Support').count() == 0
     nav = [a.inner_text().strip() for a in page.locator('nav[aria-label="Main navigation"] a').all()]
-    assert len(nav) == 2 and 'Overview' in nav[0] and 'My Account' in nav[1], nav
+    if os.environ.get('BRI_BROWSER_RELEASE4') == '1':
+        assert len(nav) == 3 and 'Overview' in nav[0] and 'Administration' in nav[1] and 'My Account' in nav[2], nav
+    else:
+        assert len(nav) == 2 and 'Overview' in nav[0] and 'My Account' in nav[1], nav
     assert ('GET', '/api/bri/v1/organizations/structure') not in person.requests and ('GET', '/api/bri/v1/knowledge') not in person.requests
     assert not [r for r in person.responses if r[1] in (401, 403) and r[0].startswith('/api/bri/')], person.responses
     background = page.evaluate("getComputedStyle(document.querySelector('.main-area')).backgroundColor")
@@ -619,6 +629,251 @@ def release3_platform(admin, owner, checks):
                   'without an end date is refused with a message; no identifiers, links or secrets in the file')
 
 
+# ---------------------------------------------------------------- Release 4: modules, administration, library, BRI AI
+RELEASE4 = os.environ.get('BRI_BROWSER_RELEASE4') == '1'
+
+
+def docx_bytes(paragraphs):
+    """A minimal valid .docx with the given paragraphs."""
+    body = ''.join(f'<w:p><w:r><w:t xml:space="preserve">{p}</w:t></w:r></w:p>' for p in paragraphs)
+    files = {
+        '[Content_Types].xml': '<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+            '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+            '<Default Extension="xml" ContentType="application/xml"/>'
+            '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>',
+        '_rels/.rels': '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>',
+        'word/document.xml': '<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+            f'<w:body>{body}</w:body></w:document>',
+    }
+    buffer = io.BytesIO()
+    import zipfile
+    with zipfile.ZipFile(buffer, 'w') as archive:
+        for name, text in files.items():
+            archive.writestr(name, text)
+    return buffer.getvalue()
+
+
+def step_up(person, secret, timeout=4000):
+    """Answer the inline authenticator prompt if BRI asks for it."""
+    code = person.page.locator('#step-up-code')
+    try:
+        code.wait_for(timeout=timeout)
+    except Exception:
+        return False
+    time.sleep(1.0)
+    code.fill(totp(secret))
+    person.page.get_by_role('button', name='Verify and continue').click()
+    code.wait_for(state='detached', timeout=15000)
+    return True
+
+
+def new_member_sign_in(playwright, chrome, email, temporary, own, viewport=None):
+    member = Browser(playwright, chrome, viewport or DESKTOP)
+    member.sign_in(email, temporary)
+    member.set_password(own)
+    secret = member.enrol_authenticator()
+    try:
+        member.page.wait_for_url(lambda url: urlparse(url).path.startswith('/workspace'), timeout=30000)
+    except Exception:
+        raise AssertionError(f'{email} landed at {member.page.url}: {member.page.locator("body").inner_text()[:600]} | {member.responses[-6:]}') from None
+    return member, secret
+
+
+def release4(playwright, chrome, admin, platform_secret, owner, lina_secret, tom_secret, checks):
+    # P1. BRS enables the optional modules for the customer; the change is in the platform audit history.
+    page = admin.page
+    page.goto(f'{WEB}/platform-administration/customers/tenant-browser')
+    for module in ('knowledge', 'ai'):
+        row = page.locator(f'[data-module-row="{module}"]')
+        row.wait_for(timeout=30000)
+        assert 'disabled' in row.inner_text().lower(), row.inner_text()  # new customers start with optional modules off
+        row.get_by_role('button', name='Enable').click()
+        step_up(admin, platform_secret, 5000)
+        try:
+            page.locator(f'[data-module-row="{module}"]', has_text='Enabled').wait_for(timeout=30000)
+        except Exception:
+            raise AssertionError(page.locator('#modules').inner_text() + ' | ' + str(admin.responses[-6:])) from None
+    shot(admin, 'r4-platform-modules')
+    page.goto(f'{WEB}/platform-administration/audit')
+    page.locator('table.audit-table td', has_text='Module enabled').first.wait_for(timeout=30000)
+    rows = owner.execute("SELECT count(*) FROM bri.security_audit_events WHERE tenant_id='tenant-browser' AND event_type='platform.customer.module_enabled'").fetchone()[0]
+    assert rows == 2, rows
+    checks.append('R4-P1. BRS enables Knowledge library and BRI AI from the customer page (both start disabled); both changes appear '
+                  'in the platform audit history')
+
+    # A1. The customer administrator configures the organisation without BRS.
+    lina = Browser(playwright, chrome, DESKTOP)
+    lina.sign_in('link@example.invalid', 'Lina-Third-Password-2028', lina_secret)
+    lina.page.wait_for_url(lambda url: urlparse(url).path.startswith('/workspace'), timeout=30000)
+    cards = {c.get_attribute('data-module'): c.get_attribute('data-state') for c in lina.page.locator('.module-card').all()}
+    assert cards.get('library') == 'no-permission' and cards.get('ai') == 'no-permission' and cards.get('administration') == 'available', cards
+    nav = lina.page.locator('nav[aria-label="Main navigation"]').inner_text()
+    assert 'Administration' in nav and 'Knowledge library' not in nav, nav  # administrators do not get knowledge access by default
+    shot(lina, 'r4-admin-overview')
+    lp = lina.page
+    lp.goto(f'{WEB}/administration?tab=structure')
+    lp.locator('li[data-unit="Browser Customer"]').get_by_role('button', name='Add unit').click()
+    lp.get_by_label('Name', exact=True).fill('Policy and Legal')
+    lp.get_by_role('button', name='Save', exact=True).click()
+    lina.see('Policy and Legal added.')
+    lp.locator('li[data-unit="Policy and Legal"]').get_by_role('button', name='Add unit').click()
+    lp.get_by_label('Name', exact=True).fill('Contracts')
+    lp.get_by_label('Type').select_option('team')
+    lp.get_by_role('button', name='Save', exact=True).click()
+    lina.see('Contracts added.')
+    lp.locator('li[data-unit="Contracts"]').get_by_role('button', name='Remove').click()
+    lina.see('Contracts removed.')
+    shot(lina, 'r4-structure')
+    checks.append('R4-A1. the organisation administrator adds a department and a team, and removes the team (structure editor)')
+
+    lp.goto(f'{WEB}/administration?tab=roles')
+    def role(name, labels):
+        if not lp.get_by_label('Role name').count():
+            lp.get_by_role('button', name='New role').click()
+        lp.get_by_label('Role name').fill(name)
+        for label in ('Read published knowledge', 'Contribute knowledge', 'Review knowledge', 'Publish knowledge', 'Ask BRI AI', 'View organisation structure'):
+            box = lp.locator('label.ws-check', has_text=label).locator('input')
+            if box.is_checked() != (label in labels):
+                box.click()
+        lp.get_by_role('button', name='Save role').click()
+        step_up(lina, lina_secret, 2500)
+        lp.locator('table.ws-table td', has_text=name).first.wait_for(timeout=30000)
+    role('Knowledge editor', ('Read published knowledge', 'Contribute knowledge', 'Publish knowledge'))
+    role('Knowledge reviewer', ('Read published knowledge', 'Review knowledge'))
+    role('Reader', ('Read published knowledge', 'Ask BRI AI'))
+    shot(lina, 'r4-roles')
+    checks.append('R4-A2. the administrator creates three roles from plain-language permissions (authenticator step-up when needed)')
+
+    lp.goto(f'{WEB}/administration?tab=users')
+    def add_user(first, last, email):
+        lp.get_by_label('First name').fill(first); lp.get_by_label('Last name').fill(last)
+        lp.get_by_label('Email address').fill(email); lp.get_by_label('Account setup').select_option('temporary_password')
+        lp.get_by_role('button', name='Add user').click()
+        step_up(lina, lina_secret, 2500)
+        secret = lp.locator('[data-temporary-password]').inner_text(timeout=30000).strip()
+        lp.get_by_role('button', name='I have passed it on').click()
+        return secret
+    eve_temp = add_user('Eve', 'Editor', 'eve@example.invalid')
+    rita_temp = add_user('Rita', 'Reader', 'rita@example.invalid')
+    def assign(email, role_name, unit):
+        row = lp.locator(f'tr[data-person="{email}"]')
+        row.get_by_role('button', name='Manage').click()
+        panel = lp.locator('.ws-manage')
+        panel.get_by_label('Role').select_option(label=role_name)
+        panel.get_by_label('In unit').select_option(label=unit)  # select_option matches the visible label (indent kept)
+        panel.get_by_role('button', name='Assign role').click()
+        step_up(lina, lina_secret, 2500)
+        lina.see('Role assigned.')
+        lp.locator(f'tr[data-person="{email}"]', has_text=role_name).wait_for(timeout=30000)
+        lp.locator(f'tr[data-person="{email}"]').get_by_role('button', name='Close').click()
+    assign('eve@example.invalid', 'Knowledge editor', 'Browser Customer')
+    assign('temp@example.invalid', 'Knowledge reviewer', 'Browser Customer')
+    assign('rita@example.invalid', 'Reader', ' Policy and Legal')
+    lp.locator('tr[data-person="link@example.invalid"]').get_by_role('button', name='Manage').click()
+    lina.see('Your own roles are assigned by another administrator')
+    shot(lina, 'r4-users')
+    lp.goto(f'{WEB}/administration?tab=history')
+    lp.locator('table.ws-table td', has_text='User added').first.wait_for(timeout=30000)
+    lp.locator('table.ws-table td', has_text='Role assigned').first.wait_for(timeout=30000)
+    checks.append('R4-A3. the administrator adds two users with temporary passwords (shown once), assigns roles in units, cannot '
+                  'assign their own roles, and sees the administrative history')
+    lina.close()
+
+    # K1. Eve (editor) sets up her account, writes knowledge, uploads a document; unsupported files are refused.
+    eve, eve_secret = new_member_sign_in(playwright, chrome, 'eve@example.invalid', eve_temp, 'Eve-Own-Password-2026')
+    ep = eve.page
+    assert 'Knowledge library' in ep.locator('nav[aria-label="Main navigation"]').inner_text()
+    ep.goto(f'{WEB}/library')
+    ep.get_by_role('button', name='New knowledge').click()
+    ep.get_by_label('Title', exact=False).first.fill('Remote work policy')
+    ep.get_by_role('textbox', name='Knowledge', exact=True).fill('Employees may work remotely up to three days per week.\n\nRequests go to the team lead, who decides within five working days.')
+    ep.get_by_label('Category').last.select_option('policy')
+    ep.get_by_label('Department or team').last.select_option(label=' Policy and Legal')
+    ep.get_by_role('button', name='Save draft').click()
+    eve.see('Saved as a draft.')
+    ep.get_by_role('button', name='Submit for review').click()
+    eve.see('Submitted for review')
+    assert ep.get_by_role('button', name='Approve').count() == 0  # never one's own review
+    remote_url = ep.url.split('?')[0]
+    ep.goto(f'{WEB}/library')
+    ep.get_by_role('button', name='Upload document').click()
+    upload = ep.locator('input[type=file]')
+    upload.set_input_files(files=[{'name': 'budget.xlsx', 'mimeType': 'application/octet-stream', 'buffer': b'PK\x03\x04not really'}])
+    ep.get_by_role('button', name='Upload and create draft').click()
+    eve.see('This file type is not supported')
+    upload.set_input_files(files=[{'name': 'Onboarding procedure.docx', 'mimeType': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+                                   'buffer': docx_bytes(['New employees receive a laptop on their first day.', 'The buddy programme lasts six weeks.'])}])
+    ep.get_by_label('Category').last.select_option('procedure')
+    ep.get_by_role('button', name='Upload and create draft').click()
+    eve.see('Saved as a draft.')
+    eve.see('Document: Onboarding procedure.docx')
+    eve.see('The buddy programme lasts six weeks.')
+    shot(eve, 'r4-library-record')
+    checks.append('R4-K1. a user with a temporary password sets their own password and authenticator, writes knowledge, submits it '
+                  '(cannot review their own), uploads a .docx whose text becomes a draft; an unsupported file is refused')
+
+    # K2. Tom (reviewer) requests a comment, approves; Eve publishes.
+    tom = Browser(playwright, chrome, DESKTOP)
+    tom.sign_in('temp@example.invalid', 'Tom-Own-Password-2026', tom_secret)
+    tom.page.wait_for_url(lambda url: urlparse(url).path.startswith('/workspace'), timeout=30000)
+    tom.page.goto(remote_url)
+    tom.page.get_by_role('button', name='Request changes').click()
+    tom.see('Explain why')
+    tom.page.get_by_label('Comment for the author', exact=False).fill('Clear and complete.')
+    tom.page.get_by_role('button', name='Approve').click()
+    tom.see('Approved. It can now be published.')
+    tom.close()
+    ep.goto(remote_url)
+    ep.get_by_role('button', name='Publish').click()
+    eve.see('Published.')
+    eve.see('Clear and complete.')
+    checks.append('R4-K2. a reviewer must explain a rejection, approves with a comment; the editor publishes; the history shows each step')
+
+    # K3. Rita (reader in Policy and Legal) sees only the published record of her unit; search and filters work.
+    rita, _ = new_member_sign_in(playwright, chrome, 'rita@example.invalid', rita_temp, 'Rita-Own-Password-2026', MOBILE)
+    rp = rita.page
+    rp.goto(f'{WEB}/library')
+    rp.locator('li[data-record="Remote work policy"]').wait_for(timeout=30000)
+    assert rp.locator('li[data-record="Onboarding procedure"]').count() == 0
+    assert rp.get_by_role('button', name='New knowledge').count() == 0
+    rp.get_by_label('Search').fill('remote'); rp.get_by_role('button', name='Search').click()
+    rp.locator('li[data-record="Remote work policy"]').wait_for()
+    rp.get_by_label('Category').select_option('procedure'); rp.get_by_role('button', name='Search').click()
+    rita.see('No knowledge matches these filters.')
+    overflow = rp.evaluate('document.documentElement.scrollWidth - window.innerWidth')
+    assert overflow <= 1, overflow
+    shot(rita, 'r4-library-reader-mobile')
+    checks.append('R4-K3. a reader (mobile) sees only published knowledge in her unit, not drafts or other units; search and '
+                  'category filter work; no horizontal overflow')
+
+    # AI1. BRI AI answers from published knowledge Rita may read, with sources (test responder, labelled as not AI).
+    rp.goto(f'{WEB}/ask')
+    rp.get_by_label('Your question').fill('How many days may employees work remotely?')
+    rp.get_by_role('button', name='Ask BRI').click()
+    rita.see('Test mode — this is not AI.')
+    rita.see('Remote work policy')
+    rp.get_by_label('Your question').fill('Who maintains the coffee machine?')
+    rp.get_by_role('button', name='Ask BRI').click()
+    rita.see('BRI found no published knowledge you can read that matches this question')
+    shot(rita, 'r4-ai-mobile')
+    rita.close()
+    checks.append('R4-AI1. BRI AI answers with sources from published knowledge the reader may read, labels the test responder as '
+                  'not AI, and refuses to answer without matching knowledge')
+
+    # E1. Eve withdraws: readers and BRI AI no longer see it. Platform administration never sees customer knowledge.
+    ep.goto(remote_url)
+    ep.get_by_role('button', name='Withdraw').click()
+    eve.see('Withdrawn.')
+    eve.close()
+    count = owner.execute("SELECT count(*) FROM bri.library_records WHERE tenant_id='tenant-browser' AND status='withdrawn' AND published_version IS NULL").fetchone()[0]
+    assert count == 1
+    response = admin.page.request.get(f'{WEB}/api/workspace/library', max_redirects=0)
+    assert response.status in (401, 403), response.status
+    checks.append(f'R4-E1. withdrawal removes the record from readers and BRI AI; a BRS platform administrator gets {response.status} '
+                  'from the library (module enablement gives BRS no access)')
+
+
 # ---------------------------------------------------------------- the workflow
 def qualify():
     from playwright.sync_api import sync_playwright
@@ -636,6 +891,9 @@ def qualify():
         with Cluster() as cluster:
             owner, migration, platform_uid = replay(cluster)
             install_0009_0010(migration); install_0010(migration); install_0011(owner, migration); install_0012(migration)
+            if RELEASE4:
+                with migration.transaction():
+                    migration.execute((ROOT / 'db/iam_changes/0013_customer_workspace_foundation.sql').read_text(), prepare=False)
             owner.execute('INSERT INTO bri.provider_event_source(issuer) VALUES (%s)', (ISSUER,))
             provider = FakeProvider(owner)
             auth = FakeAuth(owner, provider)
@@ -653,7 +911,9 @@ def qualify():
                 return real_connect(*args, **kwargs)
             env = {**ENV, 'BRI_CUSTOMER_ONBOARDING': 'qualified', 'BRI_SUPABASE_ADMIN_KEY': 'test-admin-key',
                    'BRI_ADMIN_INVITATIONS': 'qualified', 'BRI_WEB_ORIGIN': WEB, 'BRI_PLATFORM_AUDIT': 'qualified',
-                   'BRI_SETUP_LINK_SECONDS': '86400', 'BRI_API_EDGE_TOKEN': EDGE}
+                   'BRI_SETUP_LINK_SECONDS': '86400', 'BRI_API_EDGE_TOKEN': EDGE,
+                   **({'BRI_CUSTOMER_MODULES': 'qualified', 'BRI_CUSTOMER_ADMINISTRATION': 'qualified', 'BRI_ORGANISATION_EDITOR': 'qualified',
+                       'BRI_KNOWLEDGE_LIBRARY': 'qualified', 'BRI_AI_ANSWERS': 'deterministic'} if RELEASE4 else {})}
             with patch.dict(os.environ, env), \
                  patch('bri.api.database.is_approved_app_target', return_value=True), \
                  patch('bri.api.database.Database._connect_args', lambda self: {'connect_timeout': 5}), \
@@ -812,7 +1072,8 @@ def qualify():
                     assert card.get_by_role('link').count() == 1
                     assert ('GET', '/api/bri/v1/organizations/structure') in lina.requests
                     assert ('GET', '/api/bri/v1/knowledge') not in lina.requests
-                    assert lina.page.locator('[data-module="knowledge"][data-state="no-permission"]').count() == 1
+                    assert lina.page.locator('[data-module="library"][data-state="not-enabled"]' if RELEASE4
+                                             else '[data-module="knowledge"][data-state="no-permission"]').count() == 1
                     assert lina.page.locator('nav[aria-label="Main navigation"] a', has_text='Organisation').count() == 1
                     shot(lina, 'workspace-lina-structure-permission')
                     checks.append('R3-6. with organisation:read the structure card becomes "Ready to set up" with its next action and the '
@@ -834,6 +1095,8 @@ def qualify():
                     assert admin.page.locator('#workspace-selector option', has_text='BRS Platform Administration').count() == 1
                     shot(admin, 'platform-administration-desktop')
                     release3_platform(admin, owner, checks)
+                    if RELEASE4:
+                        release4(playwright, chrome, admin, platform_secret, owner, lina_secret, tom_secret, checks)
                     admin.close()
                     checks.append('R3-7. the platform administrator keeps the light BRS Platform Administration, sees no customer name '
                                   'and gets no customer workspace')
