@@ -5,6 +5,7 @@
 - Customer workspaces use the BRS dark identity (the approved sign-in palette, `#020618` canvas, blue `#51a2ff`/`#155dfc` accents). Platform administration keeps its approved light presentation. Onboarding screens are unchanged.
 - The organisation's own name is the workspace heading, the sidebar identity and the breadcrumb. It is read by the API inside the organisation's guarded data context (`bri.tenants.display_name`, row-level isolation), returned only on `GET /v1/me/workspaces` for a customer context, and validated strictly by the website. No database change.
 - Connection status replaces the technical text: green **Connected**, amber **Connecting** / **Temporarily unavailable** (rechecks automatically), red **Connection error** (non-transient failure, or three consecutive failures).
+- Customer-facing text names no internal releases or release numbers.
 - Development messages are gone ("Access denied for this development identity and scope", "Connected to API / FastAPI · PostgreSQL", "Authorization is enforced by FastAPI and PostgreSQL", "Identity provider Supabase Auth"). Request outcomes now read: no access / session ended / not available / temporarily unavailable.
 - Module cards are permission-aware. A module's data is requested **only** when the account holds its read permission, so no denial is provoked to render a card. Opening a module page directly is still refused by the API (verified: 403, shown as "No access").
 

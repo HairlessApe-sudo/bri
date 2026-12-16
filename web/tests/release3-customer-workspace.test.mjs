@@ -58,9 +58,10 @@ test('explanations are meaningful and expose no internal authorisation or techno
   const all = Object.values(MODULE_STATES).flatMap((state) => visibleModules().flatMap((m) => [true, false].map((administrator) => stateExplanation(m, state, { administrator }))));
   const text = all.join(' ') + ' ' + [401, 403, 404, 500, 503, 418].map(errorMessageForStatus).join(' ');
   assert.doesNotMatch(text, /development|identity and scope|tenant|grant|permission:|organisation:read|knowledge:read|FastAPI|PostgreSQL|Supabase|API|HTTP|RLS|role_|scope/i);
-  assert.match(stateExplanation(byId.organisation, MODULE_STATES.NO_PERMISSION, { administrator: true }), /user and role management/);
+  assert.match(stateExplanation(byId.organisation, MODULE_STATES.NO_PERMISSION, { administrator: true }), /Contact Black Raven Studios support/);
   assert.match(stateExplanation(byId.organisation, MODULE_STATES.NO_PERMISSION, { administrator: false }), /administrators/);
-  assert.match(stateExplanation(byId.knowledge, MODULE_STATES.EMPTY), /knowledge library/);
+  assert.match(stateExplanation(byId.knowledge, MODULE_STATES.EMPTY), /Approved knowledge/);
+  assert.doesNotMatch(text + customerModules.map((m) => [m.title, m.summary, m.noPermission, m.empty?.title, m.empty?.next].join(' ')).join(' '), /release|\bR\d/i, 'no internal release references');
 });
 
 test('connection status maps to green, amber and red without backend names', () => {

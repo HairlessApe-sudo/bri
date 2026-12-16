@@ -28,6 +28,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import shutil
 import socket
 import ssl
@@ -416,7 +417,8 @@ def release3_workspace(person, checks, label):
     cards = {c.get_attribute('data-module'): c.get_attribute('data-state') for c in page.locator('.module-card').all()}
     assert cards == {'organisation': 'no-permission', 'knowledge': 'no-permission', 'account': 'available'}, cards
     assert page.locator('[data-module="organisation"]').inner_text().count('Not assigned') == 1
-    assert 'user and role management' in page.locator('[data-module="organisation"]').inner_text()
+    assert 'Contact Black Raven Studios support' in page.locator('[data-module="organisation"]').inner_text()
+    assert not re.search(r'release|\bR\d', body, re.I), 'customer text references internal releases'
     assert page.get_by_text('Decision support', exact=False).count() == 0 and page.get_by_text('Decision Support').count() == 0
     nav = [a.inner_text().strip() for a in page.locator('nav[aria-label="Main navigation"] a').all()]
     assert len(nav) == 2 and 'Overview' in nav[0] and 'My Account' in nav[1], nav
@@ -640,7 +642,7 @@ def qualify():
                     people['lina'] = lina
                     card = lina.page.locator('[data-module="organisation"][data-state="empty"]')
                     card.wait_for(timeout=30000)
-                    assert 'Ready to set up' in card.inner_text() and 'structure has not been set up yet' in card.inner_text(), card.inner_text()
+                    assert 'Ready to set up' in card.inner_text() and 'structure has not been set up yet' in card.inner_text() and 'release' not in card.inner_text().lower(), card.inner_text()
                     assert card.get_by_role('link').count() == 1
                     assert ('GET', '/api/bri/v1/organizations/structure') in lina.requests
                     assert ('GET', '/api/bri/v1/knowledge') not in lina.requests

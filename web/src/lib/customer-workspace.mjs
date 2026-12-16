@@ -24,12 +24,12 @@ export const customerModules = Object.freeze([
   { id: 'organisation', title: 'Organisation structure', icon: 'structure', href: '/organization', released: true,
     permission: 'organisation:read', source: '/api/bri/v1/organizations/structure',
     summary: 'Departments, teams and how they relate.',
-    empty: { title: 'Your structure has not been set up yet', next: 'Setting up departments and teams arrives with the organisation structure release.' },
+    empty: { title: 'Your structure has not been set up yet', next: 'Departments and teams will be set up here by your organisation\u2019s administrators.' },
     noPermission: 'Viewing the organisation structure has not been assigned to your account.' },
   { id: 'knowledge', title: 'Knowledge library', icon: 'library', href: '/knowledge', released: true,
     permission: 'knowledge:read', source: '/api/bri/v1/knowledge',
     summary: 'Approved organisational knowledge with its sources.',
-    empty: { title: 'No approved knowledge yet', next: 'Adding and approving knowledge arrives with the knowledge library releases.' },
+    empty: { title: 'No approved knowledge yet', next: 'Approved knowledge will appear here once it has been added and approved.' },
     noPermission: 'Viewing the knowledge library has not been assigned to your account.' },
   { id: 'decision-support', title: 'Decision support', icon: 'insight', href: '/intelligence', released: false,
     permission: 'ai_question:ask', source: null, summary: '', empty: null, noPermission: '' },
@@ -88,7 +88,7 @@ export function stateExplanation(module, state, { administrator = false } = {}) 
       return 'This module is not enabled for your organisation. Contact Black Raven Studios to discuss enabling it.';
     case MODULE_STATES.NO_PERMISSION:
       return administrator
-        ? `${module.noPermission} Assigning access to users arrives with the user and role management release.`
+        ? `${module.noPermission} Assigning access to this module is not yet available to administrators. Contact Black Raven Studios support if you need it.`
         : `${module.noPermission} Ask one of your organisation's administrators if you need it.`;
     case MODULE_STATES.UNAVAILABLE:
       return 'This information cannot be loaded right now. Try again in a moment.';
