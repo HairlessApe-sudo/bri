@@ -4,7 +4,16 @@ DECLARE f record; name text; t text; definition text;
  api_functions text[] := ARRAY[
   'bri.set_customer_module(text,uuid,uuid,text,timestamp with time zone,text,boolean,uuid)',
   'bri.read_customer_modules(uuid,uuid,text,text)',
-  'bri.request_admin_change(text,uuid,uuid,text,timestamp with time zone,text,uuid,text,jsonb,uuid)',
+  'bri.request_admin_change(text,uuid,uuid,text,timestamp with time zone,text,uuid,text,jsonb,uuid,uuid)',
+  'bri.create_admin_batch(text,uuid,uuid,text,timestamp with time zone,text,uuid)',
+  'bri.submit_admin_batch(text,uuid,uuid,text,timestamp with time zone,uuid,uuid)',
+  'bri.withdraw_admin_batch(text,uuid,uuid,text,timestamp with time zone,uuid,uuid)',
+  'bri.decide_admin_changes(text,uuid,uuid,text,timestamp with time zone,uuid[],uuid)',
+  'bri.read_admin_batches(text,uuid,uuid,text)',
+  'bri.set_customer_setup_mode(text,uuid,uuid,text,timestamp with time zone,boolean,uuid)',
+  'bri.read_customer_setup_mode(uuid,uuid,text,text)',
+  'bri.read_customer_setup(text,uuid,uuid,text)',
+  'bri.end_customer_setup(text,uuid,uuid,text,timestamp with time zone,uuid)',
   'bri.decide_admin_change(text,uuid,uuid,text,timestamp with time zone,uuid,boolean,text,uuid)',
   'bri.admin_change_account(text,uuid,uuid,text,timestamp with time zone,uuid,uuid)',
   'bri.complete_admin_change(text,uuid,uuid,text,timestamp with time zone,uuid,uuid,boolean,text,uuid)',
@@ -22,7 +31,11 @@ DECLARE f record; name text; t text; definition text;
   'bri.customer_admin_writer(text,uuid,uuid,text,timestamp with time zone,uuid)'];
  owner_only text[] := ARRAY[
   'bri.customer_eligible_admins(text)', 'bri.customer_role_state(text,text)', 'bri.customer_unit_state(text,text)',
-  'bri.admin_change_state(text,text,uuid,text,jsonb)', 'bri.admin_change_recheck(text,bri.admin_change_requests)',
+  'bri.admin_change_state(text,text,uuid,text,jsonb,jsonb)', 'bri.admin_change_recheck(text,bri.admin_change_requests)',
+  'bri.customer_setup_active(text)', 'bri.customer_admin_setup_actor(text,uuid,uuid,text,timestamp with time zone)',
+  'bri.setup_mode_permits(text)', 'bri.actor_covers(text,uuid,text)', 'bri.admin_change_escalates(text,uuid,text,uuid,text,jsonb)',
+  'bri.customer_admin_request_actor(text,uuid,uuid,text,timestamp with time zone,uuid)', 'bri.admin_batch_planned(text,uuid)',
+  'bri.admin_batch_dependencies(text,uuid,text,text,jsonb)',
   'bri.admin_change_event(text,uuid,uuid,text,uuid)', 'bri.admin_change_apply(text,bri.admin_change_requests,uuid,uuid)',
   'bri.admin_change_housekeeping(text)'];
 BEGIN
@@ -64,7 +77,36 @@ BEGIN
   OR position('customer_admin_writer' IN definition)=0 THEN
     RAISE EXCEPTION '0013 readback: approval decision deviates';
   END IF;
-  definition := pg_get_functiondef('bri.admin_change_state(text,text,uuid,text,jsonb)'::regprocedure);
+  -- Organisation Setup Mode: waiver only for permitted, non-escalating changes by an eligible administrator; the 60-minute
+  -- window only for such changes; at most one activation, ending 90 days after customer creation, never extended.
+  definition := pg_get_functiondef('bri.request_admin_change(text,uuid,uuid,text,timestamptz,text,uuid,text,jsonb,uuid,uuid)'::regprocedure);
+  IF position('setup_mode_permits(kind)' IN definition)=0 OR position('NOT bri.admin_change_escalates' IN definition)=0
+  OR position('governance_eligible' IN definition)=0 OR position('IF long_window AND NOT waive THEN' IN definition)=0
+  OR position('batch IS NULL AND bri.customer_setup_active' IN definition)=0 THEN
+    RAISE EXCEPTION '0013 readback: setup mode waiver deviates';
+  END IF;
+  definition := pg_get_functiondef('bri.customer_admin_setup_actor(text,uuid,uuid,text,timestamptz)'::regprocedure);
+  IF position($w$totp>checked-interval '60 minutes'$w$ IN definition)=0 OR position('governance_eligible' IN definition)=0
+  OR position('customer_setup_active' IN definition)=0 OR position('client_activation' IN definition)=0
+  OR position('platform_superadmins' IN definition)=0 THEN
+    RAISE EXCEPTION '0013 readback: setup actor deviates';
+  END IF;
+  IF bri.setup_mode_permits('admin.appoint') OR bri.setup_mode_permits('admin.remove') OR bri.setup_mode_permits('admin.restore')
+  OR bri.setup_mode_permits('member.restore') OR NOT bri.setup_mode_permits('structure.create') THEN
+    RAISE EXCEPTION '0013 readback: setup mode permitted changes deviate';
+  END IF;
+  IF position($w$created + interval '90 days'$w$ IN pg_get_functiondef('bri.guard_customer_setup_mode()'::regprocedure))=0
+  OR NOT EXISTS (SELECT FROM pg_trigger WHERE tgrelid='bri.customer_setup_mode'::regclass AND tgname='customer_setup_mode_guard')
+  OR EXISTS (SELECT FROM pg_policy WHERE polrelid='bri.customer_setup_mode'::regclass AND polcmd IN ('d','*'))
+  OR position('customer_platform_authority' IN pg_get_functiondef('bri.set_customer_setup_mode(text,uuid,uuid,text,timestamptz,boolean,uuid)'::regprocedure))=0 THEN
+    RAISE EXCEPTION '0013 readback: setup mode safeguards deviate';
+  END IF;
+  definition := pg_get_functiondef('bri.decide_admin_changes(text,uuid,uuid,text,timestamptz,uuid[],uuid)'::regprocedure);
+  IF position('admin_change_recheck' IN definition)=0 OR position('governance_eligible' IN definition)=0
+  OR position('x.requested_by <> actor' IN definition)=0 OR position('EXCEPTION WHEN raise_exception' IN definition)=0 THEN
+    RAISE EXCEPTION '0013 readback: batch approval deviates';
+  END IF;
+  definition := pg_get_functiondef('bri.admin_change_state(text,text,uuid,text,jsonb,jsonb)'::regprocedure);
   IF position('customer_eligible_admins(t) - 1 < 2' IN definition)=0 OR position('customer_role_permissions()' IN definition)=0
   OR position('platform_superadmins' IN definition)=0 THEN
     RAISE EXCEPTION '0013 readback: change validation deviates';
@@ -87,7 +129,8 @@ BEGIN
     RAISE EXCEPTION '0013 readback: customer role permission allowlist deviates';
   END IF;
   -- Tenant-isolated tables: forced row-level security, no PUBLIC access, API roles limited to their grants.
-  FOREACH t IN ARRAY ARRAY['customer_modules','library_records','library_versions','library_events','admin_change_requests'] LOOP
+  FOREACH t IN ARRAY ARRAY['customer_modules','library_records','library_versions','library_events','admin_change_requests',
+                           'admin_change_batches','customer_setup_mode'] LOOP
     IF NOT EXISTS (SELECT FROM pg_class c WHERE c.oid = ('bri.' || t)::regclass AND c.relrowsecurity AND c.relforcerowsecurity
                    AND pg_get_userbyid(c.relowner) = 'bri_migrator')
     OR has_table_privilege('public', 'bri.' || t, 'SELECT') OR has_table_privilege('bri_app', 'bri.' || t, 'DELETE')
@@ -95,7 +138,7 @@ BEGIN
       RAISE EXCEPTION '0013 readback: table % deviates', t;
     END IF;
   END LOOP;
-  IF has_table_privilege('bri_app', 'bri.admin_change_requests', 'SELECT')
+  IF has_table_privilege('bri_app', 'bri.admin_change_requests', 'SELECT') OR has_table_privilege('bri_app', 'bri.customer_setup_mode', 'SELECT')
   OR has_table_privilege('bri_app', 'bri.customer_modules', 'INSERT') OR has_table_privilege('bri_app', 'bri.customer_modules', 'UPDATE')
   OR has_table_privilege('bri_app', 'bri.library_versions', 'UPDATE') OR has_table_privilege('bri_app', 'bri.library_events', 'UPDATE')
   OR NOT has_table_privilege('bri_app', 'bri.library_records', 'UPDATE') THEN

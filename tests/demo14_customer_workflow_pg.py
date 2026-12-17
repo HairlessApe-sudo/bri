@@ -768,6 +768,157 @@ def qualify():
             assert {n['name'] for n in client.get('/v1/customer-admin/structure', headers=AUTH).json()['nodes']} >= {'Finance'}
             checks.append('R4-3. organisation structure through approval: departments and teams added, cycles refused, units in use and the root protected')
 
+            # R4-7. Batches: prepared as drafts, submitted together, decided individually or several at once; dependent
+            # changes are applied together in a safe order, or not at all.
+            as_admin(ada)
+            batch = client.post('/v1/customer-admin/batches', headers=AUTH, json={'title': 'Legal set-up'}).json()['batch_id']
+            inb = f'?batch={batch}'
+            legal = ask('POST', '/v1/customer-admin/structure' + inb, {'name': 'Legal', 'node_type': 'department', 'parent_node_id': root})
+            drafts = approvals()
+            assert drafts[legal]['status'] == 'draft' and drafts[legal]['batch_title'] == 'Legal set-up'
+            legal_unit = drafts[legal]['target']
+            contracts = ask('POST', '/v1/customer-admin/structure' + inb, {'name': 'Contracts', 'node_type': 'team', 'parent_node_id': legal_unit})
+            readers = ask('POST', '/v1/customer-admin/roles' + inb, {'name': 'Legal readers', 'permissions': ['knowledge:read']})
+            readers_role = approvals()[readers]['target']
+            give = ask('POST', '/v1/customer-admin/assignments' + inb, {'principal_id': mia_principal, 'role_id': readers_role, 'scope_node_id': legal_unit, 'assign': True})
+            facilities = ask('POST', '/v1/customer-admin/structure' + inb, {'name': 'Facilities', 'node_type': 'department', 'parent_node_id': root})
+            deps = approvals()
+            assert sorted(deps[give]['depends_on']) == sorted([legal, readers]) and deps[contracts]['depends_on'] == [legal], (deps[give]['depends_on'], deps[contracts]['depends_on'], legal, readers)
+            assert client.post('/v1/customer-admin/roles' + inb, headers=AUTH, json={'name': 'Bad', 'permissions': ['platform:tenant:manage']}).status_code == 422
+            assert client.put(f'/v1/customer-admin/roles/{readers_role}' + inb, headers=AUTH, json={'name': 'Legal readers', 'permissions': ['knowledge:read']}).status_code == 409
+            assert owner.execute("SELECT count(*) FROM bri.org_nodes WHERE tenant_id=%s AND display_name='Legal'", (T,)).fetchone()[0] == 0
+            as_admin(cy)
+            assert legal not in approvals() and client.get('/v1/customer-admin/approvals/summary', headers=AUTH).json()['awaiting'] == 0  # drafts are private
+            as_admin(ada)
+            r = client.post(f'/v1/customer-admin/batches/{batch}/submit', headers=AUTH)
+            assert r.status_code == 200 and r.json()['changes'] == 5, r.text
+            as_admin(cy)
+            listed = approvals()
+            assert all(listed[x]['status'] == 'pending' and listed[x]['batch_title'] == 'Legal set-up' for x in (legal, contracts, readers, give, facilities))
+            assert decide(facilities, False, 'Facilities is managed by the landlord.').json()['status'] == 'rejected'
+            only_dependent = client.post('/v1/customer-admin/approvals/approve', headers=AUTH, json={'request_ids': [give]}).json()['results']
+            assert only_dependent == [{'request_id': give, 'status': 'pending', 'outcome': 'Select this together with the change it depends on. Nothing was decided.',
+                                       'kind': 'role.assign'}], only_dependent
+            mine = client.post('/v1/customer-admin/approvals/approve', headers=AUTH, json={'request_ids': [give, contracts, readers, legal]}).json()['results']
+            assert {x['request_id']: x['status'] for x in mine} == {give: 'completed', contracts: 'completed', readers: 'completed', legal: 'completed'}, mine
+            assert owner.execute("SELECT count(*) FROM bri.auth_role_assignments WHERE tenant_id=%s AND role_id=%s AND scope_node_id=%s AND status='active'",
+                                 (T, readers_role, legal_unit)).fetchone()[0] == 1
+            # Atomic group: the user is suspended after submission, so the assignment fails and its unit and role stay unapplied too.
+            as_admin(ada)
+            batch2 = client.post('/v1/customer-admin/batches', headers=AUTH, json={'title': 'Archive'}).json()['batch_id']
+            archive = ask('POST', f'/v1/customer-admin/structure?batch={batch2}', {'name': 'Archive', 'node_type': 'department', 'parent_node_id': root})
+            archive_unit = approvals()[archive]['target']
+            archivists = ask('POST', f'/v1/customer-admin/roles?batch={batch2}', {'name': 'Archivists', 'permissions': ['knowledge:read']})
+            archivists_role = approvals()[archivists]['target']
+            archive_give = ask('POST', f'/v1/customer-admin/assignments?batch={batch2}', {'principal_id': mia_principal, 'role_id': archivists_role, 'scope_node_id': archive_unit, 'assign': True})
+            assert client.post(f'/v1/customer-admin/batches/{batch2}/submit', headers=AUTH).status_code == 200
+            assert client.post(f'/v1/customer-admin/members/{mia_principal}/suspension', headers=AUTH).status_code == 200
+            as_admin(cy)
+            results = {x['request_id']: x for x in client.post('/v1/customer-admin/approvals/approve', headers=AUTH,
+                                                                json={'request_ids': [archive, archivists, archive_give]}).json()['results']}
+            assert {k: v['status'] for k, v in results.items()} == {archive: 'failed', archivists: 'failed', archive_give: 'failed'}, results
+            assert 'person, role or unit is not available' in results[archive_give]['outcome'] and 'group was left unchanged' in results[archive]['outcome']
+            assert owner.execute("SELECT count(*) FROM bri.org_nodes WHERE tenant_id=%s AND node_id=%s", (T, archive_unit)).fetchone()[0] == 0
+            assert owner.execute("SELECT count(*) FROM bri.app_roles WHERE tenant_id=%s AND role_id=%s", (T, archivists_role)).fetchone()[0] == 0
+            as_admin(ada)
+            back = ask('POST', f'/v1/customer-admin/people/{mia_principal}/restore', {'administrator': False})
+            as_admin(cy)
+            assert decide(back).json()['status'] == 'completed'
+            as_admin(ada)
+            trail = [e['type'] for e in reversed(client.get('/v1/customer-admin/audit', headers=AUTH).json()['events']) if e['request_id'] == give]
+            assert trail == ['tenant.change.requested', 'tenant.change.approved', 'tenant.role.assigned', 'tenant.change.completed'], trail
+            checks.append('R4-7. batches: changes prepared as private drafts (dependencies recorded, conflicts and escalation refused), '
+                          'submitted together; the approver rejects one, cannot apply a dependent change without its '
+                          'prerequisites, and approves the rest in one action in a safe order; when one change of a dependent '
+                          'group fails at execution none of the group is applied; every change keeps its own history')
+
+            # R4-8. Organisation Setup Mode.
+            verifier.identity = platform_identity
+            stale(30)
+            state = client.get(f'/v1/platform/customers/{T}/setup-mode', headers=AUTH).json()
+            created = owner.execute("SELECT created_at FROM bri.tenants WHERE tenant_id=%s", (T,)).fetchone()[0]
+            assert state['active'] is False and state['can_enable'] is True, state
+            on = client.put(f'/v1/platform/customers/{T}/setup-mode', headers=AUTH, json={'enabled': True})
+            assert on.status_code == 200 and on.json()['active'] is True, on.text
+            from datetime import datetime as _dt, timedelta as _td
+            assert _dt.fromisoformat(on.json()['expires_at']) == created + _td(days=90)
+            again = client.put(f'/v1/platform/customers/{T}/setup-mode', headers=AUTH, json={'enabled': True})
+            assert again.status_code == 409 and 'cannot be restarted' in again.json()['detail']
+            assert client.get('/v1/customer-admin/people', headers=AUTH).status_code == 403   # no customer access for BRS
+            for sql in ("UPDATE bri.customer_setup_mode SET expires_at=expires_at+interval '1 day' WHERE tenant_id=%s",):
+                try:
+                    with owner.transaction():
+                        owner.execute(sql, (T,))
+                    raise AssertionError('setup mode extended')
+                except psycopg.errors.InsufficientPrivilege:
+                    pass
+            def aged_admin(who, minutes=40):
+                """A sign-in (password, then authenticator) and BRI session that happened `minutes` ago."""
+                as_admin(who)
+                pid = owner.execute("SELECT principal_id FROM bri.auth_identity_links WHERE auth_user_id=%s", (who,)).fetchone()[0]
+                with owner.transaction():
+                    owner.execute("UPDATE bri.auth_sessions SET started_at=started_at-make_interval(mins=>%s+1) WHERE principal_id=%s AND revoked_at IS NULL", (minutes, pid))
+                    owner.execute("UPDATE bri.session_guards SET primary_after=primary_after-make_interval(mins=>%s+1), "
+                                  "latest_provider_change=latest_provider_change-make_interval(mins=>%s+1) WHERE principal_id=%s", (minutes, minutes, pid))
+                for evidence in ('primary_authenticated_at', 'totp_authenticated_at'):
+                    object.__setattr__(verifier.identity, evidence, int(time.time()) - minutes * 60)
+
+            # A sign-in (password, then authenticator) 40 minutes ago: enough in setup mode for permitted changes only.
+            aged_admin(ada)
+            unit = ask('POST', '/v1/customer-admin/structure', {'name': 'Projects', 'node_type': 'department', 'parent_node_id': root}, expect=200)
+            assert unit['status'] == 'completed' and unit['setup_mode'] is True, unit
+            role = ask('POST', '/v1/customer-admin/roles', {'name': 'Project readers', 'permissions': ['knowledge:read']}, expect=200)
+            project_role = approvals()[role['request_id']]['target']
+            ask('POST', '/v1/customer-admin/assignments', {'principal_id': mia_principal, 'role_id': project_role, 'scope_node_id': root, 'assign': True}, expect=200)
+            sam = ask('POST', '/v1/customer-admin/members', {'email': 'sam@example.invalid', 'first_name': 'Sam', 'last_name': 'Setup', 'method': 'temporary_password'}, expect=200)
+            assert sam['status'] == 'completed' and len(sam['temporary_password']) >= 16, sam
+            # Still a second administrator: administrators, restoration, own access, widening a role one holds.
+            refused = client.post(f'/v1/customer-admin/people/{mia_principal}/administrator', headers=AUTH, json={'appoint': True})
+            assert refused.status_code == 403 and 'within the last 15 minutes' in refused.json()['detail'], refused.text
+            for path, body in ((f'/v1/customer-admin/people/{mia_principal}/administrator', {'appoint': True}),
+                               ('/v1/customer-admin/assignments', {'principal_id': ada_p, 'role_id': project_role, 'scope_node_id': root, 'assign': True})):
+                assert client.post(path, headers=AUTH, json=body).status_code == 403  # 40 minutes: not enough for these
+            as_admin(ada)
+            appoint_mia = ask('POST', f'/v1/customer-admin/people/{mia_principal}/administrator', {'appoint': True})
+            own = ask('POST', '/v1/customer-admin/assignments', {'principal_id': ada_p, 'role_id': project_role, 'scope_node_id': root, 'assign': True})
+            widen = ask('PUT', f'/v1/customer-admin/roles/{reviewers}', {'name': 'Reviewers', 'permissions': ['ai_question:ask', 'knowledge:publish', 'knowledge:read', 'knowledge:review']})
+            assert all(approvals()[x]['status'] == 'pending' for x in (appoint_mia, own, widen))
+            for x in (appoint_mia, own, widen):
+                assert client.post(f'/v1/customer-admin/approvals/{x}/withdraw', headers=AUTH).status_code == 200
+            kinds = [e['type'] for e in client.get('/v1/customer-admin/audit', headers=AUTH).json()['events']]
+            assert kinds.count('tenant.change.setup_applied') == 4 and 'platform.customer.setup_mode_enabled' in kinds
+            assert client.get('/v1/customer-admin/setup', headers=AUTH).json()['active'] is True
+            assert client.post('/v1/customer-admin/setup/end', headers=AUTH).json()['active'] is False  # ended early
+            aged_admin(ada)
+            assert client.post('/v1/customer-admin/structure', headers=AUTH, json={'name': 'Late', 'node_type': 'team', 'parent_node_id': root}).status_code == 403
+            verifier.identity = platform_identity
+            stale(30)
+            assert client.put(f'/v1/platform/customers/{T}/setup-mode', headers=AUTH, json={'enabled': True}).status_code == 409
+            state = client.get(f'/v1/platform/customers/{T}/setup-mode', headers=AUTH).json()
+            assert state['active'] is False and state['ended_at'] and state['can_enable'] is False
+            checks.append('R4-8. Organisation Setup Mode: enabled once by BRS, ending 90 days after the customer was created, never '
+                          'extended or restarted, ended early; while active an eligible administrator applies structure, users, '
+                          'roles and assignments at once with a 60-minute authenticator window, while administrator changes, '
+                          'own access and widening a held role still need a second administrator (15-minute window); fully audited; '
+                          'no BRS access to customer administration')
+
+            # R4-9. Mandatory password replacement: a temporary password never opens a BRI session.
+            sam_account = owner.execute("SELECT id FROM auth.users WHERE email='sam@example.invalid'").fetchone()[0]
+            time.sleep(1.1)
+            sign_in(verifier, sam_account)  # password and authenticator, but still the temporary password
+            object.__setattr__(verifier.identity, 'password_change_required', owner.execute(
+                "SELECT raw_app_meta_data->>'bri_password_change_required' FROM auth.users WHERE id=%s", (sam_account,)).fetchone()[0] == 'true')
+            r = client.post('/v1/auth/session', headers=AUTH)
+            assert r.status_code == 403 and r.headers.get('x-bri-auth-outcome') == 'password-change-required', (r.status_code, r.text)
+            assert client.post('/v1/account/initial-password', headers=AUTH, json={'password': 'Sam-own-Password-2026'}).status_code == 204
+            time.sleep(1.1)
+            sign_in(verifier, sam_account)
+            object.__setattr__(verifier.identity, 'password_change_required', owner.execute(
+                "SELECT raw_app_meta_data->>'bri_password_change_required' FROM auth.users WHERE id=%s", (sam_account,)).fetchone()[0] == 'true')
+            assert client.post('/v1/auth/session', headers=AUTH).status_code == 201
+            checks.append('R4-9. a user with a temporary password and an authenticator is refused a BRI session until they have chosen '
+                          'their own password (the restricted account setup remains available); afterwards the session starts')
+
             mia = owner.execute("SELECT id FROM auth.users WHERE email='mia@example.invalid'").fetchone()[0]
             sign_in(verifier, mia)
             r = client.post('/v1/account/initial-password', headers=AUTH, json={'password': 'Mia-own-Password-2026'})

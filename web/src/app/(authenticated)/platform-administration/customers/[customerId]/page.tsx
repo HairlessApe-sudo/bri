@@ -11,6 +11,7 @@ import { readPlatformCustomers, requireNavigationContext } from '@/lib/navigatio
 import { platformAuditEnabled } from '@/lib/platform-customers';
 import { lifecycleEnabled, preparationEnabled } from '@/lib/customer-admin-client.mjs';
 import { CustomerModulesPanel } from '@/components/customer-modules-panel';
+import { CustomerSetupModePanel } from '@/components/customer-setup-mode-panel';
 import { featureEnabled } from '@/lib/workspace-features.mjs';
 export const dynamic = 'force-dynamic';
 
@@ -53,6 +54,7 @@ export default async function CustomerDetailPage({ params }: { params: Promise<{
     </section>
 
     {featureEnabled('modules') && <CustomerModulesPanel tenantId={customer.tenantId} customerName={customer.name} freshness={onboarding ? PLATFORM_FRESHNESS_SECONDS : undefined} />}
+    {featureEnabled('administration') && <CustomerSetupModePanel tenantId={customer.tenantId} customerName={customer.name} freshness={onboarding ? PLATFORM_FRESHNESS_SECONDS : undefined} />}
 
     {!activated && <section className="content-panel" id="onboarding" aria-labelledby="onboarding-title">
       <div className="panel-toolbar"><div><p className="section-kicker">ONBOARDING</p><h2 id="onboarding-title">Onboarding status</h2></div></div>

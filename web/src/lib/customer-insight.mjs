@@ -46,6 +46,8 @@ export const AUDIT_FILTERS = Object.freeze([
   ['platform.client_admin.onboarding_sent', 'Onboarding instructions sent'],
   ['platform.customer.module_enabled', 'Module enabled'],
   ['platform.customer.module_disabled', 'Module disabled'],
+  ['platform.customer.setup_mode_enabled', 'Organisation setup mode activated'],
+  ['platform.customer.setup_mode_ended', 'Organisation setup mode ended'],
 ]);
 
 export const AUDIT_OUTCOMES = Object.freeze([['', 'All outcomes'], ['success', 'Succeeded'], ['failure', 'Failed'], ['denied', 'Denied']]);

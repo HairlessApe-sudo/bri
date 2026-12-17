@@ -42,7 +42,7 @@ END $$;
 
 -- ---------------------------------------------------------------- audit vocabulary
 CREATE FUNCTION bri.workspace_audit_events() RETURNS text[] LANGUAGE sql IMMUTABLE AS $$
- SELECT ARRAY['platform.customer.module_enabled','platform.customer.module_disabled','tenant.member.added','tenant.member.suspended','tenant.member.restored','tenant.member.credentials_issued','tenant.role.saved','tenant.role.deleted','tenant.role.assigned','tenant.role.unassigned','tenant.change.requested','tenant.change.approved','tenant.change.rejected','tenant.change.withdrawn','tenant.change.completed','tenant.change.failed','tenant.structure.changed','tenant.client_admin.appointed','tenant.client_admin.removed','tenant.client_admin.restored']
+ SELECT ARRAY['platform.customer.module_enabled','platform.customer.module_disabled','tenant.member.added','tenant.member.suspended','tenant.member.restored','tenant.member.credentials_issued','tenant.role.saved','tenant.role.deleted','tenant.role.assigned','tenant.role.unassigned','tenant.change.requested','tenant.change.approved','tenant.change.rejected','tenant.change.withdrawn','tenant.change.completed','tenant.change.failed','tenant.structure.changed','tenant.client_admin.appointed','tenant.client_admin.removed','tenant.client_admin.restored','tenant.change.setup_applied','platform.customer.setup_mode_enabled','platform.customer.setup_mode_ended','tenant.setup_mode.ended']
 $$;
 DO $$
 DECLARE old_check text;
@@ -69,7 +69,7 @@ BEGIN
  definition := pg_get_functiondef('bri.read_platform_audit(uuid,uuid,text,text,uuid,text,text,timestamptz,timestamptz,timestamptz,uuid,integer)'::regprocedure);
  IF position('platform.customer.module_enabled' IN definition) = 0 THEN
    definition := replace(definition, '''platform.client_admin.onboarding_sent''];',
-     '''platform.client_admin.onboarding_sent'',''platform.customer.module_enabled'',''platform.customer.module_disabled''];');
+     '''platform.client_admin.onboarding_sent'',''platform.customer.module_enabled'',''platform.customer.module_disabled'',''platform.customer.setup_mode_enabled'',''platform.customer.setup_mode_ended''];');
    IF position('platform.customer.module_enabled' IN definition) = 0 THEN
      RAISE EXCEPTION 'Platform audit reader has an unexpected definition';
    END IF;
@@ -253,7 +253,11 @@ CREATE TABLE bri.admin_change_requests (
  requested_at timestamptz NOT NULL DEFAULT clock_timestamp(),
  expires_at timestamptz NOT NULL,
  status text NOT NULL DEFAULT 'pending'
-   CHECK (status IN ('pending','approved','rejected','withdrawn','expired','completed','failed')),
+   CHECK (status IN ('draft','pending','approved','rejected','withdrawn','expired','completed','failed')),
+ batch_id uuid,
+ depends_on uuid[] NOT NULL DEFAULT '{}',
+ submitted_at timestamptz,
+ approval_waived boolean NOT NULL DEFAULT false,      -- applied without a second approval in Organisation Setup Mode
  reviewed_by uuid REFERENCES bri.auth_principals(principal_id),
  decided_at timestamptz,
  rejection_reason text CHECK (rejection_reason IS NULL OR char_length(rejection_reason) BETWEEN 1 AND 500),
@@ -263,12 +267,17 @@ CREATE TABLE bri.admin_change_requests (
  PRIMARY KEY (tenant_id, request_id),
  CHECK (expires_at = requested_at + interval '7 days'),
  CHECK (reviewed_by IS NULL OR reviewed_by <> requested_by),          -- never approved by the requesting account
- CHECK (status NOT IN ('approved','rejected','completed') OR (reviewed_by IS NOT NULL AND decided_at IS NOT NULL)),
+ CHECK (status NOT IN ('approved','rejected','completed') OR (reviewed_by IS NOT NULL AND decided_at IS NOT NULL)
+        OR (approval_waived AND status IN ('approved','completed'))),
+ CHECK (NOT approval_waived OR (reviewed_by IS NULL AND batch_id IS NULL)),
+ CHECK ((status = 'draft') <= (batch_id IS NOT NULL AND submitted_at IS NULL)),
+ CHECK (cardinality(depends_on) = 0 OR batch_id IS NOT NULL),
  CHECK ((status = 'rejected') = (rejection_reason IS NOT NULL)),
  CHECK (status NOT IN ('completed','failed','expired','withdrawn') OR completed_at IS NOT NULL),
  CHECK (delivered_at IS NULL OR status = 'completed'));
 -- One open request per item: conflicting concurrent requests are refused.
-CREATE UNIQUE INDEX admin_change_one_open ON bri.admin_change_requests(tenant_id, conflict_key) WHERE status IN ('pending','approved');
+CREATE UNIQUE INDEX admin_change_one_open ON bri.admin_change_requests(tenant_id, conflict_key) WHERE status IN ('draft','pending','approved');
+CREATE INDEX admin_change_batch ON bri.admin_change_requests(tenant_id, batch_id) WHERE batch_id IS NOT NULL;
 CREATE INDEX admin_change_status ON bri.admin_change_requests(tenant_id, status, requested_at);
 ALTER TABLE bri.admin_change_requests ENABLE ROW LEVEL SECURITY;
 ALTER TABLE bri.admin_change_requests FORCE ROW LEVEL SECURITY;
@@ -276,7 +285,8 @@ REVOKE ALL ON bri.admin_change_requests FROM PUBLIC;
 CREATE POLICY admin_change_read ON bri.admin_change_requests FOR SELECT TO bri_migrator
  USING (session_user='bri_customer_admin_api');
 CREATE POLICY admin_change_insert ON bri.admin_change_requests FOR INSERT TO bri_migrator
- WITH CHECK (session_user='bri_customer_admin_api' AND status='pending' AND reviewed_by IS NULL);
+ WITH CHECK (session_user='bri_customer_admin_api' AND status IN ('draft','pending','approved','completed') AND reviewed_by IS NULL
+   AND (status = 'pending' OR (status = 'draft') = (batch_id IS NOT NULL)) AND (status IN ('draft','pending') OR approval_waived));
 CREATE POLICY admin_change_update ON bri.admin_change_requests FOR UPDATE TO bri_migrator
  USING (session_user='bri_customer_admin_api') WITH CHECK (session_user='bri_customer_admin_api');
 -- No DELETE policy: requests are kept as history.
@@ -285,12 +295,14 @@ CREATE POLICY admin_change_update ON bri.admin_change_requests FOR UPDATE TO bri
 CREATE FUNCTION bri.guard_admin_change() RETURNS trigger LANGUAGE plpgsql SET search_path=pg_catalog,pg_temp AS $$
 BEGIN
  IF (NEW.tenant_id,NEW.request_id,NEW.change_kind,NEW.target,NEW.conflict_key,NEW.proposed,NEW.current_state,
-     NEW.requested_by,NEW.requested_at,NEW.expires_at) IS DISTINCT FROM
+     NEW.requested_by,NEW.requested_at,NEW.expires_at,NEW.batch_id,NEW.depends_on,NEW.approval_waived) IS DISTINCT FROM
     (OLD.tenant_id,OLD.request_id,OLD.change_kind,OLD.target,OLD.conflict_key,OLD.proposed,OLD.current_state,
-     OLD.requested_by,OLD.requested_at,OLD.expires_at)
+     OLD.requested_by,OLD.requested_at,OLD.expires_at,OLD.batch_id,OLD.depends_on,OLD.approval_waived)
  OR (NEW.subject_principal_id IS DISTINCT FROM OLD.subject_principal_id
      AND NOT (OLD.subject_principal_id IS NULL AND OLD.change_kind='member.add' AND OLD.status='approved' AND NEW.status='completed'))
- OR NOT ((OLD.status='pending' AND NEW.status IN ('approved','rejected','withdrawn','expired','completed','failed'))
+ OR (NEW.submitted_at IS DISTINCT FROM OLD.submitted_at AND NOT (OLD.status='draft' AND NEW.status='pending' AND NEW.submitted_at IS NOT NULL))
+ OR NOT ((OLD.status='draft' AND NEW.status IN ('pending','withdrawn','expired'))
+      OR (OLD.status='pending' AND NEW.status IN ('approved','rejected','withdrawn','expired','completed','failed'))
       OR (OLD.status='approved' AND NEW.status IN ('completed','failed'))
       OR (OLD.status='completed' AND NEW.status='completed' AND OLD.delivered_at IS NULL AND NEW.delivered_at IS NOT NULL
           AND (NEW.reviewed_by,NEW.decided_at,NEW.outcome,NEW.completed_at) IS NOT DISTINCT FROM
@@ -319,8 +331,10 @@ $$;
 -- Validates a change against the organisation as it is now and returns the current configuration it depends on.
 -- Called when the change is requested and again when it is executed: a different result means the request is stale.
 -- The minimum of two eligible administrator accounts is checked here, so it applies at both moments.
-CREATE FUNCTION bri.admin_change_state(t text, kind text, subject uuid, target text, proposed jsonb) RETURNS jsonb
- LANGUAGE plpgsql STABLE SET search_path=pg_catalog,pg_temp AS $$
+-- planned: objects that earlier changes of the same draft batch create ('role:<id>' / 'unit:<id>' -> their proposed
+-- configuration). A dependent change is validated against them and then executed after them (bri.decide_admin_changes).
+CREATE FUNCTION bri.admin_change_state(t text, kind text, subject uuid, target text, proposed jsonb, planned jsonb DEFAULT NULL)
+ RETURNS jsonb LANGUAGE plpgsql STABLE SET search_path=pg_catalog,pg_temp AS $$
 DECLARE mtype text; mstatus text; role_state jsonb; unit_state jsonb; perms text[]; label text; account uuid;
  in_setup boolean; eligible boolean; assigned boolean; unit text; parent text;
 BEGIN
@@ -337,6 +351,7 @@ BEGIN
      RAISE EXCEPTION 'The role is not valid.' USING ERRCODE='22023';
    END IF;
    role_state := bri.customer_role_state(t, target);
+   IF role_state IS NULL AND kind IN ('role.assign','role.unassign') THEN role_state := planned->('role:'||target); END IF;
  END IF;
  CASE kind
  WHEN 'role.save' THEN
@@ -368,7 +383,7 @@ BEGIN
    OR proposed - 'scope_node_id' <> '{}'::jsonb THEN
      RAISE EXCEPTION 'The person, role or unit is not available.' USING ERRCODE='22023';
    END IF;
-   unit_state := bri.customer_unit_state(t, unit);
+   unit_state := coalesce(bri.customer_unit_state(t, unit), planned->('unit:'||unit));
    IF unit_state IS NULL THEN RAISE EXCEPTION 'The unit no longer exists.' USING ERRCODE='22023'; END IF;
    assigned := EXISTS (SELECT FROM bri.auth_role_assignments a WHERE a.tenant_id=t AND a.principal_id=subject
                        AND a.role_id=target AND a.scope_node_id=unit AND a.status='active');
@@ -437,7 +452,7 @@ BEGIN
    OR proposed - 'name' - 'node_type' - 'parent_node_id' <> '{}'::jsonb THEN
      RAISE EXCEPTION 'Give the unit a name and type.' USING ERRCODE='22023';
    END IF;
-   unit_state := bri.customer_unit_state(t, parent);
+   unit_state := coalesce(bri.customer_unit_state(t, parent), planned->('unit:'||parent));
    IF parent IS NULL OR unit_state IS NULL THEN RAISE EXCEPTION 'The parent unit no longer exists.' USING ERRCODE='22023'; END IF;
    RETURN jsonb_build_object('parent', unit_state);
  WHEN 'structure.update' THEN
@@ -493,6 +508,9 @@ BEGIN
                 WHERE m.tenant_id=t AND m.principal_id=r.requested_by AND m.membership_type='admin'
                   AND m.status='active' AND p.status='active' AND p.deletion_requested_at IS NULL) THEN
    RETURN 'The administrator who requested this no longer has administrative authority. Nothing was changed.';
+ END IF;
+ IF EXISTS (SELECT FROM bri.admin_change_requests d WHERE d.tenant_id=t AND d.request_id = ANY (r.depends_on) AND d.status <> 'completed') THEN
+   RETURN 'This change depends on another change in its batch that has not been applied. Approve them together. Nothing was changed.';
  END IF;
  BEGIN
    now_state := bri.admin_change_state(t, r.change_kind, r.subject_principal_id, r.target, r.proposed);
@@ -601,42 +619,486 @@ CREATE FUNCTION bri.admin_change_housekeeping(t text) RETURNS void
  LANGUAGE sql SET search_path=pg_catalog,pg_temp AS $$
  UPDATE bri.admin_change_requests r SET status='expired', completed_at=clock_timestamp(),
    outcome='Not decided within 7 days. Nothing was changed.'
- WHERE r.tenant_id=t AND r.status='pending' AND r.expires_at<=clock_timestamp();
+ WHERE r.tenant_id=t AND r.status IN ('draft','pending') AND r.expires_at<=clock_timestamp();
  UPDATE bri.admin_change_requests r SET status='failed', completed_at=clock_timestamp(),
    outcome='Approved but not completed in time. Nothing was changed; submit a new request.'
- WHERE r.tenant_id=t AND r.status='approved' AND r.decided_at<=clock_timestamp()-interval '10 minutes';
+ WHERE r.tenant_id=t AND r.status='approved' AND coalesce(r.decided_at, r.requested_at)<=clock_timestamp()-interval '10 minutes';
 $$;
 
-CREATE FUNCTION bri.request_admin_change(t text, uid uuid, sid uuid, issuer text, totp timestamptz,
- kind text, subject uuid, target text, proposed jsonb, correlation uuid) RETURNS uuid
+-- ------------------------------------------------ 2b. Organisation Setup Mode
+-- A temporary customer configuration state, not a role. Enabled by a BRS platform administrator with authority over
+-- the customer, once, within 90 days of the customer's creation; it ends at that 90-day mark at the latest and can be
+-- ended early (by BRS or by a customer administrator). It cannot be extended or restarted: one row per customer,
+-- whose dates never change. While active, an eligible customer administrator's permitted setup changes apply without
+-- a second approval and accept an authenticator verification within 60 minutes. It grants BRS no access to anything.
+CREATE TABLE bri.customer_setup_mode (
+ tenant_id text PRIMARY KEY REFERENCES bri.tenants(tenant_id),
+ enabled_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+ expires_at timestamptz NOT NULL,
+ enabled_by uuid NOT NULL REFERENCES bri.auth_principals(principal_id),
+ ended_at timestamptz,
+ ended_by uuid REFERENCES bri.auth_principals(principal_id),
+ CHECK (expires_at > enabled_at),
+ CHECK ((ended_at IS NULL) = (ended_by IS NULL)),
+ CHECK (ended_at IS NULL OR ended_at >= enabled_at));
+ALTER TABLE bri.customer_setup_mode ENABLE ROW LEVEL SECURITY;
+ALTER TABLE bri.customer_setup_mode FORCE ROW LEVEL SECURITY;
+REVOKE ALL ON bri.customer_setup_mode FROM PUBLIC;
+CREATE POLICY customer_setup_mode_read ON bri.customer_setup_mode FOR SELECT TO bri_migrator
+ USING (session_user='bri_customer_admin_api');
+CREATE POLICY customer_setup_mode_insert ON bri.customer_setup_mode FOR INSERT TO bri_migrator
+ WITH CHECK (session_user='bri_customer_admin_api' AND ended_at IS NULL);
+CREATE POLICY customer_setup_mode_end ON bri.customer_setup_mode FOR UPDATE TO bri_migrator
+ USING (session_user='bri_customer_admin_api' AND ended_at IS NULL)
+ WITH CHECK (session_user='bri_customer_admin_api' AND ended_at IS NOT NULL);
+-- No DELETE policy: an activation is never removed, so it cannot be restarted.
+
+CREATE FUNCTION bri.guard_customer_setup_mode() RETURNS trigger LANGUAGE plpgsql SET search_path=pg_catalog,pg_temp AS $$
+DECLARE created timestamptz;
+BEGIN
+ SELECT x.created_at INTO STRICT created FROM bri.tenants x WHERE x.tenant_id=NEW.tenant_id;
+ IF TG_OP = 'INSERT' THEN
+   IF NEW.expires_at <> created + interval '90 days' OR NEW.enabled_at >= NEW.expires_at THEN
+     RAISE EXCEPTION 'Organisation setup mode ends 90 days after the customer was created' USING ERRCODE='42501';
+   END IF;
+ ELSIF (NEW.tenant_id,NEW.enabled_at,NEW.expires_at,NEW.enabled_by) IS DISTINCT FROM (OLD.tenant_id,OLD.enabled_at,OLD.expires_at,OLD.enabled_by)
+    OR OLD.ended_at IS NOT NULL THEN
+   RAISE EXCEPTION 'Organisation setup mode cannot be extended or restarted' USING ERRCODE='42501';
+ END IF;
+ RETURN NEW;
+END $$;
+CREATE TRIGGER customer_setup_mode_guard BEFORE INSERT OR UPDATE ON bri.customer_setup_mode
+ FOR EACH ROW EXECUTE FUNCTION bri.guard_customer_setup_mode();
+
+CREATE FUNCTION bri.customer_setup_active(t text) RETURNS boolean
+ LANGUAGE sql STABLE SET search_path=pg_catalog,pg_temp AS $$
+ SELECT EXISTS (SELECT FROM bri.customer_setup_mode m WHERE m.tenant_id=t AND m.ended_at IS NULL
+                AND m.enabled_at <= clock_timestamp() AND clock_timestamp() < m.expires_at)
+$$;
+
+CREATE FUNCTION bri.set_customer_setup_mode(t text, uid uuid, sid uuid, issuer text, totp timestamptz,
+ turn_on boolean, correlation uuid)
+ RETURNS TABLE(active boolean, enabled_at timestamptz, expires_at timestamptz, ended_at timestamptz, available_until timestamptz)
  LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
 #variable_conflict use_column
-DECLARE actor uuid; state jsonb; created uuid; conflict text; now_ts timestamptz;
+DECLARE actor uuid; created timestamptz;
+BEGIN
+ IF session_user <> 'bri_customer_admin_api' OR t IS NULL OR turn_on IS NULL OR correlation IS NULL THEN
+   RAISE EXCEPTION 'Organisation setup mode change denied' USING ERRCODE='42501';
+ END IF;
+ PERFORM set_config('bri.auth_user_id',uid::text,true), set_config('bri.correlation_id',correlation::text,true);
+ actor := bri.customer_lifecycle_actor(uid, sid, issuer, totp);
+ IF NOT bri.customer_platform_authority(t,actor) THEN
+   RAISE EXCEPTION 'Organisation setup mode change denied' USING ERRCODE='42501';
+ END IF;
+ SELECT x.created_at INTO STRICT created FROM bri.tenants x WHERE x.tenant_id=t;
+ PERFORM 1 FROM bri.customer_setup_mode m WHERE m.tenant_id=t FOR UPDATE;
+ IF turn_on THEN
+   IF EXISTS (SELECT FROM bri.customer_setup_mode m WHERE m.tenant_id=t) THEN
+     RAISE EXCEPTION 'Organisation setup mode was already used for this customer and cannot be restarted.' USING ERRCODE='55000';
+   END IF;
+   IF clock_timestamp() >= created + interval '90 days' THEN
+     RAISE EXCEPTION 'Organisation setup mode is only available in the first 90 days after the customer was created.' USING ERRCODE='55000';
+   END IF;
+   INSERT INTO bri.customer_setup_mode(tenant_id,expires_at,enabled_by) VALUES (t, created + interval '90 days', actor);
+   PERFORM bri.admin_change_event(t, actor, NULL, 'platform.customer.setup_mode_enabled', correlation);
+ ELSE
+   UPDATE bri.customer_setup_mode m SET ended_at=clock_timestamp(), ended_by=actor
+   WHERE m.tenant_id=t AND m.ended_at IS NULL AND clock_timestamp() < m.expires_at;
+   IF NOT FOUND THEN RAISE EXCEPTION 'Organisation setup mode is not active.' USING ERRCODE='55000'; END IF;
+   PERFORM bri.admin_change_event(t, actor, NULL, 'platform.customer.setup_mode_ended', correlation);
+ END IF;
+ RETURN QUERY SELECT bri.customer_setup_active(t), m.enabled_at, m.expires_at, m.ended_at, created + interval '90 days'
+   FROM bri.customer_setup_mode m WHERE m.tenant_id=t;
+END $$;
+
+-- Platform view (BRS) and customer view of the same state.
+CREATE FUNCTION bri.read_customer_setup_mode(uid uuid, sid uuid, issuer text, t text)
+ RETURNS TABLE(active boolean, enabled_at timestamptz, expires_at timestamptz, ended_at timestamptz,
+               available_until timestamptz, can_enable boolean)
+ LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+#variable_conflict use_column
+DECLARE created timestamptz;
+BEGIN
+ IF NOT bri.platform_insight_session(uid,sid,issuer) THEN
+   RAISE EXCEPTION 'Organisation setup mode unavailable' USING ERRCODE='42501';
+ END IF;
+ SELECT x.created_at INTO created FROM bri.tenants x WHERE x.tenant_id=t;
+ IF created IS NULL THEN RAISE EXCEPTION 'Organisation setup mode unavailable' USING ERRCODE='42501'; END IF;
+ RETURN QUERY SELECT bri.customer_setup_active(t), m.enabled_at, m.expires_at, m.ended_at, created + interval '90 days',
+   m.tenant_id IS NULL AND clock_timestamp() < created + interval '90 days'
+ FROM (SELECT 1) one LEFT JOIN bri.customer_setup_mode m ON m.tenant_id=t;
+END $$;
+
+CREATE FUNCTION bri.read_customer_setup(t text, uid uuid, sid uuid, issuer text)
+ RETURNS TABLE(active boolean, enabled_at timestamptz, expires_at timestamptz, ended_at timestamptz)
+ LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+#variable_conflict use_column
+BEGIN
+ IF bri.customer_admin_reader(t, uid, sid, issuer) IS NULL THEN
+   RAISE EXCEPTION 'Customer administration denied' USING ERRCODE='42501';
+ END IF;
+ RETURN QUERY SELECT bri.customer_setup_active(t), m.enabled_at, m.expires_at, m.ended_at
+ FROM (SELECT 1) one LEFT JOIN bri.customer_setup_mode m ON m.tenant_id=t;
+END $$;
+
+-- A customer administrator may end setup mode early (never start or extend it).
+CREATE FUNCTION bri.end_customer_setup(t text, uid uuid, sid uuid, issuer text, totp timestamptz, correlation uuid) RETURNS void
+ LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+#variable_conflict use_column
+DECLARE actor uuid;
+BEGIN
+ actor := bri.customer_admin_writer(t, uid, sid, issuer, totp, correlation);
+ UPDATE bri.customer_setup_mode m SET ended_at=clock_timestamp(), ended_by=actor
+ WHERE m.tenant_id=t AND m.ended_at IS NULL AND clock_timestamp() < m.expires_at;
+ IF NOT FOUND THEN RAISE EXCEPTION 'Organisation setup mode is not active.' USING ERRCODE='55000'; END IF;
+ PERFORM bri.admin_change_event(t, actor, NULL, 'tenant.setup_mode.ended', correlation);
+END $$;
+
+-- The setup-mode actor: an active, confirmed and ELIGIBLE administrator of an activated customer whose setup mode is
+-- active, with a live session and an authenticator verification within 60 minutes that is newer than any credential
+-- change. Same checks as bri.customer_admin_actor (0008) apart from the window, plus eligibility and setup mode.
+CREATE FUNCTION bri.customer_admin_setup_actor(t text, uid uuid, sid uuid, issuer text, totp timestamptz)
+ RETURNS uuid LANGUAGE plpgsql SET search_path=pg_catalog,pg_temp AS $$
+DECLARE candidate uuid; actor uuid; checked timestamptz;
+BEGIN
+ IF NOT bri.customer_setup_active(t) OR NOT EXISTS (SELECT FROM bri.client_activation a WHERE a.tenant_id=t) THEN RETURN NULL; END IF;
+ SELECT i.principal_id INTO candidate FROM bri.auth_identity_links i
+ JOIN bri.auth_tenant_memberships m USING(principal_id)
+ WHERE i.auth_user_id=uid AND i.auth_issuer=issuer AND i.status='active' AND m.tenant_id=t
+   AND m.membership_type='admin' AND m.status='active';
+ IF candidate IS NULL THEN RETURN NULL; END IF;
+ PERFORM bri.lock_session_guard(candidate);
+ checked := clock_timestamp();
+ SELECT i.principal_id INTO actor FROM bri.auth_identity_links i
+ JOIN bri.auth_principals p USING(principal_id)
+ JOIN bri.auth_tenant_memberships m USING(principal_id)
+ JOIN bri.auth_sessions s USING(auth_user_id,principal_id)
+ WHERE i.principal_id=candidate AND i.auth_user_id=uid AND s.session_id=sid AND i.status='active' AND i.provider_type='native'
+   AND i.auth_issuer=issuer AND i.auth_subject=uid::text AND p.status='active' AND p.deletion_requested_at IS NULL
+   AND m.tenant_id=t AND m.membership_type='admin' AND m.status='active'
+   AND NOT EXISTS (SELECT FROM bri.platform_superadmins g WHERE g.principal_id=p.principal_id)
+   AND s.revoked_at IS NULL AND s.started_at<=checked AND checked<least(s.expires_at,s.started_at+interval '8 hours')
+   AND totp>checked-interval '60 minutes' AND totp<=checked
+   AND NOT EXISTS (SELECT FROM bri.session_guards g WHERE g.principal_id=p.principal_id
+                   AND (totp<=g.latest_provider_change OR totp<=g.primary_after))
+   AND NOT EXISTS(SELECT FROM bri.credential_operations c WHERE c.principal_id=p.principal_id AND c.confirmed_at IS NULL)
+   AND EXISTS(SELECT FROM bri.provider_event_source e WHERE e.issuer=i.auth_issuer)
+   AND EXISTS(SELECT FROM bri.governance_eligible e WHERE e.tenant_id=t AND e.principal_id=p.principal_id);
+ RETURN actor;
+END $$;
+
+-- Changes setup mode may apply without a second approval. Never: administrators, restoration, governance.
+CREATE FUNCTION bri.setup_mode_permits(kind text) RETURNS boolean LANGUAGE sql IMMUTABLE SET search_path=pg_catalog,pg_temp AS $$
+ SELECT kind IN ('structure.create','structure.update','structure.delete','member.add','member.credentials',
+                 'role.save','role.delete','role.assign','role.unassign')
+$$;
+
+-- Does any active role of the administrator apply at this unit (assigned there or on a unit above it)?
+CREATE FUNCTION bri.actor_covers(t text, actor uuid, node text) RETURNS boolean
+ LANGUAGE sql STABLE SET search_path=pg_catalog,pg_temp AS $$
+ WITH RECURSIVE up(node_id, parent) AS (
+   SELECT n.node_id, n.parent_node_id FROM bri.org_nodes n WHERE n.tenant_id=t AND n.node_id=node
+   UNION SELECT n.node_id, n.parent_node_id FROM bri.org_nodes n JOIN up ON n.node_id=up.parent WHERE n.tenant_id=t)
+ SELECT EXISTS (SELECT FROM up JOIN bri.auth_role_assignments a ON a.scope_node_id=up.node_id
+                WHERE a.tenant_id=t AND a.principal_id=actor AND a.status='active')
+$$;
+
+-- Would the change give the acting administrator additional information access, directly or indirectly?
+CREATE FUNCTION bri.admin_change_escalates(t text, actor uuid, kind text, subject uuid, target text, proposed jsonb) RETURNS boolean
+ LANGUAGE plpgsql STABLE SET search_path=pg_catalog,pg_temp AS $$
+DECLARE old_parent text; new_parent text;
+BEGIN
+ IF kind = 'role.assign' THEN RETURN subject = actor; END IF;
+ IF kind = 'role.save' THEN
+   -- Widening a role the administrator holds grants them the added permissions.
+   RETURN EXISTS (SELECT FROM bri.auth_role_assignments a WHERE a.tenant_id=t AND a.principal_id=actor AND a.role_id=target AND a.status='active')
+      AND EXISTS (SELECT FROM jsonb_array_elements_text(proposed->'permissions') p(x)
+                  WHERE NOT EXISTS (SELECT FROM bri.role_permissions r WHERE r.tenant_id=t AND r.role_id=target AND r.permission=x));
+ END IF;
+ IF kind = 'structure.update' THEN
+   -- Moving a unit under a unit where the administrator holds a role extends that role over the moved unit.
+   SELECT n.parent_node_id INTO old_parent FROM bri.org_nodes n WHERE n.tenant_id=t AND n.node_id=target;
+   new_parent := proposed->>'parent_node_id';
+   IF new_parent IS NULL OR new_parent IS NOT DISTINCT FROM old_parent THEN RETURN false; END IF;
+   RETURN bri.actor_covers(t, actor, new_parent) AND NOT bri.actor_covers(t, actor, old_parent);
+ END IF;
+ RETURN false;
+END $$;
+
+-- Batches: an administrator prepares several changes as drafts in a batch, reviews them and submits them together.
+-- Drafts change nothing and are not visible to other administrators until submitted.
+CREATE TABLE bri.admin_change_batches (
+ tenant_id text NOT NULL REFERENCES bri.tenants(tenant_id),
+ batch_id uuid NOT NULL DEFAULT gen_random_uuid(),
+ title text NOT NULL CHECK (char_length(title) BETWEEN 1 AND 120),
+ created_by uuid NOT NULL REFERENCES bri.auth_principals(principal_id),
+ created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+ status text NOT NULL DEFAULT 'draft' CHECK (status IN ('draft','submitted','withdrawn')),
+ submitted_at timestamptz,
+ PRIMARY KEY (tenant_id, batch_id),
+ CHECK ((status = 'submitted') = (submitted_at IS NOT NULL)));
+ALTER TABLE bri.admin_change_batches ENABLE ROW LEVEL SECURITY;
+ALTER TABLE bri.admin_change_batches FORCE ROW LEVEL SECURITY;
+REVOKE ALL ON bri.admin_change_batches FROM PUBLIC;
+CREATE POLICY admin_change_batch_read ON bri.admin_change_batches FOR SELECT TO bri_migrator USING (session_user='bri_customer_admin_api');
+CREATE POLICY admin_change_batch_insert ON bri.admin_change_batches FOR INSERT TO bri_migrator
+ WITH CHECK (session_user='bri_customer_admin_api' AND status='draft');
+CREATE POLICY admin_change_batch_update ON bri.admin_change_batches FOR UPDATE TO bri_migrator
+ USING (session_user='bri_customer_admin_api' AND status='draft') WITH CHECK (session_user='bri_customer_admin_api' AND status<>'draft');
+ALTER TABLE bri.admin_change_requests ADD FOREIGN KEY (tenant_id, batch_id) REFERENCES bri.admin_change_batches(tenant_id, batch_id);
+
+-- The acting administrator for a request: the ordinary writer (TOTP within 15 minutes), or, only where setup mode
+-- applies, the setup actor (TOTP within 60 minutes). long_window tells the caller which one it is.
+CREATE FUNCTION bri.customer_admin_request_actor(t text, uid uuid, sid uuid, issuer text, totp timestamptz, correlation uuid,
+ OUT actor uuid, OUT long_window boolean) LANGUAGE plpgsql SET search_path=pg_catalog,pg_temp AS $$
+BEGIN
+ long_window := false;
+ IF totp IS NOT NULL AND totp > clock_timestamp()-interval '15 minutes' THEN
+   actor := bri.customer_admin_writer(t, uid, sid, issuer, totp, correlation);
+   RETURN;
+ END IF;
+ IF session_user <> 'bri_customer_admin_api' OR t IS NULL OR correlation IS NULL THEN
+   RAISE EXCEPTION 'Customer administration denied' USING ERRCODE='42501';
+ END IF;
+ PERFORM set_config('bri.auth_user_id',uid::text,true), set_config('bri.correlation_id',correlation::text,true);
+ actor := bri.customer_admin_setup_actor(t, uid, sid, issuer, totp);
+ IF actor IS NULL THEN RAISE EXCEPTION 'Customer administration denied' USING ERRCODE='42501'; END IF;
+ long_window := true;
+END $$;
+
+-- Objects created by the batch's drafts, and the drafts a new change depends on.
+CREATE FUNCTION bri.admin_batch_planned(t text, batch uuid) RETURNS jsonb
+ LANGUAGE sql STABLE SET search_path=pg_catalog,pg_temp AS $$
+ SELECT coalesce(jsonb_object_agg(CASE r.change_kind WHEN 'role.save' THEN 'role:' ELSE 'unit:' END || r.target, r.proposed), '{}'::jsonb)
+ FROM bri.admin_change_requests r
+ WHERE r.tenant_id=t AND r.batch_id=batch AND r.status='draft' AND r.change_kind IN ('role.save','structure.create')
+   AND (r.change_kind <> 'role.save' OR bri.customer_role_state(t, r.target) IS NULL)
+$$;
+CREATE FUNCTION bri.admin_batch_dependencies(t text, batch uuid, kind text, target text, proposed jsonb) RETURNS uuid[]
+ LANGUAGE sql STABLE SET search_path=pg_catalog,pg_temp AS $$
+ -- Positional parameters: the request table has columns named target and proposed.
+ SELECT coalesce(array_agg(r.request_id ORDER BY r.requested_at), '{}')
+ FROM bri.admin_change_requests r
+ WHERE r.tenant_id=$1 AND r.batch_id=$2 AND r.status='draft' AND (
+      ($3 IN ('role.assign','role.unassign') AND r.change_kind='role.save' AND r.target=$4
+         AND bri.customer_role_state($1, $4) IS NULL)
+   OR ($3 IN ('role.assign','role.unassign') AND r.change_kind='structure.create' AND r.target=$5->>'scope_node_id')
+   OR ($3 = 'structure.create' AND r.change_kind='structure.create' AND r.target=$5->>'parent_node_id'))
+$$;
+
+CREATE FUNCTION bri.create_admin_batch(t text, uid uuid, sid uuid, issuer text, totp timestamptz, title text, correlation uuid)
+ RETURNS uuid LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+#variable_conflict use_column
+DECLARE actor uuid; created uuid;
+BEGIN
+ IF title IS NULL OR char_length(btrim(title)) NOT BETWEEN 1 AND 120 OR title ~ '[[:cntrl:]]' THEN
+   RAISE EXCEPTION 'Give the batch a short name.' USING ERRCODE='22023';
+ END IF;
+ actor := bri.customer_admin_writer(t, uid, sid, issuer, totp, correlation);
+ INSERT INTO bri.admin_change_batches(tenant_id,title,created_by) VALUES (t, btrim(title), actor) RETURNING batch_id INTO created;
+ RETURN created;
+END $$;
+
+CREATE FUNCTION bri.request_admin_change(t text, uid uuid, sid uuid, issuer text, totp timestamptz,
+ kind text, subject uuid, target text, proposed jsonb, batch uuid, correlation uuid)
+ RETURNS TABLE(request_id uuid, status text)
+ LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+#variable_conflict use_column
+DECLARE actor uuid; long_window boolean; state jsonb; created uuid; conflict text; now_ts timestamptz; waive boolean;
+ initial text; deps uuid[] := '{}'; planned jsonb; r bri.admin_change_requests;
 BEGIN
  IF kind IS NULL OR target IS NULL OR proposed IS NULL OR jsonb_typeof(proposed) <> 'object' THEN
    RAISE EXCEPTION 'The request is not valid.' USING ERRCODE='22023';
  END IF;
- actor := bri.customer_admin_writer(t, uid, sid, issuer, totp, correlation);
+ SELECT x.actor, x.long_window INTO actor, long_window FROM bri.customer_admin_request_actor(t, uid, sid, issuer, totp, correlation) x;
  PERFORM bri.lock_user_provisioning_governance();
  PERFORM bri.admin_change_housekeeping(t);
- state := bri.admin_change_state(t, kind, subject, target, proposed);
+ IF batch IS NOT NULL THEN
+   IF NOT EXISTS (SELECT FROM bri.admin_change_batches b WHERE b.tenant_id=t AND b.batch_id=batch AND b.status='draft'
+                  AND b.created_by=actor) THEN
+     RAISE EXCEPTION 'That batch is no longer open for changes.' USING ERRCODE='55000';
+   END IF;
+   planned := bri.admin_batch_planned(t, batch);
+   deps := bri.admin_batch_dependencies(t, batch, kind, target, proposed);
+ END IF;
+ state := bri.admin_change_state(t, kind, subject, target, proposed, planned);
+ -- Organisation Setup Mode: permitted changes by an eligible administrator apply without a second approval, unless
+ -- they would give the acting administrator more information access. Batches always go to a second administrator.
+ waive := batch IS NULL AND bri.customer_setup_active(t) AND bri.setup_mode_permits(kind)
+          AND EXISTS (SELECT FROM bri.governance_eligible e WHERE e.tenant_id=t AND e.principal_id=actor)
+          AND NOT bri.admin_change_escalates(t, actor, kind, subject, target, proposed);
+ IF long_window AND NOT waive THEN
+   RAISE EXCEPTION 'Changes that need a second administrator require an authenticator verification within the last 15 minutes. Verify again and retry.'
+     USING ERRCODE='42501';
+ END IF;
  conflict := CASE
    WHEN kind IN ('role.assign','role.unassign') THEN 'assignment:'||subject||':'||target||':'||(proposed->>'scope_node_id')
    WHEN kind IN ('role.save','role.delete') THEN 'role:'||target
    WHEN kind = 'member.add' THEN 'mailbox:'||target
    WHEN kind LIKE 'structure.%' THEN 'unit:'||target
    ELSE 'person:'||subject END;
+ initial := CASE WHEN batch IS NOT NULL THEN 'draft' WHEN waive AND kind IN ('member.add','member.credentials') THEN 'approved'
+                 WHEN waive THEN 'completed' ELSE 'pending' END;
  now_ts := clock_timestamp();
  BEGIN
    INSERT INTO bri.admin_change_requests(tenant_id,change_kind,subject_principal_id,target,conflict_key,proposed,
-     current_state,requested_by,requested_at,expires_at)
-   VALUES (t, kind, subject, target, conflict, proposed, state, actor, now_ts, now_ts + interval '7 days')
-   RETURNING request_id INTO created;
+     current_state,requested_by,requested_at,expires_at,batch_id,depends_on,approval_waived,status,completed_at,outcome)
+   VALUES (t, kind, subject, target, conflict, proposed, state, actor, now_ts, now_ts + interval '7 days', batch, deps, waive,
+     CASE WHEN initial = 'completed' THEN 'pending' ELSE initial END, NULL, NULL)
+   RETURNING * INTO r;
  EXCEPTION WHEN unique_violation THEN
    RAISE EXCEPTION 'A request for this is already waiting for approval.' USING ERRCODE='23505';
  END;
- PERFORM bri.admin_change_event(t, actor, subject, 'tenant.change.requested', created);
- RETURN created;
+ created := r.request_id;
+ IF batch IS NOT NULL THEN
+   RETURN QUERY SELECT created, 'draft'::text;   -- the requested event is recorded when the batch is submitted
+   RETURN;
+ END IF;
+ IF NOT waive THEN
+   PERFORM bri.admin_change_event(t, actor, subject, 'tenant.change.requested', created);
+   RETURN QUERY SELECT created, 'pending'::text;
+   RETURN;
+ END IF;
+ PERFORM bri.admin_change_event(t, actor, subject, 'tenant.change.setup_applied', created);
+ IF initial = 'approved' THEN   -- provider-backed: the same request completes it (bri.complete_admin_change)
+   RETURN QUERY SELECT created, 'approved'::text;
+   RETURN;
+ END IF;
+ PERFORM bri.admin_change_apply(t, r, actor, NULL);
+ UPDATE bri.admin_change_requests x SET status='completed', completed_at=clock_timestamp(),
+   outcome='Applied during organisation setup (no second approval needed).'
+ WHERE x.tenant_id=t AND x.request_id=created;
+ PERFORM bri.admin_change_event(t, actor, subject, 'tenant.change.completed', created);
+ RETURN QUERY SELECT created, 'completed'::text;
+END $$;
+
+CREATE FUNCTION bri.submit_admin_batch(t text, uid uuid, sid uuid, issuer text, totp timestamptz, batch uuid, correlation uuid)
+ RETURNS integer LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+#variable_conflict use_column
+DECLARE actor uuid; n integer; r record;
+BEGIN
+ actor := bri.customer_admin_writer(t, uid, sid, issuer, totp, correlation);
+ PERFORM bri.lock_user_provisioning_governance();
+ PERFORM bri.admin_change_housekeeping(t);
+ PERFORM 1 FROM bri.admin_change_batches b WHERE b.tenant_id=t AND b.batch_id=batch AND b.status='draft' AND b.created_by=actor FOR UPDATE;
+ IF NOT FOUND THEN RAISE EXCEPTION 'That batch is no longer open for changes.' USING ERRCODE='55000'; END IF;
+ SELECT count(*) INTO n FROM bri.admin_change_requests x WHERE x.tenant_id=t AND x.batch_id=batch AND x.status='draft';
+ IF n = 0 THEN RAISE EXCEPTION 'Add at least one change to the batch first.' USING ERRCODE='22023'; END IF;
+ FOR r IN SELECT x.request_id, x.subject_principal_id FROM bri.admin_change_requests x
+          WHERE x.tenant_id=t AND x.batch_id=batch AND x.status='draft' ORDER BY x.requested_at LOOP
+   UPDATE bri.admin_change_requests x SET status='pending', submitted_at=clock_timestamp() WHERE x.tenant_id=t AND x.request_id=r.request_id;
+   PERFORM bri.admin_change_event(t, actor, r.subject_principal_id, 'tenant.change.requested', r.request_id);
+ END LOOP;
+ UPDATE bri.admin_change_batches b SET status='submitted', submitted_at=clock_timestamp() WHERE b.tenant_id=t AND b.batch_id=batch;
+ RETURN n;
+END $$;
+
+CREATE FUNCTION bri.withdraw_admin_batch(t text, uid uuid, sid uuid, issuer text, totp timestamptz, batch uuid, correlation uuid)
+ RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+#variable_conflict use_column
+DECLARE actor uuid;
+BEGIN
+ actor := bri.customer_admin_writer(t, uid, sid, issuer, totp, correlation);
+ PERFORM 1 FROM bri.admin_change_batches b WHERE b.tenant_id=t AND b.batch_id=batch AND b.status='draft' AND b.created_by=actor FOR UPDATE;
+ IF NOT FOUND THEN RAISE EXCEPTION 'That batch is no longer open for changes.' USING ERRCODE='55000'; END IF;
+ UPDATE bri.admin_change_requests x SET status='withdrawn', completed_at=clock_timestamp(), outcome='Batch discarded before submission. Nothing was changed.'
+ WHERE x.tenant_id=t AND x.batch_id=batch AND x.status='draft';
+ UPDATE bri.admin_change_batches b SET status='withdrawn' WHERE b.tenant_id=t AND b.batch_id=batch;
+END $$;
+
+-- Approve several submitted requests in one action. Dependent changes (one creates what another uses) form an atomic
+-- group executed in a safe order: if any change of a group cannot be applied, none of that group is applied.
+-- Independent changes are applied or refused on their own. Every change keeps its own validation and audit trail.
+CREATE FUNCTION bri.decide_admin_changes(t text, uid uuid, sid uuid, issuer text, totp timestamptz,
+ requests uuid[], correlation uuid)
+ RETURNS TABLE(request_id uuid, status text, outcome text, change_kind text, subject_principal_id uuid)
+ LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+#variable_conflict use_column
+DECLARE actor uuid; now_ts timestamptz; selected uuid[]; grp uuid[]; done uuid[] := '{}'; r bri.admin_change_requests;
+ problem text; failed_id uuid; item uuid; changed boolean;
+BEGIN
+ IF requests IS NULL OR cardinality(requests) NOT BETWEEN 1 AND 100 THEN
+   RAISE EXCEPTION 'Select between 1 and 100 requests.' USING ERRCODE='22023';
+ END IF;
+ actor := bri.customer_admin_writer(t, uid, sid, issuer, totp, correlation);
+ PERFORM bri.lock_user_provisioning_governance();
+ PERFORM bri.admin_change_housekeeping(t);
+ IF NOT EXISTS (SELECT FROM bri.governance_eligible e WHERE e.tenant_id=t AND e.principal_id=actor) THEN
+   RAISE EXCEPTION 'Only a confirmed, eligible administrator can decide requests.' USING ERRCODE='42501';
+ END IF;
+ PERFORM 1 FROM bri.admin_change_requests x WHERE x.tenant_id=t AND x.request_id = ANY (requests) ORDER BY x.request_id FOR UPDATE;
+ -- Only open requests of others take part; the rest are reported back unchanged.
+ RETURN QUERY SELECT x.request_id, x.status,
+   CASE WHEN x.requested_by=actor THEN 'You cannot decide your own request.' ELSE 'This request is not waiting for approval.' END,
+   x.change_kind, x.subject_principal_id
+ FROM bri.admin_change_requests x WHERE x.tenant_id=t AND x.request_id = ANY (requests)
+   AND (x.status <> 'pending' OR x.requested_by = actor);
+ SELECT coalesce(array_agg(x.request_id), '{}') INTO selected FROM bri.admin_change_requests x
+ WHERE x.tenant_id=t AND x.request_id = ANY (requests) AND x.status='pending' AND x.requested_by <> actor;
+ now_ts := clock_timestamp();
+ WHILE cardinality(selected) > cardinality(done) LOOP
+   -- Next group: the first unprocessed request and everything connected to it through dependencies (both ways).
+   SELECT ARRAY[x] INTO grp FROM unnest(selected) x WHERE NOT x = ANY (done) LIMIT 1;
+   LOOP
+     changed := false;
+     FOR item IN SELECT x.request_id FROM bri.admin_change_requests x
+                 WHERE x.tenant_id=t AND x.request_id = ANY (selected) AND NOT x.request_id = ANY (grp)
+                   AND (x.depends_on && grp OR EXISTS (SELECT FROM bri.admin_change_requests g WHERE g.tenant_id=t
+                        AND g.request_id = ANY (grp) AND x.request_id = ANY (g.depends_on))) LOOP
+       grp := grp || item; changed := true;
+     END LOOP;
+     EXIT WHEN NOT changed;
+   END LOOP;
+   done := done || grp;
+   failed_id := NULL; problem := NULL;
+   -- A change whose prerequisite is neither selected nor applied stays waiting (nothing is decided).
+   IF EXISTS (SELECT FROM bri.admin_change_requests x, unnest(x.depends_on) d
+              WHERE x.tenant_id=t AND x.request_id = ANY (grp) AND NOT d = ANY (grp)
+                AND NOT EXISTS (SELECT FROM bri.admin_change_requests y WHERE y.tenant_id=t AND y.request_id=d AND y.status='completed')) THEN
+     RETURN QUERY SELECT x.request_id, x.status, 'Select this together with the change it depends on. Nothing was decided.'::text,
+       x.change_kind, x.subject_principal_id FROM bri.admin_change_requests x WHERE x.tenant_id=t AND x.request_id = ANY (grp);
+     selected := array(SELECT u FROM unnest(selected) u WHERE NOT u = ANY (grp));
+     done := array(SELECT u FROM unnest(done) u WHERE NOT u = ANY (grp));
+     CONTINUE;
+   END IF;
+   BEGIN
+     -- Safe order: creations before the changes that use them, removals last; dependencies before dependents.
+     FOR r IN SELECT x.* FROM bri.admin_change_requests x WHERE x.tenant_id=t AND x.request_id = ANY (grp)
+              ORDER BY cardinality(x.depends_on),
+                CASE x.change_kind WHEN 'structure.create' THEN 0 WHEN 'role.save' THEN 1 WHEN 'structure.update' THEN 2
+                  WHEN 'member.add' THEN 3 WHEN 'member.restore' THEN 3 WHEN 'admin.restore' THEN 3 WHEN 'admin.appoint' THEN 4
+                  WHEN 'role.assign' THEN 5 WHEN 'role.unassign' THEN 6 WHEN 'member.credentials' THEN 7 WHEN 'admin.remove' THEN 8
+                  WHEN 'role.delete' THEN 9 ELSE 10 END, x.requested_at LOOP
+       problem := bri.admin_change_recheck(t, r);
+       IF problem IS NOT NULL THEN failed_id := r.request_id; RAISE EXCEPTION '%', problem USING ERRCODE='P0001'; END IF;
+       PERFORM bri.admin_change_event(t, actor, r.subject_principal_id, 'tenant.change.approved', r.request_id);
+       IF r.change_kind IN ('member.add','member.credentials') THEN
+         UPDATE bri.admin_change_requests x SET status='approved', reviewed_by=actor, decided_at=now_ts
+         WHERE x.tenant_id=t AND x.request_id=r.request_id;
+       ELSE
+         PERFORM bri.admin_change_apply(t, r, actor, NULL);
+         UPDATE bri.admin_change_requests x SET status='completed', reviewed_by=actor, decided_at=now_ts,
+           outcome='Approved and applied.', completed_at=clock_timestamp()
+         WHERE x.tenant_id=t AND x.request_id=r.request_id;
+         PERFORM bri.admin_change_event(t, actor, r.subject_principal_id, 'tenant.change.completed', r.request_id);
+       END IF;
+     END LOOP;
+   EXCEPTION WHEN raise_exception THEN
+     problem := SQLERRM;   -- everything this group did is rolled back
+   END;
+   IF failed_id IS NOT NULL THEN
+     FOR r IN SELECT x.* FROM bri.admin_change_requests x WHERE x.tenant_id=t AND x.request_id = ANY (grp) LOOP
+       UPDATE bri.admin_change_requests x SET status='failed', reviewed_by=actor, decided_at=now_ts, completed_at=clock_timestamp(),
+         outcome=left(CASE WHEN r.request_id=failed_id THEN problem
+                      ELSE 'Not applied: a change it belongs with could not be applied, so the group was left unchanged.' END, 300)
+       WHERE x.tenant_id=t AND x.request_id=r.request_id;
+       PERFORM bri.admin_change_event(t, actor, r.subject_principal_id, 'tenant.change.failed', r.request_id);
+     END LOOP;
+   END IF;
+ END LOOP;
+ RETURN QUERY SELECT x.request_id, x.status, x.outcome, x.change_kind, x.subject_principal_id
+ FROM bri.admin_change_requests x WHERE x.tenant_id=t AND x.request_id = ANY (selected);
 END $$;
 
 CREATE FUNCTION bri.decide_admin_change(t text, uid uuid, sid uuid, issuer text, totp timestamptz,
@@ -705,11 +1167,13 @@ CREATE FUNCTION bri.admin_change_account(t text, uid uuid, sid uuid, issuer text
                password_change_required boolean, customer_name text)
  LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
 #variable_conflict use_column
-DECLARE actor uuid; r bri.admin_change_requests; account uuid;
+DECLARE actor uuid; long_window boolean; r bri.admin_change_requests; account uuid;
 BEGIN
- actor := bri.customer_admin_writer(t, uid, sid, issuer, totp, correlation);
+ SELECT x.actor, x.long_window INTO actor, long_window FROM bri.customer_admin_request_actor(t, uid, sid, issuer, totp, correlation) x;
  SELECT * INTO r FROM bri.admin_change_requests x WHERE x.tenant_id=t AND x.request_id=request;
- IF NOT FOUND OR r.status <> 'approved' OR r.reviewed_by <> actor OR r.decided_at <= clock_timestamp()-interval '10 minutes' THEN
+ IF NOT FOUND OR r.status <> 'approved' OR (long_window AND NOT r.approval_waived)
+ OR NOT (r.reviewed_by = actor OR (r.approval_waived AND r.requested_by = actor))
+ OR coalesce(r.decided_at, r.requested_at) <= clock_timestamp()-interval '10 minutes' THEN
    RAISE EXCEPTION 'Customer administration denied' USING ERRCODE='42501';
  END IF;
  IF r.change_kind = 'member.add' THEN
@@ -730,14 +1194,15 @@ CREATE FUNCTION bri.complete_admin_change(t text, uid uuid, sid uuid, issuer tex
  RETURNS TABLE(status text, outcome text, subject_principal_id uuid)
  LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
 #variable_conflict use_column
-DECLARE actor uuid; r bri.admin_change_requests; problem text; subject uuid;
+DECLARE actor uuid; long_window boolean; r bri.admin_change_requests; problem text; subject uuid;
 BEGIN
  IF request IS NULL OR succeeded IS NULL THEN RAISE EXCEPTION 'The request is not valid.' USING ERRCODE='22023'; END IF;
- actor := bri.customer_admin_writer(t, uid, sid, issuer, totp, correlation);
+ SELECT x.actor, x.long_window INTO actor, long_window FROM bri.customer_admin_request_actor(t, uid, sid, issuer, totp, correlation) x;
  PERFORM bri.lock_user_provisioning_governance();
  PERFORM bri.admin_change_housekeeping(t);
  SELECT * INTO r FROM bri.admin_change_requests x WHERE x.tenant_id=t AND x.request_id=request FOR UPDATE;
- IF NOT FOUND OR r.status <> 'approved' OR r.reviewed_by <> actor THEN
+ IF NOT FOUND OR r.status <> 'approved' OR (long_window AND NOT r.approval_waived)
+ OR NOT (r.reviewed_by = actor OR (r.approval_waived AND r.requested_by = actor)) THEN
    RAISE EXCEPTION 'This request cannot be completed.' USING ERRCODE='55000';
  END IF;
  problem := CASE WHEN NOT succeeded THEN left(coalesce(nullif(btrim(failure),''),'The account change could not be made.')
@@ -752,7 +1217,8 @@ BEGIN
  END IF;
  subject := bri.admin_change_apply(t, r, actor, account);
  UPDATE bri.admin_change_requests x SET status='completed', subject_principal_id=subject,
-   outcome='Approved and applied.', completed_at=clock_timestamp()
+   outcome=CASE WHEN r.approval_waived THEN 'Applied during organisation setup (no second approval needed).' ELSE 'Approved and applied.' END,
+   completed_at=clock_timestamp()
  WHERE x.tenant_id=t AND x.request_id=request;
  PERFORM bri.admin_change_event(t, actor, subject, 'tenant.change.completed', request);
  RETURN QUERY SELECT 'completed'::text, 'Approved and applied.'::text, subject;
@@ -765,11 +1231,12 @@ CREATE FUNCTION bri.admin_change_delivery(t text, uid uuid, sid uuid, issuer tex
                customer_name text, subject_principal_id uuid)
  LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
 #variable_conflict use_column
-DECLARE actor uuid; r bri.admin_change_requests; account uuid;
+DECLARE actor uuid; long_window boolean; r bri.admin_change_requests; account uuid;
 BEGIN
- actor := bri.customer_admin_writer(t, uid, sid, issuer, totp, correlation);
+ SELECT x.actor, x.long_window INTO actor, long_window FROM bri.customer_admin_request_actor(t, uid, sid, issuer, totp, correlation) x;
  SELECT * INTO r FROM bri.admin_change_requests x WHERE x.tenant_id=t AND x.request_id=request FOR UPDATE;
- IF NOT FOUND OR r.status <> 'completed' OR r.reviewed_by <> actor OR r.delivered_at IS NOT NULL
+ IF NOT FOUND OR r.status <> 'completed' OR r.delivered_at IS NOT NULL OR (long_window AND NOT r.approval_waived)
+ OR NOT (r.reviewed_by = actor OR (r.approval_waived AND r.requested_by = actor))
  OR r.change_kind NOT IN ('member.add','member.credentials') OR r.proposed->>'method' <> 'invitation'
  OR r.completed_at <= clock_timestamp()-interval '10 minutes' THEN
    RAISE EXCEPTION 'Customer administration denied' USING ERRCODE='42501';
@@ -791,9 +1258,10 @@ BEGIN
  actor := bri.customer_admin_writer(t, uid, sid, issuer, totp, correlation);
  SELECT * INTO r FROM bri.admin_change_requests x WHERE x.tenant_id=t AND x.request_id=request FOR UPDATE;
  IF NOT FOUND OR r.requested_by <> actor THEN RAISE EXCEPTION 'Request not found.' USING ERRCODE='P0002'; END IF;
- IF r.status <> 'pending' THEN RAISE EXCEPTION 'This request has already been decided.' USING ERRCODE='55000'; END IF;
+ IF r.status NOT IN ('draft','pending') THEN RAISE EXCEPTION 'This request has already been decided.' USING ERRCODE='55000'; END IF;
  UPDATE bri.admin_change_requests x SET status='withdrawn', completed_at=clock_timestamp(),
-   outcome='Withdrawn by the requesting administrator. Nothing was changed.'
+   outcome=CASE WHEN r.status='draft' THEN 'Removed from the batch before submission. Nothing was changed.'
+                ELSE 'Withdrawn by the requesting administrator. Nothing was changed.' END
  WHERE x.tenant_id=t AND x.request_id=request;
  PERFORM bri.admin_change_event(t, actor, r.subject_principal_id, 'tenant.change.withdrawn', request);
 END $$;
@@ -801,19 +1269,37 @@ END $$;
 CREATE FUNCTION bri.read_admin_changes(t text, uid uuid, sid uuid, issuer text, page_limit integer)
  RETURNS TABLE(request_id uuid, change_kind text, subject_principal_id uuid, target text, proposed jsonb,
                current_state jsonb, requested_by uuid, requested_at timestamptz, expires_at timestamptz, status text,
-               reviewed_by uuid, decided_at timestamptz, rejection_reason text, outcome text, completed_at timestamptz)
+               reviewed_by uuid, decided_at timestamptz, rejection_reason text, outcome text, completed_at timestamptz,
+               batch_id uuid, batch_title text, depends_on uuid[], approval_waived boolean, submitted_at timestamptz)
  LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
 #variable_conflict use_column
+DECLARE actor uuid;
 BEGIN
- IF bri.customer_admin_reader(t, uid, sid, issuer) IS NULL OR page_limit NOT BETWEEN 1 AND 500 THEN
+ actor := bri.customer_admin_reader(t, uid, sid, issuer);
+ IF actor IS NULL OR page_limit NOT BETWEEN 1 AND 500 THEN
    RAISE EXCEPTION 'Customer administration denied' USING ERRCODE='42501';
  END IF;
  RETURN QUERY SELECT r.request_id, r.change_kind, r.subject_principal_id, r.target, r.proposed, r.current_state,
    r.requested_by, r.requested_at, r.expires_at,
-   CASE WHEN r.status='pending' AND r.expires_at<=clock_timestamp() THEN 'expired' ELSE r.status END,
-   r.reviewed_by, r.decided_at, r.rejection_reason, r.outcome, r.completed_at
- FROM bri.admin_change_requests r WHERE r.tenant_id=t
- ORDER BY (r.status='pending' AND r.expires_at>clock_timestamp()) DESC, r.requested_at DESC LIMIT page_limit;
+   CASE WHEN r.status IN ('draft','pending') AND r.expires_at<=clock_timestamp() THEN 'expired' ELSE r.status END,
+   r.reviewed_by, r.decided_at, r.rejection_reason, r.outcome, r.completed_at,
+   r.batch_id, b.title, r.depends_on, r.approval_waived, r.submitted_at
+ FROM bri.admin_change_requests r LEFT JOIN bri.admin_change_batches b ON b.tenant_id=r.tenant_id AND b.batch_id=r.batch_id
+ WHERE r.tenant_id=t AND (r.status <> 'draft' OR r.requested_by = actor)   -- drafts are private until submitted
+ ORDER BY (r.status IN ('draft','pending') AND r.expires_at>clock_timestamp()) DESC, r.requested_at DESC LIMIT page_limit;
+END $$;
+
+CREATE FUNCTION bri.read_admin_batches(t text, uid uuid, sid uuid, issuer text)
+ RETURNS TABLE(batch_id uuid, title text, created_by uuid, created_at timestamptz, status text, submitted_at timestamptz)
+ LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+#variable_conflict use_column
+DECLARE actor uuid;
+BEGIN
+ actor := bri.customer_admin_reader(t, uid, sid, issuer);
+ IF actor IS NULL THEN RAISE EXCEPTION 'Customer administration denied' USING ERRCODE='42501'; END IF;
+ RETURN QUERY SELECT b.batch_id, b.title, b.created_by, b.created_at, b.status, b.submitted_at
+ FROM bri.admin_change_batches b WHERE b.tenant_id=t AND (b.status <> 'draft' OR b.created_by = actor)
+ ORDER BY b.created_at DESC LIMIT 100;
 END $$;
 
 -- Sidebar indicator: open requests another administrator made, which the signed-in administrator can decide.
@@ -911,6 +1397,7 @@ BEGIN
  FROM bri.security_audit_events e
  WHERE e.tenant_id=t AND (e.event_type LIKE 'tenant.member.%' OR e.event_type LIKE 'tenant.role.%'
    OR e.event_type LIKE 'tenant.change.%' OR e.event_type LIKE 'tenant.structure.%' OR e.event_type LIKE 'tenant.client_admin.%'
+   OR e.event_type LIKE 'tenant.setup_mode.%' OR e.event_type LIKE 'platform.customer.setup_mode_%'
    OR e.event_type IN ('platform.customer.module_enabled','platform.customer.module_disabled','platform.client.activated',
                        'platform.client_admin.prepared','platform.client_admin.suspended',
                        'platform.client_admin.recovery_prepared'))
@@ -918,7 +1405,7 @@ BEGIN
  ORDER BY e.occurred_at DESC,
    CASE e.event_type WHEN 'tenant.change.completed' THEN 0 WHEN 'tenant.change.failed' THEN 0
      WHEN 'tenant.change.approved' THEN 2 WHEN 'tenant.change.rejected' THEN 2 WHEN 'tenant.change.withdrawn' THEN 2
-     WHEN 'tenant.change.requested' THEN 3 ELSE 1 END,
+     WHEN 'tenant.change.requested' THEN 3 WHEN 'tenant.change.setup_applied' THEN 3 ELSE 1 END,
    e.event_id DESC LIMIT page_limit;
 END $$;
 
@@ -1001,7 +1488,16 @@ REVOKE ALL ON FUNCTION bri.customer_admin_reader(text,uuid,uuid,text),
  bri.customer_eligible_admins(text),
  bri.customer_role_state(text,text),
  bri.customer_unit_state(text,text),
- bri.admin_change_state(text,text,uuid,text,jsonb),
+ bri.admin_change_state(text,text,uuid,text,jsonb,jsonb),
+ bri.customer_setup_active(text),
+ bri.customer_admin_setup_actor(text,uuid,uuid,text,timestamptz),
+ bri.setup_mode_permits(text),
+ bri.actor_covers(text,uuid,text),
+ bri.admin_change_escalates(text,uuid,text,uuid,text,jsonb),
+ bri.customer_admin_request_actor(text,uuid,uuid,text,timestamptz,uuid),
+ bri.admin_batch_planned(text,uuid),
+ bri.admin_batch_dependencies(text,uuid,text,text,jsonb),
+ bri.guard_customer_setup_mode(),
  bri.admin_change_recheck(text,bri.admin_change_requests),
  bri.admin_change_event(text,uuid,uuid,text,uuid),
  bri.admin_change_apply(text,bri.admin_change_requests,uuid,uuid),
@@ -1012,7 +1508,16 @@ REVOKE ALL ON FUNCTION bri.customer_admin_reader(text,uuid,uuid,text),
 -- suspension of users and the readers. It cannot change roles, assignments, accounts or structure directly.
 REVOKE ALL ON FUNCTION bri.set_customer_module(text,uuid,uuid,text,timestamptz,text,boolean,uuid),
  bri.read_customer_modules(uuid,uuid,text,text),
- bri.request_admin_change(text,uuid,uuid,text,timestamptz,text,uuid,text,jsonb,uuid),
+ bri.request_admin_change(text,uuid,uuid,text,timestamptz,text,uuid,text,jsonb,uuid,uuid),
+ bri.create_admin_batch(text,uuid,uuid,text,timestamptz,text,uuid),
+ bri.submit_admin_batch(text,uuid,uuid,text,timestamptz,uuid,uuid),
+ bri.withdraw_admin_batch(text,uuid,uuid,text,timestamptz,uuid,uuid),
+ bri.decide_admin_changes(text,uuid,uuid,text,timestamptz,uuid[],uuid),
+ bri.read_admin_batches(text,uuid,uuid,text),
+ bri.set_customer_setup_mode(text,uuid,uuid,text,timestamptz,boolean,uuid),
+ bri.read_customer_setup_mode(uuid,uuid,text,text),
+ bri.read_customer_setup(text,uuid,uuid,text),
+ bri.end_customer_setup(text,uuid,uuid,text,timestamptz,uuid),
  bri.decide_admin_change(text,uuid,uuid,text,timestamptz,uuid,boolean,text,uuid),
  bri.admin_change_account(text,uuid,uuid,text,timestamptz,uuid,uuid),
  bri.complete_admin_change(text,uuid,uuid,text,timestamptz,uuid,uuid,boolean,text,uuid),
@@ -1027,7 +1532,16 @@ REVOKE ALL ON FUNCTION bri.set_customer_module(text,uuid,uuid,text,timestamptz,t
  bri.read_customer_admin_audit(text,uuid,uuid,text,integer) FROM PUBLIC, bri_app;
 GRANT EXECUTE ON FUNCTION bri.set_customer_module(text,uuid,uuid,text,timestamptz,text,boolean,uuid),
  bri.read_customer_modules(uuid,uuid,text,text),
- bri.request_admin_change(text,uuid,uuid,text,timestamptz,text,uuid,text,jsonb,uuid),
+ bri.request_admin_change(text,uuid,uuid,text,timestamptz,text,uuid,text,jsonb,uuid,uuid),
+ bri.create_admin_batch(text,uuid,uuid,text,timestamptz,text,uuid),
+ bri.submit_admin_batch(text,uuid,uuid,text,timestamptz,uuid,uuid),
+ bri.withdraw_admin_batch(text,uuid,uuid,text,timestamptz,uuid,uuid),
+ bri.decide_admin_changes(text,uuid,uuid,text,timestamptz,uuid[],uuid),
+ bri.read_admin_batches(text,uuid,uuid,text),
+ bri.set_customer_setup_mode(text,uuid,uuid,text,timestamptz,boolean,uuid),
+ bri.read_customer_setup_mode(uuid,uuid,text,text),
+ bri.read_customer_setup(text,uuid,uuid,text),
+ bri.end_customer_setup(text,uuid,uuid,text,timestamptz,uuid),
  bri.decide_admin_change(text,uuid,uuid,text,timestamptz,uuid,boolean,text,uuid),
  bri.admin_change_account(text,uuid,uuid,text,timestamptz,uuid,uuid),
  bri.complete_admin_change(text,uuid,uuid,text,timestamptz,uuid,uuid,boolean,text,uuid),

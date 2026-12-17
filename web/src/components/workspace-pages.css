@@ -114,3 +114,11 @@
 .ws-confirm{border:1px solid rgba(245,165,36,.5);border-radius:10px;padding:12px;margin-top:10px;background:rgba(245,165,36,.08)}
 .tone-neutral{opacity:.8}
 @media (max-width:700px){.ws-compare{grid-template-columns:1fr}.ws-request-head{flex-direction:column}}
+/* Batches and setup mode */
+.ws-request-head{align-items:flex-start}
+.ws-request-title{flex:1;min-width:0}
+.ws-select{width:20px;height:20px;margin-top:2px;flex:0 0 auto}
+.ws-select-bar{align-items:center;flex-wrap:wrap}
+.ws-setup-banner,.ws-batch-banner{margin-bottom:16px;line-height:1.5}
+.ws-setup-banner .ws-link,.ws-batch-banner .ws-link{margin-left:8px}
+.ws-notice.info{border:1px solid rgba(77,163,255,.35);background:rgba(77,163,255,.08);border-radius:10px;padding:10px 14px}

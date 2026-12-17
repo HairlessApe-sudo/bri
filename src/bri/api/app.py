@@ -822,6 +822,11 @@ def create_app(
         if await request.body():
             raise HTTPException(status_code=400, detail="Session requests do not accept a body")
         identity = await verify_remote_identity(request, authorization, x_dev_identity, typed=True)
+        if getattr(identity, "password_change_required", False):
+            # Mandatory password replacement: a temporary password set by BRI never opens a BRI session, even after
+            # the authenticator is set up. Only the account setup flow (own password) is available to this account.
+            raise HTTPException(status_code=403, detail="Choose your own password before using BRI",
+                                headers=auth_outcome("password-change-required"))
         principal = active_database.resolve_authenticated_principal(
             identity.auth_user_id,
             identity.issuer,

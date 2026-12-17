@@ -103,6 +103,27 @@ def register(app: FastAPI, *, current_principal: Callable, verify_remote_identit
                                       identity, customer, module, payload.enabled, request_id(request))
         return _reply(row)
 
+    @app.get('/v1/platform/customers/{customer}/setup-mode', tags=['identity'])
+    async def platform_customer_setup_mode(request: Request, customer: str, authorization: str | None = Header(default=None),
+                                           x_dev_identity: str | None = Header(default=None, alias='X-Dev-Identity')):
+        require('BRI_CUSTOMER_ADMINISTRATION')
+        if not cw.TENANT.fullmatch(customer):
+            raise HTTPException(status_code=404, detail='Customer not found')
+        identity = await verify_remote_identity(request, authorization, x_dev_identity, typed=True)
+        return _reply(await run_in_threadpool(change_call, cw.read_setup_mode, settings.supabase_url, customer_admin_dsn(),
+                                              identity, customer))
+
+    @app.put('/v1/platform/customers/{customer}/setup-mode', tags=['identity'])
+    async def platform_set_customer_setup_mode(request: Request, customer: str, payload: cw.ModuleChange,
+                                               authorization: str | None = Header(default=None),
+                                               x_dev_identity: str | None = Header(default=None, alias='X-Dev-Identity')):
+        require('BRI_CUSTOMER_ADMINISTRATION')
+        if not cw.TENANT.fullmatch(customer):
+            raise HTTPException(status_code=404, detail='Customer not found')
+        identity = await verify_remote_identity(request, authorization, x_dev_identity, typed=True)
+        return _reply(await run_in_threadpool(change_call, cw.set_setup_mode, settings.supabase_url, customer_admin_dsn(),
+                                              identity, customer, payload.enabled, request_id(request)))
+
     # ------------------------------------------------------------ customer administration
     @app.get('/v1/customer-admin/people', tags=['customer administration'])
     def customer_admin_people(request: Request, principal: Principal = Depends(current_principal)):
@@ -118,10 +139,24 @@ def register(app: FastAPI, *, current_principal: Callable, verify_remote_identit
 
     # Every administrative change is a request (202): it changes nothing until a second eligible administrator
     # account approves it on the Approvals page. Only emergency suspension acts immediately.
+    def batch_of(request: Request) -> UUID | None:
+        value = request.query_params.get('batch')
+        if value is None:
+            return None
+        try:
+            return UUID(value)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail='The batch is not valid.') from exc
+
+    def answered(result: dict) -> JSONResponse:
+        # 202: waiting (a request or a draft in a batch); 200: applied at once in Organisation Setup Mode.
+        return _reply(result, 200 if result.get('status') in ('completed', 'failed') else 202)
+
     def ask(request: Request, principal: Principal, kind: str, subject: UUID | None, target: str, proposed: dict):
         tenant, identity = administrator(request, principal)
-        return _reply(change_call(cw.request_change, settings.supabase_url, customer_admin_dsn(), identity, tenant, kind,
-                                  subject, target, proposed, request_id(request)), 202)
+        transport = getattr(request.app.state, 'provider_transport', None)
+        return answered(change_call(cw.request_change, settings.supabase_url, customer_admin_dsn(), identity, tenant, kind,
+                                    subject, target, proposed, request_id(request), batch_of(request), transport))
 
     def change_call(fn, *args):
         try:
@@ -135,16 +170,16 @@ def register(app: FastAPI, *, current_principal: Callable, verify_remote_identit
     def customer_admin_create_role(request: Request, payload: cw.RoleDefinition, principal: Principal = Depends(current_principal)):
         require('BRI_CUSTOMER_ADMINISTRATION')
         tenant, identity = administrator(request, principal)
-        return _reply(change_call(cw.request_role, settings.supabase_url, customer_admin_dsn(), identity, tenant, None, payload,
-                                  request_id(request)), 202)
+        return answered(change_call(cw.request_role, settings.supabase_url, customer_admin_dsn(), identity, tenant, None, payload,
+                                    request_id(request), batch_of(request)))
 
     @app.put('/v1/customer-admin/roles/{role_id}', status_code=202, tags=['customer administration'])
     def customer_admin_update_role(request: Request, role_id: str, payload: cw.RoleDefinition,
                                    principal: Principal = Depends(current_principal)):
         require('BRI_CUSTOMER_ADMINISTRATION')
         tenant, identity = administrator(request, principal)
-        return _reply(change_call(cw.request_role, settings.supabase_url, customer_admin_dsn(), identity, tenant, role_id, payload,
-                                  request_id(request)), 202)
+        return answered(change_call(cw.request_role, settings.supabase_url, customer_admin_dsn(), identity, tenant, role_id, payload,
+                                    request_id(request), batch_of(request)))
 
     @app.delete('/v1/customer-admin/roles/{role_id}', status_code=202, tags=['customer administration'])
     def customer_admin_delete_role(request: Request, role_id: str, principal: Principal = Depends(current_principal)):
@@ -221,6 +256,44 @@ def register(app: FastAPI, *, current_principal: Callable, verify_remote_identit
         tenant, identity = administrator(request, principal)
         return _reply({'awaiting': change_call(cw.count_awaiting, settings.supabase_url, customer_admin_dsn(), identity, tenant)})
 
+    @app.post('/v1/customer-admin/approvals/approve', tags=['customer administration'])
+    def customer_admin_approve_selected(request: Request, payload: cw.Selection, principal: Principal = Depends(current_principal)):
+        """Approve several requests in one action (dependent changes together or not at all)."""
+        require('BRI_CUSTOMER_ADMINISTRATION')
+        tenant, identity = administrator(request, principal)
+        transport = getattr(request.app.state, 'provider_transport', None)
+        return _reply(change_call(cw.approve_selected, settings.supabase_url, customer_admin_dsn(), identity, tenant,
+                                  payload.request_ids, request_id(request), transport))
+
+    @app.post('/v1/customer-admin/batches', status_code=201, tags=['customer administration'])
+    def customer_admin_create_batch(request: Request, payload: cw.BatchTitle, principal: Principal = Depends(current_principal)):
+        require('BRI_CUSTOMER_ADMINISTRATION')
+        tenant, identity = administrator(request, principal)
+        return _reply(change_call(cw.create_batch, settings.supabase_url, customer_admin_dsn(), identity, tenant, payload.title,
+                                  request_id(request)), 201)
+
+    @app.post('/v1/customer-admin/batches/{batch_id}/{action}', tags=['customer administration'])
+    def customer_admin_batch_action(request: Request, batch_id: UUID, action: str, principal: Principal = Depends(current_principal)):
+        require('BRI_CUSTOMER_ADMINISTRATION')
+        if action not in ('submit', 'withdraw'):
+            raise HTTPException(status_code=404, detail='Not found.')
+        tenant, identity = administrator(request, principal)
+        fn = cw.submit_batch if action == 'submit' else cw.withdraw_batch
+        return _reply(change_call(fn, settings.supabase_url, customer_admin_dsn(), identity, tenant, batch_id, request_id(request)))
+
+    @app.get('/v1/customer-admin/setup', tags=['customer administration'])
+    def customer_admin_setup(request: Request, principal: Principal = Depends(current_principal)):
+        require('BRI_CUSTOMER_ADMINISTRATION')
+        tenant, identity = administrator(request, principal)
+        return _reply(change_call(cw.read_customer_setup, settings.supabase_url, customer_admin_dsn(), identity, tenant))
+
+    @app.post('/v1/customer-admin/setup/end', tags=['customer administration'])
+    def customer_admin_end_setup(request: Request, principal: Principal = Depends(current_principal)):
+        require('BRI_CUSTOMER_ADMINISTRATION')
+        tenant, identity = administrator(request, principal)
+        return _reply(change_call(cw.end_customer_setup, settings.supabase_url, customer_admin_dsn(), identity, tenant,
+                                  request_id(request)))
+
     @app.post('/v1/customer-admin/approvals/{change_id}/approve', tags=['customer administration'])
     def customer_admin_approve(request: Request, change_id: UUID, principal: Principal = Depends(current_principal)):
         require('BRI_CUSTOMER_ADMINISTRATION')
@@ -265,8 +338,8 @@ def register(app: FastAPI, *, current_principal: Callable, verify_remote_identit
     def customer_admin_create_node(request: Request, payload: cw.NodeChange, principal: Principal = Depends(current_principal)):
         require('BRI_ORGANISATION_EDITOR')
         tenant, identity = administrator(request, principal)
-        return _reply(change_call(cw.request_node, settings.supabase_url, customer_admin_dsn(), identity, tenant, None, payload,
-                                  request_id(request)), 202)
+        return answered(change_call(cw.request_node, settings.supabase_url, customer_admin_dsn(), identity, tenant, None, payload,
+                                    request_id(request), None, batch_of(request)))
 
     @app.put('/v1/customer-admin/structure/{node_id}', status_code=202, tags=['customer administration'])
     def customer_admin_update_node(request: Request, node_id: str, payload: cw.NodeChange,
@@ -280,8 +353,8 @@ def register(app: FastAPI, *, current_principal: Callable, verify_remote_identit
         if node is None:
             raise HTTPException(status_code=404, detail='Not found.')
         root_type = node['node_type'] if node['parent_node_id'] is None else None
-        return _reply(change_call(cw.request_node, settings.supabase_url, customer_admin_dsn(), identity, tenant, node_id, payload,
-                                  request_id(request), root_type), 202)
+        return answered(change_call(cw.request_node, settings.supabase_url, customer_admin_dsn(), identity, tenant, node_id, payload,
+                                    request_id(request), root_type, batch_of(request)))
 
     @app.delete('/v1/customer-admin/structure/{node_id}', status_code=202, tags=['customer administration'])
     def customer_admin_delete_node(request: Request, node_id: str, principal: Principal = Depends(current_principal)):

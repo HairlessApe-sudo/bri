@@ -27,6 +27,8 @@ AUDIT_EVENTS = {
     'platform.client_admin.onboarding_sent': ('Onboarding instructions sent', 'platform administrator'),
     'platform.customer.module_enabled': ('Module enabled', 'platform administrator'),
     'platform.customer.module_disabled': ('Module disabled', 'platform administrator'),
+    'platform.customer.setup_mode_enabled': ('Organisation setup mode activated', 'platform administrator'),
+    'platform.customer.setup_mode_ended': ('Organisation setup mode ended', 'platform administrator'),
 }
 # 0009 customer audit lists only the original lifecycle events; the platform audit history (0012) lists all.
 CUSTOMER_AUDIT_EVENTS = tuple(list(AUDIT_EVENTS)[:7])

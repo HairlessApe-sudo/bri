@@ -42,6 +42,9 @@ class AuthenticatedIdentity:
     primary_authenticated_at: int | None = field(default=None, init=False)
     # Cutoff evidence only; not a password-change or recovery completion event.
     recovery_authenticated_at: int | None = field(default=None, init=False)
+    # The account still has a temporary password set by BRI (app_metadata.bri_password_change_required): it may only
+    # complete account setup (choose its own password); no BRI session is started until then.
+    password_change_required: bool = field(default=False, init=False)
 
 
 RECENT_MFA_SECONDS = 15 * 60
@@ -270,4 +273,7 @@ class SupabaseTokenVerifier:
         object.__setattr__(identity, "totp_authenticated_at", totp)
         object.__setattr__(identity, "primary_authenticated_at", password)
         object.__setattr__(identity, "recovery_authenticated_at", recovery)
+        app_metadata = user.get("app_metadata")
+        object.__setattr__(identity, "password_change_required",
+                           isinstance(app_metadata, dict) and app_metadata.get("bri_password_change_required") is True)
         return identity

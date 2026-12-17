@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { useAuthenticatorStepUp, withStepUp } from '@/components/authenticator-step-up';
 import { PERMISSION_LABELS, call, formatWhen, plainError, unitTree, type Unit } from '@/lib/workspace-client';
 import { createSupabaseBrowserClient } from '@/lib/supabase/browser';
@@ -15,8 +15,11 @@ type Notice = { tone: 'success' | 'error'; text: string } | null;
 type Line = { label: string; value: string };
 type ChangeRequest = { request_id: string; kind: string; title: string; before: Line[]; after: Line[]; subject: string | null;
   requested_by: string; requested_by_me: boolean; requested_at: string; expires_at: string; status: string; reviewed_by: string | null;
-  decided_at: string | null; rejection_reason: string | null; outcome: string | null; completed_at: string | null; can_decide: boolean; self_change: boolean; about_me: boolean };
-type Approvals = { requests: ChangeRequest[]; can_approve: boolean; eligible_administrators: number };
+  decided_at: string | null; rejection_reason: string | null; outcome: string | null; completed_at: string | null; can_decide: boolean; self_change: boolean; about_me: boolean;
+  batch_id: string | null; batch_title: string | null; depends_on: string[]; setup_mode: boolean; target: string; proposed: Record<string, unknown> | null };
+type Batch = { batch_id: string; title: string; mine: boolean; created_at: string; status: string; submitted_at: string | null };
+type Setup = { active: boolean; enabled_at: string | null; expires_at: string | null; ended_at: string | null };
+type Approvals = { requests: ChangeRequest[]; can_approve: boolean; eligible_administrators: number; batches: Batch[]; setup: Setup };
 type Sent = { status: number; ok: boolean; detail: string; data?: unknown };
 
 const TABS = [['users', 'Users'], ['roles', 'Roles'], ['structure', 'Organisation structure'], ['approvals', 'Approvals'], ['history', 'History']] as const;
@@ -25,25 +28,49 @@ const personName = (p?: Person) => (p ? ([p.first_name, p.last_name].filter(Bool
 export const REQUESTED = 'Request sent. It takes effect after another administrator approves it under Approvals.';
 const announce = () => { try { window.dispatchEvent(new Event('bri:approvals-changed')); } catch { /* no window */ } };
 
+// Shared administration state: Organisation Setup Mode (60-minute verification for setup changes) and the batch the
+// administrator is preparing (requests are then added to it as drafts).
+type Planned = { roles: { role_id: string; name: string }[]; units: Unit[] };
+type AdminState = { setup: Setup | null; batch: { id: string; title: string } | null; setBatch: (b: { id: string; title: string } | null) => void; planned: Planned };
+const NO_PLAN: Planned = { roles: [], units: [] };
+const AdminContext = createContext<AdminState>({ setup: null, batch: null, setBatch: () => undefined, planned: NO_PLAN });
+const withBatch = (path: string, batch: AdminState['batch']) => (batch ? `${path}${path.includes('?') ? '&' : '?'}batch=${batch.id}` : path);
+
 function NoticeLine({ notice }: { notice: Notice }) {
   return notice ? <p className={`ws-notice ${notice.tone}`} role={notice.tone === 'error' ? 'alert' : 'status'}>{notice.text}</p> : null;
 }
 
 // Sends one request (or emergency action) with the authenticator step-up, and turns the answer into a notice.
 function useRequest(after: () => Promise<void>) {
-  const { ensureFresh, prompt } = useAuthenticatorStepUp();
+  const { setup, batch } = useContext(AdminContext);
+  // In setup mode the API accepts a verification within 60 minutes for setup changes; anything else is refused (403)
+  // and withStepUp then asks for a new code once.
+  const { ensureFresh, prompt } = useAuthenticatorStepUp(setup?.active ? 3540 : 840);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<Notice>(null);
-  const send = useCallback(async (go: () => Promise<Sent>, success = REQUESTED, conflict?: string) => {
+  const [secret, setSecret] = useState<{ email: string; password: string } | null>(null);
+  // An administrative change: added to the batch being prepared, if any.
+  const req = useCallback((path: string, init: { method?: string; body?: unknown } = {}) => call(withBatch(path, batch), init), [batch]);
+  const send = useCallback(async (go: () => Promise<Sent>, success = REQUESTED, conflict?: string, email?: string) => {
     setBusy(true); setNotice(null);
     try {
       const result = await withStepUp(ensureFresh, go);
       if (!result) return false;
       if (!result.ok) { setNotice({ tone: 'error', text: result.status === 409 && conflict && !result.detail ? conflict : result.detail || plainError(result.status) }); return false; }
-      setNotice({ tone: 'success', text: success }); announce(); await after(); return true;
+      const data = (result.data ?? {}) as { status?: string; temporary_password?: string; setup?: string; request_id?: string };
+      let text = success;
+      if (data.status === 'draft') text = `Added to the batch “${batch?.title ?? ''}”. Submit the batch under Approvals when it is complete.`;
+      else if (data.status === 'completed' && data.request_id) text = 'Done. Applied immediately (organisation setup mode) and recorded in the history.';
+      if (data.temporary_password) setSecret({ email: email ?? 'the user', password: data.temporary_password });
+      if (data.status === 'completed' && data.setup === 'onboarding_email' && data.request_id) {
+        const mailed = await fetch(`/api/customer-admin/approvals/${data.request_id}/onboarding`, { method: 'POST', credentials: 'same-origin' }).catch(() => null);
+        text += mailed?.ok ? ' The onboarding emails have been sent.' : ' The onboarding emails could not be sent; request new sign-in details for this user.';
+      }
+      setNotice({ tone: 'success', text }); announce(); await after(); return true;
     } finally { setBusy(false); }
-  }, [ensureFresh, after]);
-  return { send, busy, notice, setNotice, prompt };
+  }, [ensureFresh, after, batch]);
+  const secretView = secret ? <TemporaryPassword secret={secret} onClose={() => setSecret(null)} /> : null;
+  return { send, req, busy, notice, setNotice, prompt, secretView };
 }
 
 export function OrganisationAdministration({ structureEnabled, initialTab = 'users' }: { structureEnabled: boolean; initialTab?: string }) {
@@ -51,20 +78,45 @@ export function OrganisationAdministration({ structureEnabled, initialTab = 'use
   const [people, setPeople] = useState<People | null>(null);
   const [units, setUnits] = useState<Unit[]>([]);
   const [awaiting, setAwaiting] = useState(0);
+  const [setup, setSetup] = useState<Setup | null>(null);
+  const [batch, setBatch] = useState<{ id: string; title: string } | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const reload = useCallback(async () => {
-    const [p, s, a] = await Promise.all([call<People>('customer-admin/people'),
+    const [p, s, a, m] = await Promise.all([call<People>('customer-admin/people'),
       structureEnabled ? call<{ nodes: Unit[] }>('customer-admin/structure') : Promise.resolve(null),
-      call<{ awaiting: number }>('customer-admin/approvals/summary')]);
+      call<{ awaiting: number }>('customer-admin/approvals/summary'), call<Setup>('customer-admin/setup')]);
     if (!p.ok) { setLoadError(p.detail); return; }
     setLoadError(null); setPeople(p.data);
     if (s?.ok && s.data) setUnits(s.data.nodes);
     if (a.ok && a.data) setAwaiting(a.data.awaiting);
+    if (m.ok && m.data) setSetup(m.data);
   }, [structureEnabled]);
+  // Roles and units that the batch being prepared will create: usable in its other changes (applied after them).
+  const [planned, setPlanned] = useState<Planned>(NO_PLAN);
+  useEffect(() => {
+    if (!batch) { setPlanned(NO_PLAN); return; }
+    const refresh = () => { void call<Approvals>('customer-admin/approvals').then(r => {
+      const drafts = (r.ok && r.data ? r.data.requests : []).filter(x => x.batch_id === batch.id && x.status === 'draft' && x.proposed);
+      setPlanned({
+        roles: drafts.filter(x => x.kind === 'role.save').map(x => ({ role_id: x.target, name: `${String(x.proposed!.name)} (in batch)` })),
+        units: drafts.filter(x => x.kind === 'structure.create').map(x => ({ node_id: x.target, node_type: String(x.proposed!.node_type),
+          name: `${String(x.proposed!.name)} (in batch)`, parent_node_id: String(x.proposed!.parent_node_id) })),
+      });
+    }); };
+    refresh();
+    window.addEventListener('bri:approvals-changed', refresh);
+    return () => window.removeEventListener('bri:approvals-changed', refresh);
+  }, [batch]);
+  const context = useMemo(() => ({ setup, batch, setBatch, planned }), [setup, batch, planned]);
   useEffect(() => { void reload(); }, [reload]);
   const tabs = TABS.filter(([id]) => id !== 'structure' || structureEnabled);
 
-  return <div className="ws-page">
+  return <AdminContext.Provider value={context}><div className="ws-page">
+    {setup?.active && <SetupBanner setup={setup} onChange={reload} />}
+    {batch && <p className="ws-notice info ws-batch-banner" role="status" data-active-batch={batch.title}>
+      Preparing the batch <strong>“{batch.title}”</strong>: the changes you request are added to it as drafts. Review and submit it under Approvals.
+      <button className="ws-link" type="button" onClick={() => setTab('approvals')}>Review batch</button>
+      <button className="ws-link" type="button" onClick={() => setBatch(null)}>Stop adding to the batch</button></p>}
     <div className="ws-tabs" role="tablist" aria-label="Administration">
       {tabs.map(([id, label]) => <button key={id} role="tab" type="button" id={`tab-${id}`} aria-selected={tab === id} aria-controls={`panel-${id}`}
         className={tab === id ? 'active' : ''} onClick={() => setTab(id)}>{label}
@@ -79,6 +131,24 @@ export function OrganisationAdministration({ structureEnabled, initialTab = 'use
       {tab === 'approvals' && <ApprovalsPanel onChange={reload} />}
       {tab === 'history' && <HistoryPanel people={people.people} />}
     </div>}
+  </div></AdminContext.Provider>;
+}
+
+function SetupBanner({ setup, onChange }: { setup: Setup; onChange: () => Promise<void> }) {
+  const { ensureFresh, prompt } = useAuthenticatorStepUp();
+  const [confirm, setConfirm] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  async function end() {
+    const sent = await withStepUp(ensureFresh, () => call('customer-admin/setup/end', { method: 'POST' }));
+    if (sent && !sent.ok) { setError(sent.detail); return; }
+    if (sent) { setConfirm(false); await onChange(); }
+  }
+  return <div className="ws-notice info ws-setup-banner" role="note" data-setup-banner>
+    <strong>Organisation setup mode</strong> until {setup.expires_at ? formatWhen(setup.expires_at) : '—'}: structure, users, roles and role assignments take effect immediately, without a second administrator, and are recorded in the history. Administrator changes and changes to your own access still need a second administrator.{' '}
+    {!confirm ? <button className="ws-link" type="button" onClick={() => setConfirm(true)}>End setup mode</button>
+      : <span> End it now? It cannot be restarted. <button className="ws-link" type="button" onClick={() => void end()}>Yes, end setup mode</button>
+        <button className="ws-link" type="button" onClick={() => setConfirm(false)}>Cancel</button></span>}
+    {prompt}{error && <span className="ws-notice error" role="alert">{error}</span>}
   </div>;
 }
 
@@ -115,15 +185,16 @@ function UsersPanel({ data, units, onChange }: { data: People; units: Unit[]; on
 }
 
 function AddUserForm({ onDone }: { onDone: () => Promise<void> }) {
-  const { send, busy, notice, setNotice, prompt } = useRequest(onDone);
+  const { send, req, busy, notice, setNotice, prompt, secretView } = useRequest(onDone);
   const [form, setForm] = useState({ first_name: '', last_name: '', email: '', method: 'invitation' });
   async function submit(event: React.FormEvent) {
     event.preventDefault();
     if (!form.first_name.trim() || !form.last_name.trim() || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(form.email.trim())) {
       setNotice({ tone: 'error', text: 'Enter a first name, a last name and a valid email address.' }); return;
     }
-    const done = await send(() => call('customer-admin/members', { method: 'POST', body: { ...form, email: form.email.trim() } }),
-      `Request sent to add ${form.first_name.trim()} ${form.last_name.trim()}. The account is created when another administrator approves it under Approvals.`);
+    const done = await send(() => req('customer-admin/members', { method: 'POST', body: { ...form, email: form.email.trim() } }),
+      `Request sent to add ${form.first_name.trim()} ${form.last_name.trim()}. The account is created when another administrator approves it under Approvals.`,
+      undefined, form.email.trim());
     if (done) setForm({ first_name: '', last_name: '', email: '', method: 'invitation' });
   }
   return <section className="ws-panel" aria-labelledby="add-user-title">
@@ -139,6 +210,7 @@ function AddUserForm({ onDone }: { onDone: () => Promise<void> }) {
     </form>
     {prompt}
     <NoticeLine notice={notice} />
+    {secretView}
   </section>;
 }
 
@@ -152,15 +224,17 @@ function TemporaryPassword({ secret, onClose }: { secret: { email: string; passw
 }
 
 function ManagePerson({ person, data, units, assigned, onChange }: { person: Person; data: People; units: Unit[]; assigned: Assignment[]; onChange: () => Promise<void> }) {
-  const { send, busy, notice, prompt } = useRequest(onChange);
-  const tree = useMemo(() => unitTree(units), [units]);
+  const { send, req, busy, notice, prompt, secretView } = useRequest(onChange);
+  const { planned } = useContext(AdminContext);
+  const tree = useMemo(() => unitTree([...units, ...planned.units]), [units, planned]);
+  const roles = useMemo(() => [...data.roles.map(r => ({ role_id: r.role_id, name: r.name })), ...planned.roles], [data.roles, planned]);
   const [role, setRole] = useState(data.roles[0]?.role_id ?? '');
   const [unit, setUnit] = useState(tree[0]?.node_id ?? '');
   const [confirmSuspend, setConfirmSuspend] = useState(false);
   const id = person.principal_id;
   const admin = person.kind === 'administrator';
   const assign = (role_id: string, scope_node_id: string, value: boolean) =>
-    send(() => call('customer-admin/assignments', { method: 'POST', body: { principal_id: id, role_id, scope_node_id, assign: value } }));
+    send(() => req('customer-admin/assignments', { method: 'POST', body: { principal_id: id, role_id, scope_node_id, assign: value } }));
   const suspend = () => send(() => call(admin ? `customer-admin/administrators/${id}/suspension` : `customer-admin/members/${id}/suspension`, { method: 'POST' }),
     `${personName(person)} is suspended now and signed out everywhere. Restoring needs the approval of a second administrator.`)
     .then(() => setConfirmSuspend(false));
@@ -170,26 +244,26 @@ function ManagePerson({ person, data, units, assigned, onChange }: { person: Per
     {assigned.length > 0 && <ul className="ws-list">{assigned.map(a => <li key={a.role_id + a.scope_node_id}>
       {data.roles.find(r => r.role_id === a.role_id)?.name ?? 'Role'} in {units.find(u => u.node_id === a.scope_node_id)?.name ?? 'Organisation'}
       <button className="ws-link" type="button" disabled={busy} onClick={() => void assign(a.role_id, a.scope_node_id, false)}>Request removal</button></li>)}</ul>}
-    {data.roles.length === 0 ? <p className="ws-muted">Create a role first under Roles.</p> : <div className="ws-form ws-inline">
-      <label>Role<select value={role} onChange={e => setRole(e.target.value)}>{data.roles.map(r => <option key={r.role_id} value={r.role_id}>{r.name}</option>)}</select></label>
+    {roles.length === 0 ? <p className="ws-muted">Create a role first under Roles.</p> : <div className="ws-form ws-inline">
+      <label>Role<select value={role || roles[0]?.role_id} onChange={e => setRole(e.target.value)}>{roles.map(r => <option key={r.role_id} value={r.role_id}>{r.name}</option>)}</select></label>
       <label>In unit<select value={unit} onChange={e => setUnit(e.target.value)}>{tree.map(u => <option key={u.node_id} value={u.node_id}>{' '.repeat(u.depth)}{u.name}</option>)}</select></label>
-      <button className="ws-button small" type="button" disabled={busy || !role || !unit} onClick={() => void assign(role, unit, true)}>Request role</button>
+      <button className="ws-button small" type="button" disabled={busy || !(role || roles[0]) || !unit} onClick={() => void assign(role || roles[0].role_id, unit, true)}>Request role</button>
     </div>}
     <p className="ws-muted">A role in a unit also covers its sub-units.</p>
     <h3>Account</h3>
     <div className="ws-actions">
       {!admin && person.stage === 'invited' && person.status === 'active' && <>
         <button className="ws-button secondary small" type="button" disabled={busy}
-          onClick={() => void send(() => call(`customer-admin/members/${id}/credentials`, { method: 'POST', body: { method: 'invitation' } }))}>Request new onboarding email</button>
+          onClick={() => void send(() => req(`customer-admin/members/${id}/credentials`, { method: 'POST', body: { method: 'invitation' } }))}>Request new onboarding email</button>
         <button className="ws-button secondary small" type="button" disabled={busy}
-          onClick={() => void send(() => call(`customer-admin/members/${id}/credentials`, { method: 'POST', body: { method: 'temporary_password' } }))}>Request new temporary password</button></>}
+          onClick={() => void send(() => req(`customer-admin/members/${id}/credentials`, { method: 'POST', body: { method: 'temporary_password' } }), REQUESTED, undefined, person.email ?? undefined)}>Request new temporary password</button></>}
       {!admin && person.status === 'active' && <button className="ws-button secondary small" type="button" disabled={busy}
-        onClick={() => void send(() => call(`customer-admin/people/${id}/administrator`, { method: 'POST', body: { appoint: true } }))}>Request administrator appointment</button>}
+        onClick={() => void send(() => req(`customer-admin/people/${id}/administrator`, { method: 'POST', body: { appoint: true } }))}>Request administrator appointment</button>}
       {admin && person.status !== 'suspended' && <button className="ws-button secondary small" type="button" disabled={busy}
-        onClick={() => void send(() => call(`customer-admin/people/${id}/administrator`, { method: 'POST', body: { appoint: false } }))}>
+        onClick={() => void send(() => req(`customer-admin/people/${id}/administrator`, { method: 'POST', body: { appoint: false } }))}>
         {person.is_self ? 'Request removal of my administrator authority' : 'Request removal of administrator authority'}</button>}
       {person.status === 'suspended' && <button className="ws-button secondary small" type="button" disabled={busy}
-        onClick={() => void send(() => call(`customer-admin/people/${id}/restore`, { method: 'POST', body: { administrator: admin } }))}>Request restoration</button>}
+        onClick={() => void send(() => req(`customer-admin/people/${id}/restore`, { method: 'POST', body: { administrator: admin } }))}>Request restoration</button>}
       {!person.is_self && person.status !== 'suspended' && !confirmSuspend && <button className="ws-button danger small" type="button" disabled={busy}
         onClick={() => setConfirmSuspend(true)}>Suspend now</button>}
     </div>
@@ -200,6 +274,7 @@ function ManagePerson({ person, data, units, assigned, onChange }: { person: Per
     </div>}
     {prompt}
     <NoticeLine notice={notice} />
+    {secretView}
   </div>;
 }
 
@@ -222,13 +297,13 @@ function RolesPanel({ data, onChange }: { data: People; onChange: () => Promise<
 }
 
 function RoleEditor({ role, onClose, onChange }: { role: Role | null; onClose: () => void; onChange: () => Promise<void> }) {
-  const { send, busy, notice, setNotice, prompt } = useRequest(onChange);
+  const { send, req, busy, notice, setNotice, prompt } = useRequest(onChange);
   const [name, setName] = useState(role?.name ?? '');
   const [permissions, setPermissions] = useState<string[]>(role?.permissions ?? ['knowledge:read']);
   async function save(event: React.FormEvent) {
     event.preventDefault();
     if (!name.trim()) { setNotice({ tone: 'error', text: 'Enter a name for the role.' }); return; }
-    await send(() => call(role ? `customer-admin/roles/${role.role_id}` : 'customer-admin/roles',
+    await send(() => req(role ? `customer-admin/roles/${role.role_id}` : 'customer-admin/roles',
       { method: role ? 'PUT' : 'POST', body: { name: name.trim(), permissions: [...permissions].sort() } }));
   }
   return <section className="ws-panel" aria-labelledby="role-editor-title">
@@ -244,7 +319,7 @@ function RoleEditor({ role, onClose, onChange }: { role: Role | null; onClose: (
         <button className="ws-button" type="submit" disabled={busy}>{busy ? 'Sending…' : 'Request this role'}</button>
         <button className="ws-button secondary" type="button" onClick={onClose} disabled={busy}>Close</button>
         {role && <button className="ws-button danger" type="button" disabled={busy}
-          onClick={() => void send(() => call(`customer-admin/roles/${role.role_id}`, { method: 'DELETE' }))}>Request deletion</button>}
+          onClick={() => void send(() => req(`customer-admin/roles/${role.role_id}`, { method: 'DELETE' }))}>Request deletion</button>}
       </div>
     </form>
     {prompt}
@@ -254,9 +329,11 @@ function RoleEditor({ role, onClose, onChange }: { role: Role | null; onClose: (
 
 // ---------------------------------------------------------------- structure
 function StructurePanel({ units, onChange }: { units: Unit[]; onChange: () => Promise<void> }) {
-  const tree = useMemo(() => unitTree(units), [units]);
+  const { planned } = useContext(AdminContext);
+  const plannedIds = useMemo(() => new Set(planned.units.map(u => u.node_id)), [planned]);
+  const tree = useMemo(() => unitTree([...units, ...planned.units]), [units, planned]);
   const [editing, setEditing] = useState<{ node?: Unit; parent?: string } | null>(null);
-  const { send, busy, notice, setNotice, prompt } = useRequest(onChange);
+  const { send, req, busy, notice, setNotice, prompt } = useRequest(onChange);
   return <section className="ws-panel" aria-labelledby="structure-title">
     <div className="ws-panel-head"><h2 id="structure-title">Organisation structure</h2></div>
     <p className="ws-muted">Departments and teams decide where knowledge belongs and where roles apply. Changes take effect after approval by a second administrator.</p>
@@ -265,20 +342,21 @@ function StructurePanel({ units, onChange }: { units: Unit[]; onChange: () => Pr
       <strong>{node.name}</strong>
       <span className="ws-tree-actions">
         <button className="ws-link" type="button" onClick={() => setEditing({ parent: node.node_id })}>Add unit</button>
-        <button className="ws-link" type="button" onClick={() => setEditing({ node })}>{node.parent_node_id ? 'Edit' : 'Rename'}</button>
-        {node.parent_node_id && <button className="ws-link danger" type="button" disabled={busy}
-          onClick={() => void send(() => call(`customer-admin/structure/${encodeURIComponent(node.node_id)}`, { method: 'DELETE' }))}>Remove</button>}
+        {!plannedIds.has(node.node_id) && <button className="ws-link" type="button" onClick={() => setEditing({ node })}>{node.parent_node_id ? 'Edit' : 'Rename'}</button>}
+        {node.parent_node_id && !plannedIds.has(node.node_id) && <button className="ws-link danger" type="button" disabled={busy}
+          onClick={() => void send(() => req(`customer-admin/structure/${encodeURIComponent(node.node_id)}`, { method: 'DELETE' }))}>Remove</button>}
       </span></li>)}</ul>
     {prompt}
     <NoticeLine notice={notice} />
     {editing && <UnitEditor tree={tree} node={editing.node} parent={editing.parent} onClose={() => setEditing(null)} onChange={onChange}
-      onRequested={() => { setEditing(null); setNotice({ tone: 'success', text: REQUESTED }); }} />}
+      onRequested={text => { setEditing(null); setNotice({ tone: 'success', text }); }} />}
   </section>;
 }
 
-function UnitEditor({ tree, node, parent, onClose, onChange, onRequested }: { tree: (Unit & { depth: number })[]; node?: Unit; parent?: string; onClose: () => void; onChange: () => Promise<void>; onRequested: () => void }) {
+function UnitEditor({ tree, node, parent, onClose, onChange, onRequested }: { tree: (Unit & { depth: number })[]; node?: Unit; parent?: string; onClose: () => void; onChange: () => Promise<void>; onRequested: (text: string) => void }) {
   const root = !!node && !node.parent_node_id;
-  const { send, busy, notice, setNotice, prompt } = useRequest(onChange);
+  const { send, req, busy, notice, setNotice, prompt } = useRequest(onChange);
+  const { batch } = useContext(AdminContext);
   const [name, setName] = useState(node?.name ?? '');
   const [type, setType] = useState(node?.node_type && node.node_type !== 'root' && !root ? node.node_type : 'department');
   const [parentId, setParentId] = useState(node?.parent_node_id ?? parent ?? tree[0]?.node_id ?? '');
@@ -286,8 +364,14 @@ function UnitEditor({ tree, node, parent, onClose, onChange, onRequested }: { tr
     event.preventDefault();
     if (!name.trim()) { setNotice({ tone: 'error', text: 'Enter a name.' }); return; }
     const body = { name: name.trim(), node_type: root ? 'unit' : type, parent_node_id: root ? node!.node_id : parentId };
-    if (await send(() => node ? call(`customer-admin/structure/${encodeURIComponent(node.node_id)}`, { method: 'PUT', body })
-      : call('customer-admin/structure', { method: 'POST', body }))) onRequested();
+    let state = '';
+    if (await send(async () => {
+      const r = await (node ? req(`customer-admin/structure/${encodeURIComponent(node.node_id)}`, { method: 'PUT', body })
+        : req('customer-admin/structure', { method: 'POST', body }));
+      state = (r.data as { status?: string } | undefined)?.status ?? '';
+      return r;
+    })) onRequested(state === 'draft' ? `Added to the batch “${batch?.title ?? ''}”. Submit the batch under Approvals when it is complete.`
+      : state === 'completed' ? 'Done. Applied immediately (organisation setup mode) and recorded in the history.' : REQUESTED);
   }
   return <form className="ws-form ws-subform" onSubmit={save} noValidate aria-label={node ? 'Edit unit' : 'Add unit'}>
     <h3>{node ? `Edit ${node.name}` : 'Add a unit'}</h3>
@@ -304,33 +388,105 @@ function UnitEditor({ tree, node, parent, onClose, onChange, onRequested }: { tr
 
 // ---------------------------------------------------------------- approvals
 const STATUS: Record<string, [string, string]> = {
+  draft: ['Draft (not submitted)', 'neutral'],
   pending: ['Waiting for approval', 'pending'], approved: ['Approved, being applied', 'pending'], completed: ['Approved and applied', 'positive'],
   rejected: ['Rejected', 'warning'], failed: ['Not applied', 'warning'], withdrawn: ['Withdrawn', 'neutral'], expired: ['Expired', 'neutral'],
 };
 
 function ApprovalsPanel({ onChange }: { onChange: () => Promise<void> }) {
+  const { batch, setBatch } = useContext(AdminContext);
+  const { ensureFresh, prompt } = useAuthenticatorStepUp();
   const [data, setData] = useState<Approvals | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [title, setTitle] = useState('');
+  const [selected, setSelected] = useState<string[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState<Notice>(null);
   const load = useCallback(async () => {
     const r = await call<Approvals>('customer-admin/approvals');
     if (r.ok && r.data) { setData(r.data); setError(null); } else setError(r.detail);
   }, []);
   useEffect(() => { void load(); }, [load]);
   const refresh = useCallback(async () => { await Promise.all([load(), onChange()]); }, [load, onChange]);
+  async function act(go: () => Promise<Sent>, done: (data: unknown) => string) {
+    setBusy(true); setNotice(null);
+    try {
+      const sent = await withStepUp(ensureFresh, go);
+      if (!sent) return null;
+      if (!sent.ok) { setNotice({ tone: 'error', text: sent.detail }); return null; }
+      setNotice({ tone: 'success', text: done(sent.data) }); announce(); await refresh(); return sent.data;
+    } finally { setBusy(false); }
+  }
+  async function startBatch(event: React.FormEvent) {
+    event.preventDefault();
+    if (!title.trim()) { setNotice({ tone: 'error', text: 'Give the batch a short name, for example “Finance department set-up”.' }); return; }
+    const created = await act(() => call('customer-admin/batches', { method: 'POST', body: { title: title.trim() } }),
+      () => `Batch “${title.trim()}” started. Request the changes under Users, Roles and Organisation structure; they are added to this batch.`) as { batch_id?: string } | null;
+    if (created?.batch_id) { setBatch({ id: created.batch_id, title: title.trim() }); setTitle(''); }
+  }
+  async function approveSelected() {
+    const ids = selected;
+    const result = await act(() => call('customer-admin/approvals/approve', { method: 'POST', body: { request_ids: ids } }), raw => {
+      const rows = ((raw as { results?: { status: string }[] })?.results ?? []);
+      const applied = rows.filter(r => r.status === 'completed').length;
+      const failed = rows.filter(r => r.status === 'failed').length;
+      const waiting = rows.filter(r => r.status === 'pending').length;
+      return [`${applied} applied`, failed ? `${failed} not applied (see each request)` : '', waiting ? `${waiting} still waiting: select them together with the changes they depend on` : '']
+        .filter(Boolean).join('; ') + '.';
+    });
+    if (result) setSelected([]);
+  }
   if (error) return <p className="ws-notice error" role="alert">{error}</p>;
   if (!data) return <p className="ws-muted" role="status">Loading…</p>;
   const open = data.requests.filter(r => r.status === 'pending');
   const mine = open.filter(r => r.requested_by_me);
   const toDecide = open.filter(r => r.can_decide);
   const others = open.filter(r => !r.requested_by_me && !r.can_decide);
-  const done = data.requests.filter(r => r.status !== 'pending');
+  const done = data.requests.filter(r => r.status !== 'pending' && r.status !== 'draft');
+  const drafts = data.batches.filter(b => b.mine && b.status === 'draft');
+  const toggle = (id: string) => setSelected(selected.includes(id) ? selected.filter(x => x !== id) : [...selected, id]);
   return <>
     <section className="ws-panel" aria-labelledby="approvals-title">
       <h2 id="approvals-title">Approvals</h2>
       <p className="ws-muted">Administrative changes need two administrator accounts: one requests, another approves. Nothing changes until a request is approved; BRI checks everything again at that moment. Suspending someone in an emergency takes effect immediately.</p>
       {!data.can_approve && <p className="ws-notice warning" role="note">You cannot approve requests yet: only confirmed, eligible administrator accounts can approve.</p>}
+      {!batch && <form className="ws-form ws-inline" onSubmit={startBatch} noValidate aria-label="Start a batch">
+        <label>Prepare several changes as one batch<input value={title} maxLength={120} placeholder="Batch name, for example “Finance department set-up”" onChange={e => setTitle(e.target.value)} /></label>
+        <button className="ws-button secondary small" type="submit" disabled={busy}>Start a batch</button></form>}
+      {prompt}
+      <NoticeLine notice={notice} />
     </section>
-    <RequestList title="Waiting for your decision" empty="Nothing is waiting for your decision." items={toDecide} onChange={refresh} />
+    {drafts.map(b => {
+      const items = data.requests.filter(r => r.batch_id === b.batch_id && r.status === 'draft');
+      return <section key={b.batch_id} className="ws-panel" aria-label={`Batch ${b.title}`} data-batch={b.title}>
+        <div className="ws-panel-head"><h2>Batch in preparation: {b.title}</h2><span className="ws-count">{items.length}</span></div>
+        <p className="ws-muted">Only you can see this batch until you submit it. Changes that depend on each other (for example a role and its assignment) are applied together, in a safe order.</p>
+        {items.length === 0 ? <p className="ws-empty">No changes yet. Request changes under Users, Roles and Organisation structure while this batch is active.</p>
+          : <ul className="ws-requests">{items.map(r => <RequestCard key={r.request_id} item={r} onChange={refresh} />)}</ul>}
+        <div className="ws-actions">
+          {batch?.id !== b.batch_id && <button className="ws-button secondary small" type="button" disabled={busy} onClick={() => setBatch({ id: b.batch_id, title: b.title })}>Add changes to this batch</button>}
+          <button className="ws-button small" type="button" disabled={busy || items.length === 0}
+            onClick={() => void act(() => call(`customer-admin/batches/${b.batch_id}/submit`, { method: 'POST' }),
+              raw => { if (batch?.id === b.batch_id) setBatch(null); return `Batch “${b.title}” submitted: ${(raw as { changes?: number })?.changes ?? items.length} changes wait for another administrator.`; })}>Submit batch for approval</button>
+          <button className="ws-button danger small" type="button" disabled={busy}
+            onClick={() => void act(() => call(`customer-admin/batches/${b.batch_id}/withdraw`, { method: 'POST' }),
+              () => { if (batch?.id === b.batch_id) setBatch(null); return `Batch “${b.title}” discarded. Nothing was changed.`; })}>Discard batch</button>
+        </div>
+      </section>;
+    })}
+    <section className="ws-panel" aria-labelledby="waiting-for-your-decision">
+      <div className="ws-panel-head"><h2 id="waiting-for-your-decision">Waiting for your decision</h2><span className="ws-count">{toDecide.length}</span></div>
+      {toDecide.length === 0 ? <p className="ws-empty">Nothing is waiting for your decision.</p> : <>
+        <div className="ws-actions ws-select-bar">
+          <button className="ws-link" type="button" onClick={() => setSelected(selected.length === toDecide.length ? [] : toDecide.map(r => r.request_id))}>
+            {selected.length === toDecide.length ? 'Clear selection' : 'Select all'}</button>
+          <button className="ws-button small" type="button" disabled={busy || selected.length === 0} onClick={() => void approveSelected()}>
+            {busy ? 'Working…' : `Approve selected (${selected.length})`}</button>
+          <span className="ws-muted">Or decide each request on its own below.</span>
+        </div>
+        <ul className="ws-requests">{toDecide.map(r => <RequestCard key={r.request_id} item={r} onChange={refresh}
+          selected={selected.includes(r.request_id)} onSelect={() => toggle(r.request_id)} />)}</ul></>}
+    </section>
     <RequestList title="Your requests" empty="You have no open requests." items={mine} onChange={refresh} />
     {others.length > 0 && <RequestList title="Waiting for another administrator" empty="" items={others} onChange={refresh} />}
     <RequestList title="Completed, rejected and other requests" empty="No earlier requests." items={done} onChange={refresh} />
@@ -345,7 +501,7 @@ function RequestList({ title, empty, items, onChange }: { title: string; empty: 
   </section>;
 }
 
-function RequestCard({ item, onChange }: { item: ChangeRequest; onChange: () => Promise<void> }) {
+function RequestCard({ item, onChange, selected, onSelect }: { item: ChangeRequest; onChange: () => Promise<void>; selected?: boolean; onSelect?: () => void }) {
   const { ensureFresh, prompt } = useAuthenticatorStepUp();
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<Notice>(null);
@@ -391,7 +547,11 @@ function RequestCard({ item, onChange }: { item: ChangeRequest; onChange: () => 
   }
   return <li className="ws-request" data-request={item.title}>
     <div className="ws-request-head">
-      <div><strong>{item.title}</strong>{item.self_change && <span className="ws-tag">Own account</span>}
+      {onSelect && <input type="checkbox" className="ws-select" checked={!!selected} onChange={onSelect} aria-label={`Select: ${item.title}`} />}
+      <div className="ws-request-title"><strong>{item.title}</strong>{item.self_change && <span className="ws-tag">Own account</span>}
+        {item.batch_title && <span className="ws-tag">Batch: {item.batch_title}</span>}
+        {item.setup_mode && <span className="ws-tag">Setup mode</span>}
+        {item.depends_on.length > 0 && <span className="ws-tag" title="Applied together with the changes it depends on">Depends on {item.depends_on.length} other change{item.depends_on.length === 1 ? '' : 's'}</span>}
         <small className="ws-sub">Requested by {item.requested_by_me ? 'you' : item.requested_by} · {formatWhen(item.requested_at)}</small></div>
       <span className={`ws-pill tone-${tone}`}>{label}</span>
     </div>
@@ -413,6 +573,8 @@ function RequestCard({ item, onChange }: { item: ChangeRequest; onChange: () => 
         <button className="ws-button secondary small" type="button" disabled={busy} onClick={() => setRejecting(false)}>Cancel</button></div></div>}
     {item.status === 'pending' && item.requested_by_me && <div className="ws-actions">
       <button className="ws-button secondary small" type="button" disabled={busy} onClick={() => void withdraw()}>Withdraw request</button></div>}
+    {item.status === 'draft' && <div className="ws-actions">
+      <button className="ws-button secondary small" type="button" disabled={busy} onClick={() => void withdraw()}>Remove from batch</button></div>}
     {prompt}
     <NoticeLine notice={notice} />
     {secret && <TemporaryPassword secret={secret} onClose={() => { setSecret(null); void onChange(); }} />}

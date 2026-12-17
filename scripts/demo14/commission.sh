@@ -19,7 +19,7 @@ IAM_DIGEST=255eaff15b37f2fa5cf55900eeb15d5132b0fd71952af9bd7eb2a179a4844f7a
 AUTHORITY_DIGEST=aa5d365e9d1c302dd1e552712020a49c947cc2cffc52efe887fdd14141e083c8
 ONBOARDING_DIGEST=178d12e38ec05279794423eafccaf38cd10ff932a0eb1f8b566b2462eb73e71a
 COMMUNICATIONS_DIGEST=9c753a0405a0c081eba3de2750c74bf2d99be10eab2457c7620ffd1b43a67bea
-WORKSPACE_DIGEST=99f035be5170472ba3b0a16f8c2242efb8cd7b3ecdf351e7bfb6a4de7b1546ee
+WORKSPACE_DIGEST=cc50ef62da2322863a20c2ca8688aeb215dfe68c26eccab32c49df9fce888f7c
 WT="$HOME/.local/share/bri-demo08/demo12-qualification"
 SVC="$HOME/.config/bri/pg_service.conf"
 OWNER=bri-demo04-owner
@@ -236,11 +236,11 @@ install-communications)
   complete ;;
 install-workspace)
   # Release 4 (DB-6): customer modules, customer administration and the knowledge library. Requires 0012 installed and a
-  # binding qualification PASS log for REV with the Release 4 workflow (R4-1 to R4-6). Deploy the API and website first;
+  # binding qualification PASS log for REV with the Release 4 workflow (R4-1 to R4-9). Deploy the API and website first;
   # every Release 4 switch stays off until this phase has completed.
   rm -f "$STATE/check.ok"; "$0" check || stop "package check failed"
   qualified || stop "no binding qualification PASS log for $REV in $HANDOVER"
-  grep -q '^PASS R4-6\.' "$(ls -1t "$HANDOVER"/demo12-qualification-*.log | head -1)" \
+  grep -q '^PASS R4-9\.' "$(ls -1t "$HANDOVER"/demo12-qualification-*.log | head -1)" \
     || stop "the newest binding log lacks the Release 4 workflow"
   installer install-workspace --approve-install "$WORKSPACE_DIGEST" | tee "$STATE/install-workspace.out" | tee -a "$LOG"
   grep -q '^Installed\.' "$STATE/install-workspace.out" || stop "0013 not installed (see output); nothing further runs"

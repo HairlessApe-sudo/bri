@@ -44,6 +44,8 @@ CATEGORIES = ('policy', 'procedure', 'guidance', 'decision', 'lesson', 'referenc
 ROLE_PERMISSIONS = ('organisation:read', 'knowledge:read', 'knowledge:propose', 'knowledge:review', 'knowledge:publish',
                     'ai_question:ask')
 CUSTOMER_ADMIN_MFA_SECONDS = 15 * 60
+# The database decides the window: 15 minutes normally, 60 minutes for permitted changes in Organisation Setup Mode.
+SETUP_MODE_MFA_SECONDS = 60 * 60
 PLATFORM_MFA_SECONDS = 60 * 60
 MAX_UPLOAD_BYTES = 5 * 1024 * 1024
 MAX_BODY_CHARS = 200_000
@@ -187,6 +189,21 @@ class CredentialsChange(BaseModel):
     method: str = Field(pattern=r'^(invitation|temporary_password)$')
 
 
+class Selection(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    request_ids: list[UUID] = Field(min_length=1, max_length=100)
+
+
+class BatchTitle(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    title: str = Field(min_length=1, max_length=120)
+
+    @field_validator('title')
+    @classmethod
+    def plain(cls, value: str) -> str:
+        return _plain(value, 120)
+
+
 class Rejection(BaseModel):
     model_config = ConfigDict(extra='forbid')
     reason: str = Field(min_length=1, max_length=500)
@@ -223,7 +240,7 @@ def _admin_call(supabase_url: str, dsn: str, sql: str, args: tuple, *, fetch: st
 
 def _writer_args(identity: AuthenticatedIdentity) -> tuple:
     try:
-        totp = _totp(identity, CUSTOMER_ADMIN_MFA_SECONDS)
+        totp = _totp(identity, SETUP_MODE_MFA_SECONDS)
     except CustomerPreparationDenied as exc:
         raise Denied from exc
     return (*_session(identity), totp)
@@ -272,7 +289,8 @@ def _change_call(supabase_url: str, dsn: str, sql: str, args: tuple, *, fetch: s
             return cursor.fetchall() if fetch == 'all' else cursor.fetchone() if fetch == 'one' else None
     except psycopg.errors.InsufficientPrivilege as exc:
         message = exc.diag.message_primary or ''
-        if message.startswith(('You cannot decide your own request', 'Only a confirmed, eligible administrator')):
+        if message.startswith(('You cannot decide your own request', 'Only a confirmed, eligible administrator',
+                               'Changes that need a second administrator')):
             raise Refused(403, message) from exc
         raise Denied from exc
     except psycopg.Error as exc:
@@ -287,32 +305,41 @@ KINDS = ('role.save', 'role.delete', 'role.assign', 'role.unassign', 'member.add
 
 
 def request_change(supabase_url: str, dsn: str, identity: AuthenticatedIdentity, customer: str, kind: str,
-                   subject: UUID | None, target: str, proposed: dict, request_id: UUID) -> dict:
-    """Records an administrative change as a request. Nothing changes until a second administrator approves it."""
+                   subject: UUID | None, target: str, proposed: dict, request_id: UUID, batch: UUID | None = None,
+                   transport=None) -> dict:
+    """Records an administrative change: a request for a second administrator, a draft in the given batch, or (in
+    Organisation Setup Mode, for permitted changes) applied at once. The database decides which."""
     if kind not in KINDS:
         raise Invalid('Unknown administrative change.')
-    row = _change_call(supabase_url, dsn, 'SELECT bri.request_admin_change(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)',
-                       (customer, *_writer_args(identity), kind, subject, target, json.dumps(proposed), request_id))
-    return {'request_id': str(row[0]), 'status': 'pending', 'kind': kind}
+    args = _writer_args(identity)
+    change, status = _change_call(supabase_url, dsn, 'SELECT * FROM bri.request_admin_change(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)',
+                                  (customer, *args, kind, subject, target, json.dumps(proposed), batch, request_id))
+    reply = {'request_id': str(change), 'status': status, 'kind': kind}
+    if status == 'approved':  # setup mode: an account change carried out at the provider right away
+        reply.update(_complete_account_change(supabase_url, dsn, identity, customer, change, args, request_id, transport))
+    if reply['status'] == 'completed':
+        reply['setup_mode'] = True
+    return reply
 
 
-def request_role(supabase_url, dsn, identity, customer, role_id: str | None, payload: RoleDefinition, request_id) -> dict:
+def request_role(supabase_url, dsn, identity, customer, role_id: str | None, payload: RoleDefinition, request_id,
+                 batch: UUID | None = None) -> dict:
     role = role_id or role_id_for(payload.name)
     if not re.fullmatch(r'cr-[a-z0-9][a-z0-9-]{1,40}', role):
         raise NotFound
     return request_change(supabase_url, dsn, identity, customer, 'role.save', None, role,
-                          {'name': payload.name, 'permissions': payload.permissions}, request_id)
+                          {'name': payload.name, 'permissions': payload.permissions}, request_id, batch)
 
 
 def request_node(supabase_url, dsn, identity, customer, node_id: str | None, payload: NodeChange, request_id,
-                 root_type: str | None = None) -> dict:
+                 root_type: str | None = None, batch: UUID | None = None) -> dict:
     """root_type: the organisation itself (only its name can change; its type and position stay)."""
     node = node_id or f'unit-{uuid4().hex[:12]}'
     proposed = {'name': payload.name, 'node_type': payload.node_type, 'parent_node_id': payload.parent_node_id}
     if root_type is not None:
         proposed = {'name': payload.name, 'node_type': root_type, 'parent_node_id': None}
     return request_change(supabase_url, dsn, identity, customer, 'structure.update' if node_id else 'structure.create',
-                          None, node, proposed, request_id)
+                          None, node, proposed, request_id, batch)
 
 
 def suspend_member(supabase_url: str, dsn: str, identity: AuthenticatedIdentity, customer: str, subject: UUID,
@@ -321,6 +348,76 @@ def suspend_member(supabase_url: str, dsn: str, identity: AuthenticatedIdentity,
     _change_call(supabase_url, dsn, 'SELECT bri.suspend_customer_member(%s,%s,%s,%s,%s,%s,%s)',
                  (customer, *_writer_args(identity), subject, request_id))
     return {'principal_id': str(subject), 'status': 'suspended'}
+
+
+def create_batch(supabase_url, dsn, identity, customer, title: str, request_id) -> dict:
+    row = _change_call(supabase_url, dsn, 'SELECT bri.create_admin_batch(%s,%s,%s,%s,%s,%s,%s)',
+                       (customer, *_writer_args(identity), title, request_id))
+    return {'batch_id': str(row[0]), 'title': title, 'status': 'draft'}
+
+
+def submit_batch(supabase_url, dsn, identity, customer, batch: UUID, request_id) -> dict:
+    row = _change_call(supabase_url, dsn, 'SELECT bri.submit_admin_batch(%s,%s,%s,%s,%s,%s,%s)',
+                       (customer, *_writer_args(identity), batch, request_id))
+    return {'batch_id': str(batch), 'status': 'submitted', 'changes': int(row[0])}
+
+
+def withdraw_batch(supabase_url, dsn, identity, customer, batch: UUID, request_id) -> dict:
+    _change_call(supabase_url, dsn, 'SELECT bri.withdraw_admin_batch(%s,%s,%s,%s,%s,%s,%s)',
+                 (customer, *_writer_args(identity), batch, request_id))
+    return {'batch_id': str(batch), 'status': 'withdrawn'}
+
+
+def approve_selected(supabase_url, dsn, identity, customer, changes: list[UUID], request_id, transport=None) -> dict:
+    """Approve several requests in one action. Dependent changes are applied together or not at all; account changes
+    are then carried out at the provider one by one (each completes or fails on its own)."""
+    args = _writer_args(identity)
+    rows = _change_call(supabase_url, dsn, 'SELECT * FROM bri.decide_admin_changes(%s,%s,%s,%s,%s,%s,%s)',
+                        (customer, *args, [str(c) for c in changes], request_id), fetch='all')
+    results = []
+    for change, status, outcome, kind, subject in rows:
+        item = {'request_id': str(change), 'status': status, 'outcome': outcome, 'kind': kind}
+        if status == 'approved':
+            item.update(_complete_account_change(supabase_url, dsn, identity, customer, change, args, request_id, transport))
+        results.append(item)
+    return {'results': results}
+
+
+def read_setup_mode(supabase_url, dsn, identity, customer) -> dict:
+    """Platform view of Organisation Setup Mode for one customer (BRS Platform Administration)."""
+    uid, sid, issuer = _session(identity)
+    row = _change_call(supabase_url, dsn, 'SELECT * FROM bri.read_customer_setup_mode(%s,%s,%s,%s)', (uid, sid, issuer, customer))
+    active, enabled, expires, ended, until, can_enable = row
+    return {'active': bool(active), 'enabled_at': _iso(enabled), 'expires_at': _iso(expires), 'ended_at': _iso(ended),
+            'available_until': _iso(until), 'can_enable': bool(can_enable)}
+
+
+def set_setup_mode(supabase_url, dsn, identity, customer, turn_on: bool, request_id) -> dict:
+    try:
+        totp = _totp(identity, PLATFORM_MFA_SECONDS)
+    except CustomerPreparationDenied as exc:
+        raise Denied from exc
+    uid, sid, issuer = _session(identity)
+    _change_call(supabase_url, dsn, 'SELECT * FROM bri.set_customer_setup_mode(%s,%s,%s,%s,%s,%s,%s)',
+                 (customer, uid, sid, issuer, totp, turn_on, request_id), fetch='all')
+    return read_setup_mode(supabase_url, dsn, identity, customer)
+
+
+def read_customer_setup(supabase_url, dsn, identity, customer) -> dict:
+    uid, sid, issuer = _session(identity)
+    active, enabled, expires, ended = _change_call(supabase_url, dsn, 'SELECT * FROM bri.read_customer_setup(%s,%s,%s,%s)',
+                                                   (customer, uid, sid, issuer))
+    return {'active': bool(active), 'enabled_at': _iso(enabled), 'expires_at': _iso(expires), 'ended_at': _iso(ended)}
+
+
+def end_customer_setup(supabase_url, dsn, identity, customer, request_id) -> dict:
+    try:
+        totp = _totp(identity, CUSTOMER_ADMIN_MFA_SECONDS)
+    except CustomerPreparationDenied as exc:
+        raise Denied from exc
+    uid, sid, issuer = _session(identity)
+    _change_call(supabase_url, dsn, 'SELECT bri.end_customer_setup(%s,%s,%s,%s,%s,%s)', (customer, uid, sid, issuer, totp, request_id))
+    return read_customer_setup(supabase_url, dsn, identity, customer)
 
 
 def decide_change(supabase_url: str, dsn: str, identity: AuthenticatedIdentity, customer: str, change: UUID,
@@ -497,7 +594,7 @@ def read_changes(supabase_url: str, dsn: str, identity: AuthenticatedIdentity, c
     eligible_me = next((p.get('eligible', False) for p in people if p['is_self']), False)
     out = []
     for (rid, kind, subject, target, proposed, current, by, at, expires, status, reviewer, decided, reason, outcome,
-         completed) in rows:
+         completed, batch, batch_title, depends, waived, submitted) in rows:
         subject_name = names.get(str(subject), 'a user') if subject else ''
         out.append({'request_id': str(rid), 'kind': kind, 'target': target, **describe_change(kind, subject_name, target, proposed, current, units),
                     'subject': subject_name or None, 'requested_by': names.get(str(by), 'An administrator'),
@@ -506,8 +603,16 @@ def read_changes(supabase_url: str, dsn: str, identity: AuthenticatedIdentity, c
                     'decided_at': _iso(decided), 'rejection_reason': reason, 'outcome': outcome, 'completed_at': _iso(completed),
                     'can_decide': status == 'pending' and str(by) != me and bool(eligible_me),
                     'self_change': bool(subject) and str(subject) == str(by),
-                    'about_me': bool(subject) and str(subject) == me})
+                    'about_me': bool(subject) and str(subject) == me,
+                    'batch_id': str(batch) if batch else None, 'batch_title': batch_title,
+                    # Drafts carry their proposal so the author can use planned roles and units in the same batch.
+                    'proposed': proposed if status == 'draft' and kind in ('role.save', 'structure.create') else None,
+                    'depends_on': [str(d) for d in depends or []], 'setup_mode': bool(waived), 'submitted_at': _iso(submitted)})
+    batches = _change_call(supabase_url, dsn, 'SELECT * FROM bri.read_admin_batches(%s,%s,%s,%s)', (customer, uid, sid, issuer), fetch='all')
     return {'requests': out, 'can_approve': bool(eligible_me),
+            'batches': [{'batch_id': str(b), 'title': title, 'mine': str(by) == me, 'created_at': _iso(at), 'status': st,
+                         'submitted_at': _iso(sub)} for b, title, by, at, st, sub in batches],
+            'setup': read_customer_setup(supabase_url, dsn, identity, customer),
             'eligible_administrators': sum(1 for p in people if p.get('eligible'))}
 
 
@@ -515,6 +620,9 @@ ADMIN_EVENT_LABELS = {
     'tenant.change.requested': 'Change requested', 'tenant.change.approved': 'Change approved',
     'tenant.change.rejected': 'Change rejected', 'tenant.change.withdrawn': 'Request withdrawn',
     'tenant.change.completed': 'Change applied', 'tenant.change.failed': 'Change not applied',
+    'tenant.change.setup_applied': 'Applied during organisation setup', 'tenant.setup_mode.ended': 'Organisation setup mode ended',
+    'platform.customer.setup_mode_enabled': 'Organisation setup mode activated by Black Raven Studios',
+    'platform.customer.setup_mode_ended': 'Organisation setup mode ended by Black Raven Studios',
     'tenant.member.added': 'User added', 'tenant.member.suspended': 'User suspended', 'tenant.member.restored': 'User restored',
     'tenant.member.credentials_issued': 'New sign-in details issued',
     'tenant.role.saved': 'Role saved', 'tenant.role.deleted': 'Role deleted', 'tenant.role.assigned': 'Role assigned',

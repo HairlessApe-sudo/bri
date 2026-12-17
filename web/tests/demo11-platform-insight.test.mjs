@@ -27,7 +27,8 @@ test('audit helpers: filters cover exactly the platform lifecycle and onboarding
   const types = insight.AUDIT_FILTERS.map(([v]) => v).filter(Boolean);
   assert.deepEqual(types.sort(), ['platform.client.activated', 'platform.client_admin.onboarding_issued', 'platform.client_admin.onboarding_sent',
     'platform.client_admin.prepared', 'platform.client_admin.recovery_prepared',
-    'platform.client_admin.suspended', 'platform.customer.module_disabled', 'platform.customer.module_enabled', 'platform.tenant.created',
+    'platform.client_admin.suspended', 'platform.customer.module_disabled', 'platform.customer.module_enabled',
+    'platform.customer.setup_mode_enabled', 'platform.customer.setup_mode_ended', 'platform.tenant.created',
     'tenant.client_admin.confirmed', 'tenant.client_admin.suspended']);
   assert.equal(insight.outcomeLabel('success', 'platform.client_admin.onboarding_sent'), 'Accepted by mail server');
   assert.equal(insight.outcomeLabel('failure', 'platform.client_admin.onboarding_sent'), 'Sending failed');

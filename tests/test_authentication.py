@@ -334,3 +334,19 @@ class AccountSetupVerification(unittest.IsolatedAsyncioTestCase):
                 "factors": [{"factor_type": "totp", "status": "verified"}]}
         identity = await self.verifier(user).verify_account_setup(make_token())
         self.assertEqual(identity.assurance_level, "aal2")
+
+
+class MandatoryPasswordReplacement(AccountSetupVerification):
+    """Release 4: a temporary password set by BRI is carried on the verified identity, so the API refuses a BRI session
+    until the user has chosen their own password, even after setting up an authenticator (aal2)."""
+
+    async def test_flag_follows_the_provider_account(self) -> None:
+        cases = (({"app_metadata": {"bri_password_change_required": True}}, True),
+                 ({"app_metadata": {"bri_password_change_required": False}}, False),
+                 ({"app_metadata": {}}, False),
+                 ({"user_metadata": {"bri_password_change_required": True}}, False))  # user metadata is user-writable
+        for extra, expected in cases:
+            user = {**extra, "factors": [{"factor_type": "totp", "status": "verified"}]}
+            with self.subTest(user=user):
+                identity = await self.verifier(user).verify(make_token())
+                self.assertIs(identity.password_change_required, expected)
