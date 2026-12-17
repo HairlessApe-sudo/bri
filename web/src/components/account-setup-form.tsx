@@ -19,12 +19,14 @@ export function AccountSetupForm({ enabled }: { enabled: boolean }) {
   const [repeat, setRepeat] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [email, setEmail] = useState<string | null>(null);
+  const [userId, setUserId] = useState<string | null>(null);
 
   async function continueWithAccount(cancelled = () => false) {
     const auth = createSupabaseBrowserClient().auth;
     const { data: userData } = await auth.getUser();
     if (!userData?.user) { router.replace('/login?reason=session-expired'); return; }
     setEmail(userData.user.email ?? null);
+    setUserId(userData.user.id);
     if (!accountSetupRequired(userData.user.app_metadata)) { router.replace(ADMINISTRATOR_CONFIRMATION); return; }
     const { data: factors } = await auth.mfa.listFactors();
     const verified = Boolean(factors?.totp?.some(f => f.status === 'verified'));
@@ -88,7 +90,7 @@ export function AccountSetupForm({ enabled }: { enabled: boolean }) {
       setPassword(''); setRepeat('');
       try {
         const auth = createSupabaseBrowserClient().auth;
-        try { window.sessionStorage.setItem(ONBOARDING_CONTINUATION_KEY, '1'); } catch { /* the onboarding page is reached anyway */ }
+        try { if (userId) window.sessionStorage.setItem(ONBOARDING_CONTINUATION_KEY, userId); } catch { /* the onboarding page is reached anyway */ }
         await auth.signOut({ scope: 'local' }).catch(() => {});
         const signedIn = email ? await auth.signInWithPassword({ email, password: chosen }) : null;
         if (!signedIn || signedIn.error || !signedIn.data?.session) { router.replace('/login?reason=account-password-set'); return; }
@@ -99,7 +101,7 @@ export function AccountSetupForm({ enabled }: { enabled: boolean }) {
   }
 
   if (phase === 'checking' || phase === 'opening') return <p className="auth-notice" role="status">{phase === 'opening' ? 'Opening your setup link…' : 'Checking your account…'}</p>;
-  if (phase === 'unavailable') return <p className="auth-error" role="alert">Account setup is not available right now. Try again later or contact BRI support. <a href="/login">Back to sign in</a></p>;
+  if (phase === 'unavailable') return <p className="auth-error" role="alert">Account setup is not available right now. Try again later or contact BRI support.</p>;
   if (phase === 'expired') return <div className="auth-error" role="alert"><p><strong>This setup link has expired or has already been used.</strong></p>
     <p>Ask your Black Raven Studios contact or BRI support for new onboarding instructions. A new link replaces this one. If you already chose your password, <a href="/login">sign in</a> instead.</p></div>;
   if (phase === 'link') return <div className="auth-form">

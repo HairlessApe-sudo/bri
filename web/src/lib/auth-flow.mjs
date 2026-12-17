@@ -185,22 +185,56 @@ export function recoveryState(claims, verifiedTotp, now = Date.now() / 1000) {
     ? 'ready' : 'challenge';
 }
 
+// At most this many verified authenticators are tried for one code (newest first). An account may hold more
+// than one verified authenticator (for example after setting up a second app); the provider accepts a valid
+// code for any of them, so BRI must not check the code against only the first one it happens to list.
+export const MAX_FACTORS_PER_CODE = 3;
+
+export function verifiedTotpFactors(data) {
+  const stamp = factor => String(factor?.updated_at ?? factor?.created_at ?? '');
+  return (Array.isArray(data?.totp) ? data.totp : []).filter(item => item?.status === 'verified' && typeof item.id === 'string')
+    .sort((a, b) => stamp(b).localeCompare(stamp(a))).slice(0, MAX_FACTORS_PER_CODE);
+}
+
+// Checks one code against the account's verified authenticators. Returns null when accepted, 'none' when the
+// account has no verified authenticator, otherwise throws the provider error of the last attempt. Only a
+// rejected code moves on to the next authenticator; any other provider error stops at once.
+export async function verifyTotpCode(mfa, code) {
+  const {data, error} = await mfa.listFactors();
+  if (error) throw error;
+  const factors = verifiedTotpFactors(data);
+  if (!factors.length) return 'none';
+  let last = null;
+  for (const factor of factors) {
+    const challenge = await mfa.challenge({factorId: factor.id});
+    if (challenge.error || !challenge.data?.id) throw challenge.error ?? {code: 'mfa_challenge_failed'};
+    const verified = await mfa.verify({factorId: factor.id, challengeId: challenge.data.id, code: code.trim()});
+    if (!verified.error) return null;
+    last = verified.error;
+    if (last?.code !== 'mfa_verification_failed') break;
+  }
+  throw last;
+}
+
 // The verification result has no caller-supplied return URL. Recovery never
 // falls through to enrollment or to the workspace session-start path.
 export async function verifyTotpChallenge(mfa, code, recovery = false) {
-  const {data, error} = await mfa.listFactors();
-  if (error) throw new SafeAuthError(providerFailureReason(error, 'mfa'));
-  const factor = data?.totp?.find(item => item.status === 'verified');
-  if (!factor) {
+  let outcome;
+  try { outcome = await verifyTotpCode(mfa, code); }
+  catch (error) {
+    throw recovery ? new Error('That code was not accepted. Check the code and try again.') : new SafeAuthError(providerFailureReason(error, 'mfa'));
+  }
+  if (outcome === 'none') {
     if (recovery) throw new Error('Recovery requires your registered authenticator. Contact BRI support.');
     return '/auth/mfa/enroll';
   }
-  const challenge = await mfa.challenge({factorId: factor.id});
-  if (challenge.error || !challenge.data?.id) throw new SafeAuthError(providerFailureReason(challenge.error, 'mfa'));
-  const verified = await mfa.verify({factorId: factor.id, challengeId: challenge.data.id, code: code.trim()});
-  if (verified.error) throw recovery ? new Error('That code was not accepted. Check the code and try again.')
-    : new SafeAuthError(providerFailureReason(verified.error, 'mfa'));
   return recovery ? '/auth/update-password' : null;
+}
+
+// Account setup continues to administrator confirmation after the new sign-in. The marker names the account
+// that completed setup, so it never steers a different account signed in later in the same browser tab.
+export function onboardingContinuation(stored, userId) {
+  return typeof stored === 'string' && typeof userId === 'string' && stored.length > 0 && stored === userId;
 }
 
 // Inline step-up (customer administration): the API accepts a TOTP verification at most 15 minutes old

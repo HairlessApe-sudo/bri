@@ -1,15 +1,20 @@
 import Link from 'next/link';
 import { BriLogo, SupportLink } from '@/components/brand';
+import { BackToSignIn } from '@/components/back-to-sign-in';
 
-export function AuthFrame({ eyebrow, title, description, children }: {
+// backToSignIn: pages inside an unfinished sign-in, setup or recovery offer a way back to the sign-in page
+// that also ends the unfinished sign-in in this browser. The logo always leads to the public BRI homepage.
+export function AuthFrame({ eyebrow, title, description, children, backToSignIn }: {
   eyebrow: string;
   title: string;
   description: string;
   children: React.ReactNode;
+  backToSignIn?: boolean | string;
 }) {
   return <main className="auth-page">
-    <Link className="auth-brand" href="/" aria-label="BRI home"><BriLogo className="auth-logo" priority /></Link>
+    <Link className="auth-brand" href="/" aria-label="BRI homepage"><BriLogo className="auth-logo" priority /></Link>
     <section className="auth-card" aria-labelledby="auth-title">
+      {backToSignIn && <nav className="auth-back-row" aria-label="Sign-in navigation"><BackToSignIn label={typeof backToSignIn === 'string' ? backToSignIn : undefined} /></nav>}
       <p className="section-kicker">{eyebrow}</p>
       <h1 id="auth-title">{title}</h1>
       <p className="auth-description">{description}</p>
@@ -20,9 +25,8 @@ export function AuthFrame({ eyebrow, title, description, children }: {
 }
 
 export function RecoveryUnavailablePage() {
-  return <AuthFrame eyebrow="ACCOUNT RECOVERY" title="Password recovery is unavailable" description="Contact Black Raven Studios support for help with your account.">
+  return <AuthFrame eyebrow="ACCOUNT RECOVERY" title="Password recovery is unavailable" description="Contact Black Raven Studios support for help with your account." backToSignIn>
     <SupportLink>Open Black Raven Studios support</SupportLink>
-    <Link href="/login">Return to sign in</Link>
   </AuthFrame>;
 }
 

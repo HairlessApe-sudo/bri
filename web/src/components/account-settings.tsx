@@ -8,6 +8,7 @@ import { Turnstile } from '@/components/turnstile';
 import { captchaSiteKey } from '@/lib/login-throttle.mjs';
 import { PASSWORD_RULE, passwordAcceptable } from '@/lib/customer-onboarding-client.mjs';
 import { passwordChangeError, validateProfile } from '@/lib/account-profile.mjs';
+import { verifyTotpCode } from '@/lib/auth-flow.mjs';
 
 type Identity = { email: string | null; emailConfirmed: boolean; firstName: string; lastName: string; authenticatorConfigured: boolean };
 type Notice = { tone: 'success' | 'error'; text: string } | null;
@@ -106,13 +107,7 @@ function SecuritySection({ identity }: { identity: Identity }) {
       if (proof.data.session) await verifier.auth.signOut({ scope: 'local' }).catch(() => undefined);
       if (proof.error || !proof.data.session) throw proof.error ?? { code: 'invalid_credentials' };
       // 2. A fresh authenticator code on the signed-in session.
-      const { data: factors, error: factorError } = await auth.mfa.listFactors();
-      const factor = factors?.totp?.find(item => item.status === 'verified');
-      if (factorError || !factor) throw factorError ?? { code: 'insufficient_aal' };
-      const challenge = await auth.mfa.challenge({ factorId: factor.id });
-      if (challenge.error || !challenge.data?.id) throw challenge.error ?? {};
-      const verified = await auth.mfa.verify({ factorId: factor.id, challengeId: challenge.data.id, code: code.trim() });
-      if (verified.error) throw verified.error;
+      if (await verifyTotpCode(auth.mfa, code) === 'none') throw { code: 'insufficient_aal' };
       // 3. The new password, on the user's own verified session (current password included where required).
       const updated = await auth.updateUser({ password, current_password: current });
       if (updated.error) throw updated.error;

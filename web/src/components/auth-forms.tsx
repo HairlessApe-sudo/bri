@@ -5,7 +5,7 @@ import { useRouter } from 'next/navigation';
 import { type FormEvent, useCallback, useEffect, useState } from 'react';
 import { Turnstile } from '@/components/turnstile';
 import { captchaSiteKey, nextCooldownSeconds } from '@/lib/login-throttle.mjs';
-import { ONBOARDING_CONTINUATION_KEY, accountSetupRequired, authNotice, briAuthFailureReason, completeBriAuth, providerFailureReason, SafeAuthError, verifyTotpChallenge } from '@/lib/auth-flow.mjs';
+import { ONBOARDING_CONTINUATION_KEY, accountSetupRequired, authNotice, briAuthFailureReason, completeBriAuth, onboardingContinuation, providerFailureReason, SafeAuthError, verifyTotpChallenge } from '@/lib/auth-flow.mjs';
 import { createSupabaseBrowserClient } from '@/lib/supabase/browser';
 
 async function startBriSession() {
@@ -26,7 +26,7 @@ async function routeAfterAuth(router: ReturnType<typeof useRouter>) {
   const hasVerifiedTotp = Boolean(factorData?.totp?.some((factor) => factor.status === 'verified'));
   const { data: userData } = await supabase.auth.getUser();
   let continueSetup = false;
-  try { continueSetup = window.sessionStorage.getItem(ONBOARDING_CONTINUATION_KEY) === '1'; } catch { continueSetup = false; }
+  try { continueSetup = onboardingContinuation(window.sessionStorage.getItem(ONBOARDING_CONTINUATION_KEY), userData?.user?.id); } catch { continueSetup = false; }
   const destination = await completeBriAuth({
     currentLevel: assurance?.currentLevel ?? null,
     nextLevel: assurance?.nextLevel ?? null,
@@ -35,7 +35,8 @@ async function routeAfterAuth(router: ReturnType<typeof useRouter>) {
     setupRequired: accountSetupRequired(userData?.user?.app_metadata),
     continueSetup,
   });
-  if (destination === '/workspace' || destination === '/auth/administrator-confirmation') { try { window.sessionStorage.removeItem(ONBOARDING_CONTINUATION_KEY); } catch { /* storage unavailable */ } }
+  // The marker is used once, and a marker of another account is discarded.
+  try { window.sessionStorage.removeItem(ONBOARDING_CONTINUATION_KEY); } catch { /* storage unavailable */ }
   router.replace(destination);
   router.refresh();
 }

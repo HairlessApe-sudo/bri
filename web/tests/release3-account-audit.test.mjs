@@ -45,7 +45,7 @@ test('the sidebar and My Account show no technical detail or account identifier'
   for (const text of [shell, account, page]) assert.doesNotMatch(text, /ACCESS MODEL|Server-resolved|Account reference|identity\.id|Supabase Auth|Supabase user|FastAPI|PostgreSQL/);
   assert.match(shell, /account-name/); assert.match(shell, /href="\/account"/);
   assert.doesNotMatch(account, /SUPABASE_ADMIN|service_role|initial-password/, 'self-service uses only the user’s own session');
-  assert.match(account, /signInWithPassword/); assert.match(account, /mfa\.verify/); assert.match(account, /updateUser\(\{ password, current_password: current \}\)/);
+  assert.match(account, /signInWithPassword/); assert.match(account, /verifyTotpCode\(auth\.mfa, code\)/); assert.match(account, /updateUser\(\{ password, current_password: current \}\)/);
   assert.match(account, /persistSession: false/);
 });
 
