@@ -13,6 +13,7 @@ const notices = new Map([
   ['session-cleanup-pending', 'You are signed out. The BRI session revocation could not be confirmed; it will expire automatically.'],
   ['recovery-link-invalid', 'That recovery link is invalid or expired. Request a new one.'],
   ['password-updated', 'Your password was updated. Sign in with your new password and verify your authenticator.'],
+  ['own-access-changed', 'A change to your own access was applied. Sign in again to continue with your updated access.'],
   ['account-password-set', 'Your password is saved. Sign in with your email address and new password to continue with your authenticator app.'],
 ]);
 

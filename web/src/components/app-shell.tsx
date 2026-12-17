@@ -33,6 +33,23 @@ export function AppShell({ children, authMode, workspace = 'customer', navigatio
   useEffect(() => {
     if (activeWorkspace && pathname !== '/account' && !pathname.startsWith('/account/')) setLastWorkspace(activeWorkspace);
   }, [activeWorkspace, pathname]);
+  // Pending approval indicator for organisation administrators: requests by another administrator awaiting a decision.
+  const [awaiting, setAwaiting] = useState(0);
+  const administers = Boolean(selectedWorkspace?.navigation.some(item => item.id === 'administration'));
+  useEffect(() => {
+    if (!administers || authMode !== 'supabase') { setAwaiting(0); return; }
+    let cancelled = false;
+    const load = () => {
+      void fetch('/api/workspace/customer-admin/approvals/summary', { credentials: 'same-origin', cache: 'no-store' })
+        .then(r => (r.ok ? r.json() : null)).then(body => { if (!cancelled) setAwaiting(Number.isInteger(body?.awaiting) ? body.awaiting : 0); })
+        .catch(() => undefined);
+    };
+    load();
+    window.addEventListener('bri:approvals-changed', load);
+    window.addEventListener('focus', load);
+    const timer = window.setInterval(load, 60_000);
+    return () => { cancelled = true; window.removeEventListener('bri:approvals-changed', load); window.removeEventListener('focus', load); window.clearInterval(timer); };
+  }, [administers, authMode, pathname]);
   useEffect(() => {
     if (!modular || authMode !== 'supabase') return;
     // UI metadata only. Every protected operation still checks current native
@@ -87,7 +104,7 @@ export function AppShell({ children, authMode, workspace = 'customer', navigatio
       }}>{workspaces.map(item=><option key={item.id} value={item.id}>{item.name}</option>)}</select></label></div> : <div className="environment"><span className="environment-dot" />{hosted ? workspaceLabel : 'Synthetic development'}</div>}
       <p className="nav-label">WORKSPACE</p>
       {navigationContext ? <nav aria-label="Main navigation" className="main-nav">
-        {selectedWorkspace?.navigation.map((item,index)=>{const current=pathname===item.href||(item.id!=='overview'&&pathname.startsWith(`${item.href}/`));return <Link key={item.id} href={item.href!} aria-current={current?'page':undefined} className={current?'nav-link active':'nav-link'}><span className="nav-index">{String(index+1).padStart(2,'0')}</span>{item.label}<span className="nav-arrow">↗</span></Link>;})}
+        {selectedWorkspace?.navigation.map((item,index)=>{const current=pathname===item.href||(item.id!=='overview'&&pathname.startsWith(`${item.href}/`));return <Link key={item.id} href={item.href!} aria-current={current?'page':undefined} className={current?'nav-link active':'nav-link'}><span className="nav-index">{String(index+1).padStart(2,'0')}</span>{item.label}{item.id==='administration'&&awaiting>0&&<span className="nav-badge" data-approvals={awaiting} aria-label={`${awaiting} ${awaiting===1?'approval':'approvals'} waiting`}>{awaiting}</span>}<span className="nav-arrow">↗</span></Link>;})}
         <Link href="/account" className={pathname.startsWith('/account')?'nav-link active':'nav-link'} aria-current={pathname==='/account'?'page':undefined}><span className="nav-index">↳</span>My Account</Link>
       </nav> : !platform ? <WorkspaceNavigation /> : <nav aria-label="Main navigation" className="main-nav">
         {(platform ? [links[0], accountLink] : hosted ? [...links, directoryLink] : links).map((item) => <Link key={item.href} href={item.href} aria-current={pathname === item.href ? 'page' : undefined} className={pathname === item.href || (item.href !== '/workspace' && pathname.startsWith(`${item.href}/`)) ? 'nav-link active' : 'nav-link'}>

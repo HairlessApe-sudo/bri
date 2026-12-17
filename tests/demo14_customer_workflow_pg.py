@@ -572,61 +572,204 @@ def qualify():
             checks.append('R4-1. modules: off by default; only a platform administrator with authority (60 min) enables them, audited; '
                           'customer administrators and AM7 customers refused; BRS has no library or administration access')
 
+            def as_admin(who):
+                time.sleep(1.1)  # a sign-in must be newer than the latest security change (whole seconds)
+                sign_in(verifier, who)
+                assert client.post('/v1/auth/session', headers=AUTH).status_code == 201
+                fresh()
+
+            def ask(method, path, body=None, expect=202):
+                r = client.request(method, path, headers=AUTH, json=body)
+                assert r.status_code == expect, (method, path, r.status_code, r.text)
+                return r.json().get('request_id') if expect == 202 else r.json()
+
+            def approvals():
+                return {x['request_id']: x for x in client.get('/v1/customer-admin/approvals', headers=AUTH).json()['requests']}
+
+            def decide(rid, approve=True, reason=None):
+                if approve:
+                    return client.post(f'/v1/customer-admin/approvals/{rid}/approve', headers=AUTH)
+                return client.post(f'/v1/customer-admin/approvals/{rid}/reject', headers=AUTH, json={'reason': reason} if reason else {})
+
+            ada_p, cy_p, ex_p = principal['ada@example.invalid'], principal['cy@example.invalid'], principal['existing@example.invalid']
+            root = owner.execute("SELECT node_id FROM bri.org_nodes WHERE tenant_id=%s AND parent_node_id IS NULL", (T,)).fetchone()[0]
             sign_in(verifier, ada)
             assert client.post('/v1/auth/session', headers=AUTH).status_code == 201
             assert client.get('/v1/me/workspaces', headers=AUTH).json()['modules'] == ['ai', 'knowledge']
             assert client.get('/v1/library', headers=AUTH).status_code == 200 and client.get('/v1/library', headers=AUTH).json()['records'] == []
             assert client.post('/v1/library', headers=AUTH, json={'title': 'x', 'body': 'y', 'category': 'policy', 'scope_node_id': 'x'}).status_code == 403
             fresh()
-            r = client.post('/v1/customer-admin/roles', headers=AUTH, json={'name': 'Editors', 'permissions': ['knowledge:read', 'knowledge:propose', 'knowledge:publish']})
-            assert r.status_code == 201, r.text
-            editors = r.json()['role_id']
-            reviewers = client.post('/v1/customer-admin/roles', headers=AUTH, json={'name': 'Reviewers', 'permissions': ['knowledge:read', 'knowledge:review', 'ai_question:ask']}).json()['role_id']
-            assert client.post('/v1/customer-admin/roles', headers=AUTH, json={'name': 'Bad', 'permissions': ['platform:tenant:manage']}).status_code == 422
+            editors_req = ask('POST', '/v1/customer-admin/roles', {'name': 'Editors', 'permissions': ['knowledge:publish', 'knowledge:propose', 'knowledge:read']})
+            reviewers_req = ask('POST', '/v1/customer-admin/roles', {'name': 'Reviewers', 'permissions': ['ai_question:ask', 'knowledge:read', 'knowledge:review']})
+            assert client.get('/v1/customer-admin/people', headers=AUTH).json()['roles'] == []  # pending requests change nothing
+            own = decide(editors_req)
+            assert own.status_code == 403 and 'own request' in own.json()['detail'], own.text
+            bad = client.post('/v1/customer-admin/roles', headers=AUTH, json={'name': 'Bad', 'permissions': ['platform:tenant:manage']})
+            assert bad.status_code == 422
+            editors = approvals()[editors_req]['target']
+            dup = client.put(f'/v1/customer-admin/roles/{editors}', headers=AUTH, json={'name': 'Editors', 'permissions': ['knowledge:read']})
+            assert dup.status_code == 409 and 'already waiting' in dup.json()['detail'], dup.text
             stale(16)
             assert client.post('/v1/customer-admin/roles', headers=AUTH, json={'name': 'Late', 'permissions': []}).status_code == 403
             fresh()
-            people = client.get('/v1/customer-admin/people', headers=AUTH).json()
-            assert {r['name'] for r in people['roles']} == {'Editors', 'Reviewers'} and all(p['kind'] == 'administrator' for p in people['people'])
-            r = client.post('/v1/customer-admin/members', headers=AUTH, json={'email': 'mia@example.invalid', 'first_name': 'Mia', 'last_name': 'Member', 'method': 'temporary_password'})
-            assert r.status_code == 201 and r.json()['setup'] == 'temporary_password' and len(r.json()['temporary_password']) >= 16, r.text
-            mia_principal = r.json()['principal_id']
-            assert r.json()['temporary_password'] not in json.dumps(owner.execute("SELECT json_agg(e) FROM bri.security_audit_events e").fetchone()[0])
+            mia_req = ask('POST', '/v1/customer-admin/members', {'email': 'mia@example.invalid', 'first_name': 'Mia', 'last_name': 'Member', 'method': 'temporary_password'})
             assert client.post('/v1/customer-admin/members', headers=AUTH, json={'email': 'mia@example.invalid', 'first_name': 'M', 'last_name': 'M', 'method': 'temporary_password'}).status_code == 409
-            assert client.post('/v1/customer-admin/members', headers=AUTH, json={'email': 'cy@example.invalid', 'first_name': 'C', 'last_name': 'Y', 'method': 'temporary_password'}).status_code == 409
-            root = owner.execute("SELECT node_id FROM bri.org_nodes WHERE tenant_id=%s AND parent_node_id IS NULL", (T,)).fetchone()[0]
-            assert client.post('/v1/customer-admin/assignments', headers=AUTH, json={'principal_id': principal['ada@example.invalid'], 'role_id': reviewers, 'scope_node_id': root, 'assign': True}).status_code == 403
-            assert client.post('/v1/customer-admin/assignments', headers=AUTH, json={'principal_id': mia_principal, 'role_id': editors, 'scope_node_id': root, 'assign': True}).status_code == 200
-            assert client.post(f'/v1/customer-admin/members/{mia_principal}/status', headers=AUTH, json={'suspended': True}).json()['status'] == 'suspended'
-            assert client.post(f'/v1/customer-admin/members/{mia_principal}/status', headers=AUTH, json={'suspended': False}).json()['status'] == 'active'
-            assert client.post(f'/v1/customer-admin/members/{principal["cy@example.invalid"]}/status', headers=AUTH, json={'suspended': True}).status_code == 409
-            again = client.post(f'/v1/customer-admin/members/{mia_principal}/temporary-password', headers=AUTH)
-            assert again.status_code == 200 and again.json()['temporary_password'] != r.json()['temporary_password']
-            audit = [e['type'] for e in client.get('/v1/customer-admin/audit', headers=AUTH).json()['events']]
-            assert {'tenant.role.saved', 'tenant.member.added', 'tenant.role.assigned', 'tenant.member.suspended', 'tenant.member.restored',
-                    'platform.customer.module_enabled'} <= set(audit), audit
-            sign_in(verifier, cy)
-            assert client.post('/v1/auth/session', headers=AUTH).status_code == 201
-            fresh()
-            assert client.post('/v1/customer-admin/assignments', headers=AUTH, json={'principal_id': principal['ada@example.invalid'], 'role_id': reviewers, 'scope_node_id': root, 'assign': True}).status_code == 200
-            checks.append('R4-2. the customer administrator (TOTP within 15 min) creates roles from the allowlist only, adds a member with a '
-                          'temporary password (not stored or audited), assigns roles, suspends and restores; never their own roles '
-                          '(a second administrator assigns them); administrative history recorded')
+            taken = client.post('/v1/customer-admin/members', headers=AUTH, json={'email': 'cy@example.invalid', 'first_name': 'C', 'last_name': 'Y', 'method': 'temporary_password'})
+            assert taken.status_code == 409 and 'already has a BRI account' in taken.json()['detail']
+            assert str(mia_req) and not owner.execute("SELECT count(*) FROM auth.users WHERE email='mia@example.invalid'").fetchone()[0]
 
-            r = client.post('/v1/customer-admin/structure', headers=AUTH, json={'name': 'Finance', 'node_type': 'department', 'parent_node_id': root})
-            assert r.status_code == 201, r.text
-            finance = r.json()['node_id']
-            team = client.post('/v1/customer-admin/structure', headers=AUTH, json={'name': 'Payroll', 'node_type': 'team', 'parent_node_id': finance}).json()['node_id']
+            as_admin(cy)
+            listed = approvals()
+            assert [listed[x]['status'] for x in (editors_req, reviewers_req, mia_req)] == ['pending'] * 3
+            assert listed[editors_req]['can_decide'] and listed[editors_req]['requested_by'] == 'Ada Admin', listed[editors_req]
+            assert listed[editors_req]['title'] == 'Create role “Editors”' and listed[editors_req]['before'] == [{'label': 'Role', 'value': 'Does not exist yet'}]
+            assert client.get('/v1/customer-admin/approvals/summary', headers=AUTH).json() == {'awaiting': 3}
+            for rid in (editors_req, reviewers_req):
+                r = decide(rid)
+                assert r.status_code == 200 and r.json()['status'] == 'completed', r.text
+            assert decide(editors_req).status_code == 409  # never executed twice
+            r = decide(mia_req)
+            assert r.status_code == 200 and r.json()['status'] == 'completed' and r.json()['setup'] == 'temporary_password', r.text
+            mia_password, mia_principal = r.json()['temporary_password'], r.json()['principal_id']
+            assert len(mia_password) >= 16
+            history = json.dumps(owner.execute("SELECT json_agg(e) FROM bri.security_audit_events e").fetchone()[0]) + \
+                json.dumps(owner.execute("SELECT json_agg(r) FROM bri.admin_change_requests r").fetchone()[0])
+            assert mia_password not in history
+            roles = {x['name']: x['role_id'] for x in client.get('/v1/customer-admin/people', headers=AUTH).json()['roles']}
+            reviewers = roles['Reviewers']
+            assert roles['Editors'] == editors
+            checks.append('R4-2a. administrative changes are requests: a pending request changes nothing; the requesting administrator '
+                          'cannot approve it (403); a second eligible administrator approves and it is applied once; conflicting '
+                          'requests, permissions outside the allowlist and stale authentication are refused; a user is created at '
+                          'the provider only after approval (temporary password shown once, never stored or audited)')
+
+            # An administrator requests a change to their own role; a second administrator approves it.
+            as_admin(ada)
+            own_role = ask('POST', '/v1/customer-admin/assignments', {'principal_id': ada_p, 'role_id': reviewers, 'scope_node_id': root, 'assign': True})
+            assert approvals()[own_role]['self_change'] is True and approvals()[own_role]['can_decide'] is False
+            assert decide(own_role).status_code == 403
+            mia_editor = ask('POST', '/v1/customer-admin/assignments', {'principal_id': mia_principal, 'role_id': editors, 'scope_node_id': root, 'assign': True})
+            # Indirect escalation: a role is changed while an assignment of it waits; the waiting assignment becomes stale.
+            temp_req = ask('POST', '/v1/customer-admin/roles', {'name': 'Temporary', 'permissions': ['knowledge:read']})
+            as_admin(cy)
+            assert decide(temp_req).json()['status'] == 'completed'
+            temporary = approvals()[temp_req]['target']
+            as_admin(ada)
+            assign_temp = ask('POST', '/v1/customer-admin/assignments', {'principal_id': mia_principal, 'role_id': temporary, 'scope_node_id': root, 'assign': True})
+            as_admin(cy)
+            widen = ask('PUT', f'/v1/customer-admin/roles/{temporary}', {'name': 'Temporary', 'permissions': ['knowledge:publish', 'knowledge:read']})
+            for rid in (own_role, mia_editor):
+                assert decide(rid).json()['status'] == 'completed'
+            as_admin(ada)
+            assert decide(widen).json()['status'] == 'completed'
+            as_admin(cy)
+            r = decide(assign_temp).json()
+            assert r['status'] == 'failed' and 'configuration changed' in r['outcome'], r
+            assert not owner.execute("SELECT count(*) FROM bri.auth_role_assignments WHERE role_id=%s AND status='active'", (temporary,)).fetchone()[0]
+            delete_temp = ask('DELETE', f'/v1/customer-admin/roles/{temporary}')
+            unwanted = ask('POST', '/v1/customer-admin/structure', {'name': 'Unwanted', 'node_type': 'team', 'parent_node_id': root})
+            withdrawn = ask('POST', '/v1/customer-admin/structure', {'name': 'Never mind', 'node_type': 'team', 'parent_node_id': root})
+            assert client.post(f'/v1/customer-admin/approvals/{withdrawn}/withdraw', headers=AUTH).json()['status'] == 'withdrawn'
+            as_admin(ada)
+            assert decide(delete_temp).json()['status'] == 'completed'
+            assert decide(unwanted, False).status_code == 422  # a rejection needs a reason
+            r = decide(unwanted, False, 'We organise by department, not by team.')
+            assert r.json()['status'] == 'rejected'
+            assert approvals()[unwanted]['rejection_reason'] == 'We organise by department, not by team.' and approvals()[unwanted]['reviewed_by'] == 'Ada Admin'
+            assert decide(withdrawn).status_code == 409
+            checks.append('R4-2b. an administrator requests a role for themselves and a second administrator approves it; changing a '
+                          'role while an assignment of it waits makes that assignment stale and it is refused at execution '
+                          '(indirect escalation); rejection needs a reason; requests can be withdrawn; decided requests stay decided')
+
+            # Users: emergency suspension is immediate; restoring and new sign-in details need approval.
+            as_admin(ada)
+            assert client.post(f'/v1/customer-admin/members/{mia_principal}/suspension', headers=AUTH).json()['status'] == 'suspended'
+            restore = ask('POST', f'/v1/customer-admin/people/{mia_principal}/restore', {'administrator': False})
+            assert client.post(f'/v1/customer-admin/members/{mia_principal}/credentials', headers=AUTH,
+                               json={'method': 'temporary_password'}).status_code == 422  # suspended: not until restored
+            as_admin(cy)
+            assert decide(restore).json()['status'] == 'completed'
+            again = ask('POST', f'/v1/customer-admin/members/{mia_principal}/credentials', {'method': 'temporary_password'})
+            as_admin(ada)
+            r = decide(again)
+            assert r.json()['status'] == 'completed' and r.json()['temporary_password'] not in (mia_password, None), r.text
+            assert client.post(f'/v1/customer-admin/members/{cy_p}/suspension', headers=AUTH).status_code == 409
+
+            # Minimum of two eligible administrator accounts: checked at request and again at execution.
+            as_admin(ada)
+            assert [p['eligible'] for p in client.get('/v1/customer-admin/people', headers=AUTH).json()['people'] if p['kind'] == 'administrator'].count(True) == 3
+            remove_cy = ask('POST', f'/v1/customer-admin/people/{cy_p}/administrator', {'appoint': False})
+            remove_ex = ask('POST', f'/v1/customer-admin/people/{ex_p}/administrator', {'appoint': False})
+            as_admin(existing)
+            assert decide(remove_cy).json()['status'] == 'completed'
+            r = decide(remove_ex).json()  # would leave one eligible administrator account
+            assert r['status'] == 'failed' and 'At least two eligible administrator accounts' in r['outcome'], r
+            as_admin(ada)
+            refused = client.post(f'/v1/customer-admin/people/{ex_p}/administrator', headers=AUTH, json={'appoint': False})
+            assert refused.status_code == 409 and 'At least two eligible' in refused.json()['detail'], refused.text
+            appoint = ask('POST', f'/v1/customer-admin/people/{cy_p}/administrator', {'appoint': True})
+            as_admin(existing)
+            assert decide(appoint).json()['status'] == 'completed'
+            time.sleep(1.1)
+            sign_in(verifier, cy)
+            assert client.post('/v1/customer-administrator/confirmation', headers=AUTH).status_code == 200  # appointed: confirms
+            as_admin(ada)
+            assert [p['eligible'] for p in client.get('/v1/customer-admin/people', headers=AUTH).json()['people'] if p['kind'] == 'administrator'].count(True) == 3
+            checks.append('R4-2c. users: emergency suspension is immediate, restoring and new sign-in details need approval; '
+                          'administrators: removal is refused at request and at execution when fewer than two eligible '
+                          'administrator accounts would remain; an appointed administrator confirms with their own authenticator')
+
+            # Isolation and database enforcement.
+            other = owner.execute("SELECT principal_id FROM bri.auth_tenant_memberships WHERE tenant_id<>%s LIMIT 1", (T,)).fetchone()[0]
+            r = client.post('/v1/customer-admin/assignments', headers=AUTH, json={'principal_id': str(other), 'role_id': reviewers, 'scope_node_id': root, 'assign': True})
+            assert r.status_code == 422 and 'not part of this organisation' in r.json()['detail']
+            assert decide(uuid4()).status_code == 404
+            with psycopg.connect(app_dsn) as app_conn:
+                app_conn.execute("SELECT set_config('bri.tenant_id', %s, false)", (T,))
+                try:
+                    app_conn.execute("INSERT INTO bri.org_nodes(tenant_id,node_id,node_type,display_name,parent_node_id) VALUES (%s,'unit-direct','team','Direct',%s)", (T, root))
+                    raise AssertionError('direct structure write allowed')
+                except psycopg.errors.InsufficientPrivilege:
+                    pass
+            with cluster.connect('bri_customer_admin_api') as api_conn:
+                for sql in ("SELECT bri.admin_change_housekeeping('x')", 'SELECT count(*) FROM bri.admin_change_requests'):
+                    try:
+                        api_conn.execute(sql)
+                        raise AssertionError(f'{sql} allowed')
+                    except psycopg.errors.InsufficientPrivilege:
+                        api_conn.rollback()
+            audit = client.get('/v1/customer-admin/audit', headers=AUTH).json()['events']
+            kinds = {e['type'] for e in audit}
+            assert {'tenant.change.requested', 'tenant.change.approved', 'tenant.change.completed', 'tenant.change.rejected',
+                    'tenant.change.withdrawn', 'tenant.change.failed', 'tenant.role.saved', 'tenant.role.deleted', 'tenant.role.assigned',
+                    'tenant.member.added', 'tenant.member.suspended', 'tenant.member.restored', 'tenant.member.credentials_issued',
+                    'tenant.client_admin.removed', 'tenant.client_admin.appointed', 'tenant.client_admin.confirmed',
+                    'platform.customer.module_enabled'} <= kinds, kinds
+            trail = [e['type'] for e in reversed(audit) if e['request_id'] == own_role]
+            assert trail == ['tenant.change.requested', 'tenant.change.approved', 'tenant.role.assigned', 'tenant.change.completed'], trail
+            checks.append('R4-2d. customer isolation (another organisation\'s people and unknown requests refused); the API role cannot '
+                          'write the structure or the requests directly; every request has its complete history '
+                          '(requested, approved or rejected, applied or not)')
+
+            finance_req = ask('POST', '/v1/customer-admin/structure', {'name': 'Finance', 'node_type': 'department', 'parent_node_id': root})
+            as_admin(cy)
+            assert decide(finance_req).json()['status'] == 'completed'
+            finance = approvals()[finance_req]['target']
+            team_req = ask('POST', '/v1/customer-admin/structure', {'name': 'Payroll', 'node_type': 'team', 'parent_node_id': finance})
+            as_admin(ada)
+            assert decide(team_req).json()['status'] == 'completed'
+            team = approvals()[team_req]['target']
             assert client.put(f'/v1/customer-admin/structure/{finance}', headers=AUTH, json={'name': 'Finance', 'node_type': 'department', 'parent_node_id': team}).status_code == 422
             assert client.delete(f'/v1/customer-admin/structure/{finance}', headers=AUTH).status_code == 409  # still has a team
-            assert client.delete(f'/v1/customer-admin/structure/{team}', headers=AUTH).status_code == 204
-            assert client.delete(f'/v1/customer-admin/structure/{root}', headers=AUTH).status_code == 409
-            checks.append('R4-3. organisation structure: departments and teams added, cycles refused, units in use and the root protected')
+            drop = ask('DELETE', f'/v1/customer-admin/structure/{team}')
+            assert client.delete(f'/v1/customer-admin/structure/{root}', headers=AUTH).status_code == 422
+            as_admin(cy)
+            assert decide(drop).json()['status'] == 'completed'
+            assert {n['name'] for n in client.get('/v1/customer-admin/structure', headers=AUTH).json()['nodes']} >= {'Finance'}
+            checks.append('R4-3. organisation structure through approval: departments and teams added, cycles refused, units in use and the root protected')
 
             mia = owner.execute("SELECT id FROM auth.users WHERE email='mia@example.invalid'").fetchone()[0]
             sign_in(verifier, mia)
-            r = client.post('/v1/auth/session', headers=AUTH)
-            assert r.status_code != 201, r.text  # no workspace until the temporary password is replaced
             r = client.post('/v1/account/initial-password', headers=AUTH, json={'password': 'Mia-own-Password-2026'})
             assert r.status_code == 204, (r.status_code, r.text)
             assert provider.passwords[str(mia)] == 'Mia-own-Password-2026'
@@ -694,6 +837,32 @@ def qualify():
             checks.append('R4-5. readers see only published knowledge (the published version, no drafts or workflow history); BRI AI '
                           'answers from it with sources and declines without evidence; withdrawal removes it from readers and BRI AI; '
                           'disabling the module stops the library at the API')
+
+            # Emergency suspension of administrators is immediate, even below the minimum; restoring then needs a second
+            # eligible administrator, and without one the existing platform recovery applies.
+            as_admin(ada)
+            bob_p = principal['bob@example.invalid']
+            r = client.post(f'/v1/customers/{T}/administrators/{ex_p}/suspension', headers=AUTH)
+            assert r.status_code == 200 and r.json()['governance_state'] == 'normal', r.text
+            r = client.post(f'/v1/customers/{T}/administrators/{cy_p}/suspension', headers=AUTH)
+            assert r.status_code == 200 and r.json()['eligible_administrators'] == 1 and r.json()['governance_state'] == 'degraded', r.text
+            assert client.post(f'/v1/customers/{T}/administrators/{bob_p}/suspension', headers=AUTH).status_code == 200
+            restore_cy = ask('POST', f'/v1/customer-admin/people/{cy_p}/restore', {'administrator': True})
+            assert decide(restore_cy).status_code == 403 and approvals()[restore_cy]['status'] == 'pending'
+            assert client.get('/v1/customer-admin/approvals', headers=AUTH).json()['can_approve'] is True
+            replacement = uuid4()
+            owner.execute("INSERT INTO auth.users(id,email,email_confirmed_at,raw_app_meta_data,is_anonymous) VALUES "
+                          "(%s,'replacement@example.invalid',clock_timestamp(),'{\"provider\":\"email\"}',false)", (replacement,))
+            verifier.identity = platform_identity
+            stale(30)
+            r = client.post(f'/v1/platform/customers/{T}/recovery-administrators', headers=AUTH,
+                            json={'provider_user_id': str(replacement), 'mailbox': 'replacement@example.invalid'})
+            assert r.status_code == 201, r.text
+            kinds = [e['type'] for e in (as_admin(ada) or client.get('/v1/customer-admin/audit', headers=AUTH).json()['events'])]
+            assert {'tenant.client_admin.suspended', 'platform.client_admin.recovery_prepared'} <= set(kinds), kinds
+            checks.append('R4-6. emergency suspension of administrators is immediate even below two eligible accounts (degraded); '
+                          'the restoration request waits for a second eligible administrator; the existing platform recovery '
+                          'prepares a replacement administrator; all of it is in the administrative history')
 
         # Platform authority without membership is still bounded: not for AM7 customers, not after a revoked grant.
         sid = uuid4()

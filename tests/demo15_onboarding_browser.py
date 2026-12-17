@@ -712,22 +712,21 @@ def release4(playwright, chrome, admin, platform_secret, owner, lina_secret, tom
     assert 'Administration' in nav and 'Knowledge library' not in nav, nav  # administrators do not get knowledge access by default
     shot(lina, 'r4-admin-overview')
     lp = lina.page
+    REQUESTED = 'takes effect after another administrator approves it'
+
+    def requested(browser, text=REQUESTED):
+        browser.see(text)
+
+    # A1. Lina requests the structure, roles and users; nothing changes until a second administrator approves.
     lp.goto(f'{WEB}/administration?tab=structure')
     lp.locator('li[data-unit="Browser Customer"]').get_by_role('button', name='Add unit').click()
     lp.get_by_label('Name', exact=True).fill('Policy and Legal')
-    lp.get_by_role('button', name='Save', exact=True).click()
-    lina.see('Policy and Legal added.')
-    lp.locator('li[data-unit="Policy and Legal"]').get_by_role('button', name='Add unit').click()
-    lp.get_by_label('Name', exact=True).fill('Contracts')
-    lp.get_by_label('Type').select_option('team')
-    lp.get_by_role('button', name='Save', exact=True).click()
-    lina.see('Contracts added.')
-    lp.locator('li[data-unit="Contracts"]').get_by_role('button', name='Remove').click()
-    lina.see('Contracts removed.')
-    shot(lina, 'r4-structure')
-    checks.append('R4-A1. the organisation administrator adds a department and a team, and removes the team (structure editor)')
-
+    lp.get_by_role('button', name='Request change').click()
+    step_up(lina, lina_secret, 2500)
+    requested(lina)
+    assert lp.locator('li[data-unit="Policy and Legal"]').count() == 0  # pending: the structure is unchanged
     lp.goto(f'{WEB}/administration?tab=roles')
+
     def role(name, labels):
         if not lp.get_by_label('Role name').count():
             lp.get_by_role('button', name='New role').click()
@@ -736,48 +735,162 @@ def release4(playwright, chrome, admin, platform_secret, owner, lina_secret, tom
             box = lp.locator('label.ws-check', has_text=label).locator('input')
             if box.is_checked() != (label in labels):
                 box.click()
-        lp.get_by_role('button', name='Save role').click()
+        lp.get_by_role('button', name='Request this role').click()
         step_up(lina, lina_secret, 2500)
-        lp.locator('table.ws-table td', has_text=name).first.wait_for(timeout=30000)
+        requested(lina)
     role('Knowledge editor', ('Read published knowledge', 'Contribute knowledge', 'Publish knowledge'))
     role('Knowledge reviewer', ('Read published knowledge', 'Review knowledge'))
     role('Reader', ('Read published knowledge', 'Ask BRI AI'))
-    shot(lina, 'r4-roles')
-    checks.append('R4-A2. the administrator creates three roles from plain-language permissions (authenticator step-up when needed)')
-
     lp.goto(f'{WEB}/administration?tab=users')
-    def add_user(first, last, email):
+
+    def add_user(first, last, email, expect=REQUESTED):
         lp.get_by_label('First name').fill(first); lp.get_by_label('Last name').fill(last)
         lp.get_by_label('Email address').fill(email); lp.get_by_label('Account setup').select_option('temporary_password')
-        lp.get_by_role('button', name='Add user').click()
+        lp.get_by_role('button', name='Request to add user').click()
         step_up(lina, lina_secret, 2500)
-        secret = lp.locator('[data-temporary-password]').inner_text(timeout=30000).strip()
-        lp.get_by_role('button', name='I have passed it on').click()
-        return secret
-    eve_temp = add_user('Eve', 'Editor', 'eve@example.invalid')
-    rita_temp = add_user('Rita', 'Reader', 'rita@example.invalid')
-    def assign(email, role_name, unit):
+        lina.see(expect)
+    add_user('Eve', 'Editor', 'eve@example.invalid', 'The account is created when another administrator approves it')
+    add_user('Rita', 'Reader', 'rita@example.invalid', 'The account is created when another administrator approves it')
+    add_user('Eve', 'Editor', 'eve@example.invalid', 'already waiting for approval')  # conflicting request refused
+    assert lp.locator('tr[data-person="eve@example.invalid"]').count() == 0
+    lp.goto(f'{WEB}/administration?tab=approvals')
+    mine = lp.locator('li.ws-request', has_text='Add user Eve Editor')
+    mine.wait_for(timeout=30000)
+    assert mine.get_by_role('button', name='Approve').count() == 0 and 'You cannot approve your own request' in mine.inner_text()
+    shot(lina, 'r4-approvals-requester')
+    checks.append('R4-A1. the administrator requests a unit, three roles and two users; nothing changes while they wait; the requester '
+                  'has no Approve action on their own requests; a conflicting second request is refused')
+
+    # A2. Tom (a second eligible administrator) sees the pending indicator and approves; temporary passwords are shown to him once.
+    tom = Browser(playwright, chrome, DESKTOP)
+    tom.sign_in('temp@example.invalid', 'Tom-Own-Password-2026', tom_secret)
+    tom.page.wait_for_url(lambda url: urlparse(url).path.startswith('/workspace'), timeout=30000)
+    tp = tom.page
+    badge = tp.locator('nav[aria-label="Main navigation"] .nav-badge')
+    badge.wait_for(timeout=30000)
+    assert badge.inner_text().strip() == '6', badge.inner_text()
+    tp.goto(f'{WEB}/administration?tab=approvals')
+    passwords = {}
+
+    def approve(title, owner_browser=tom, secret=tom_secret, own_access=False):
+        card = owner_browser.page.locator('li.ws-request', has_text=title).first
+        try:
+            card.wait_for(timeout=30000)
+        except Exception:
+            body = owner_browser.page.locator('body').inner_text()[:1500].replace('\n', ' | ')
+            raise AssertionError(f'no request {title!r} at {owner_browser.page.url}: {body} | {owner_browser.responses[-4:]}') from None
+        assert 'after approval' in card.inner_text().lower()
+        if own_access:
+            assert 'changes your own access' in card.inner_text()
+        card.get_by_role('button', name='Approve').click()
+        step_up(owner_browser, secret, 2500)
+        if own_access:  # a change to one's own access ends one's own sessions: sign in again
+            owner_browser.page.wait_for_url(lambda url: urlparse(url).path == '/login', timeout=30000)
+            owner_browser.see('A change to your own access was applied')
+            return
+        try:
+            card.get_by_text('Approved and applied.').first.wait_for(timeout=30000)
+        except Exception:
+            raise AssertionError(card.inner_text() + ' | ' + str(owner_browser.responses[-4:])) from None
+        if card.locator('[data-temporary-password]').count():
+            passwords[title] = card.locator('[data-temporary-password]').inner_text().strip()
+            card.get_by_role('button', name='I have passed it on').click()
+    first_card = tp.locator('li.ws-request', has_text='Create role “Knowledge editor”').first
+    first_card.wait_for(timeout=30000)
+    assert 'Does not exist yet' in first_card.inner_text() and 'Contribute knowledge' in first_card.inner_text()
+    shot(tom, 'r4-approvals-approver')
+    for title in ('Add department “Policy and Legal”', 'Create role “Knowledge editor”', 'Create role “Knowledge reviewer”',
+                  'Create role “Reader”', 'Add user Eve Editor', 'Add user Rita Reader'):
+        approve(title)
+    eve_temp, rita_temp = passwords['Add user Eve Editor'], passwords['Add user Rita Reader']
+    checks.append('R4-A2. a second administrator sees the pending indicator in the sidebar and approves each request with the '
+                  'before-and-after configuration; temporary passwords appear once, to the approving administrator')
+
+    # A3. Roles, including the requester's own; a rejection with a reason; administrator removal and the minimum of two.
+    lp.goto(f'{WEB}/administration?tab=users')
+
+    def ask_role(email, role_name, unit):
         row = lp.locator(f'tr[data-person="{email}"]')
+        row.wait_for(timeout=30000)
         row.get_by_role('button', name='Manage').click()
         panel = lp.locator('.ws-manage')
         panel.get_by_label('Role').select_option(label=role_name)
         panel.get_by_label('In unit').select_option(label=unit)  # select_option matches the visible label (indent kept)
-        panel.get_by_role('button', name='Assign role').click()
+        panel.get_by_role('button', name='Request role').click()
         step_up(lina, lina_secret, 2500)
-        lina.see('Role assigned.')
-        lp.locator(f'tr[data-person="{email}"]', has_text=role_name).wait_for(timeout=30000)
+        requested(lina)
         lp.locator(f'tr[data-person="{email}"]').get_by_role('button', name='Close').click()
-    assign('eve@example.invalid', 'Knowledge editor', 'Browser Customer')
-    assign('temp@example.invalid', 'Knowledge reviewer', 'Browser Customer')
-    assign('rita@example.invalid', 'Reader', ' Policy and Legal')
+    ask_role('eve@example.invalid', 'Knowledge editor', 'Browser Customer')
+    ask_role('temp@example.invalid', 'Knowledge reviewer', 'Browser Customer')
+    ask_role('rita@example.invalid', 'Reader', ' Policy and Legal')
     lp.locator('tr[data-person="link@example.invalid"]').get_by_role('button', name='Manage').click()
-    lina.see('Your own roles are assigned by another administrator')
+    lina.see('You can request changes to your own roles')
+    lp.locator('tr[data-person="link@example.invalid"]').get_by_role('button', name='Close').click()
+    ask_role('link@example.invalid', 'Reader', 'Browser Customer')  # her own role
+    lp.goto(f'{WEB}/administration?tab=structure')
+    lp.locator('li[data-unit="Policy and Legal"]').get_by_role('button', name='Add unit').click()
+    lp.get_by_label('Name', exact=True).fill('Contracts')
+    lp.get_by_label('Type').select_option('team')
+    lp.get_by_role('button', name='Request change').click()
+    step_up(lina, lina_secret, 2500)
+    requested(lina)
+    tp.goto(f'{WEB}/administration?tab=approvals')
+    for title in ('Give role “Knowledge editor” to Eve Editor', 'Give role “Reader” to Rita Reader',
+                  'Give role “Reader” to Lina-Maria van Link'):
+        approve(title)
+    approve('Give role “Knowledge reviewer” to Tom Temp', own_access=True)
+    time.sleep(1.1)
+    tom.sign_in('temp@example.invalid', 'Tom-Own-Password-2026', tom_secret)
+    tp.wait_for_url(lambda url: urlparse(url).path.startswith('/workspace'), timeout=30000)
+    tp.goto(f'{WEB}/administration?tab=approvals')
+    card = tp.locator('li.ws-request', has_text='Add team “Contracts”').first
+    card.get_by_role('button', name='Reject').click()
+    card.get_by_label('Reason for the rejection').fill('Contracts stays part of Policy and Legal for now.')
+    card.get_by_role('button', name='Reject request').click()
+    step_up(tom, tom_secret, 2500)
+    tp.locator('li.ws-request', has_text='Add team “Contracts”').filter(has_text='Reason: Contracts stays part of Policy and Legal').first.wait_for(timeout=30000)
+    # Lina's own role changed: her sessions ended, so she signs in again (her own access now includes Reader).
+    time.sleep(1.1)
+    lina.sign_in('link@example.invalid', 'Lina-Third-Password-2028', lina_secret)
+    lp.wait_for_url(lambda url: urlparse(url).path.startswith('/workspace'), timeout=30000)
+    # Removing Kim's administrator authority leaves two eligible accounts; removing Tom's as well would leave one.
+    lp.goto(f'{WEB}/administration?tab=users')
+    for email in ('resume@example.invalid', 'temp@example.invalid'):
+        lp.locator(f'tr[data-person="{email}"]').get_by_role('button', name='Manage').click()
+        lp.locator('.ws-manage').get_by_role('button', name='Request removal of administrator authority').click()
+        step_up(lina, lina_secret, 2500)
+        if email == 'resume@example.invalid':
+            requested(lina)
+            tp.goto(f'{WEB}/administration?tab=approvals')
+            approve('Remove administrator authority from Kim Resume')
+        else:
+            lina.see('At least two eligible administrator accounts must remain')
+        lp.locator(f'tr[data-person="{email}"]').get_by_role('button', name='Close').click()
+    # Emergency suspension is immediate; restoring is a request. (Kim is now an ordinary user.)
+    lp.goto(f'{WEB}/administration?tab=users')
+    lp.locator('tr[data-person="resume@example.invalid"]', has_text='User').wait_for(timeout=30000)
+    lp.locator('tr[data-person="resume@example.invalid"]').get_by_role('button', name='Manage').click()
+    lp.locator('.ws-manage').get_by_role('button', name='Suspend now').click()
+    lp.locator('.ws-confirm').get_by_role('button', name='Suspend now').click()
+    step_up(lina, lina_secret, 2500)
+    lina.see('is suspended now and signed out everywhere')
+    lp.locator('tr[data-person="resume@example.invalid"]', has_text='Suspended').wait_for(timeout=30000)
+    lp.locator('.ws-manage').get_by_role('button', name='Request restoration').click()
+    step_up(lina, lina_secret, 2500)
+    requested(lina)
     shot(lina, 'r4-users')
+    tom.close()
+    lp.goto(f'{WEB}/administration?tab=approvals')
+    lina.see('Contracts stays part of Policy and Legal for now.')
+    lp.locator('li.ws-request', has_text='Give role “Reader” to Lina-Maria van Link', has=lp.get_by_text('Own account')).first.wait_for(timeout=30000)
     lp.goto(f'{WEB}/administration?tab=history')
-    lp.locator('table.ws-table td', has_text='User added').first.wait_for(timeout=30000)
-    lp.locator('table.ws-table td', has_text='Role assigned').first.wait_for(timeout=30000)
-    checks.append('R4-A3. the administrator adds two users with temporary passwords (shown once), assigns roles in units, cannot '
-                  'assign their own roles, and sees the administrative history')
+    for label in ('Change requested', 'Change approved', 'Change applied', 'Change rejected', 'User added', 'Role assigned',
+                  'Administrator authority removed', 'User suspended'):
+        lp.locator('table.ws-table td', has_text=label).first.wait_for(timeout=30000)
+    checks.append('R4-A3. the administrator requests roles for others and for herself (approved by the second administrator); a '
+                  'rejection carries its reason; an administrator removal is approved, the next one is refused because fewer than two '
+                  'eligible administrator accounts would remain; emergency suspension is immediate and restoring is a request; the '
+                  'history shows requests, approvals and changes')
     lina.close()
 
     # K1. Eve (editor) sets up her account, writes knowledge, uploads a document; unsupported files are refused.

@@ -172,9 +172,29 @@ class MemberAccount(BaseModel):
         return value.strip().lower()
 
 
-class MemberStatus(BaseModel):
+class PersonKind(BaseModel):
     model_config = ConfigDict(extra='forbid')
-    suspended: bool
+    administrator: bool = False
+
+
+class AdministratorChange(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    appoint: bool
+
+
+class CredentialsChange(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    method: str = Field(pattern=r'^(invitation|temporary_password)$')
+
+
+class Rejection(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    reason: str = Field(min_length=1, max_length=500)
+
+    @field_validator('reason')
+    @classmethod
+    def plain(cls, value: str) -> str:
+        return _plain(value, 500)
 
 
 def role_id_for(name: str) -> str:
@@ -227,85 +247,150 @@ def read_people(supabase_url: str, dsn: str, identity: AuthenticatedIdentity, cu
     return {
         'people': [{'principal_id': str(p), 'kind': 'administrator' if t == 'admin' else 'member', 'status': s,
                     'stage': stage(t, s, c, l, r), 'email': mail, 'first_name': f or '', 'last_name': n or '',
-                    'invited_at': _iso(i), 'last_sign_in_at': _iso(l), 'is_self': bool(me)}
-                   for p, t, s, mail, f, n, i, c, l, r, me in people],
+                    'invited_at': _iso(i), 'last_sign_in_at': _iso(l), 'is_self': bool(me), 'eligible': bool(e)}
+                   for p, t, s, mail, f, n, i, c, l, r, me, e in people],
         'roles': [{'role_id': r, 'name': n, 'permissions': list(ps or []), 'holders': h} for r, n, ps, h in roles],
         'assignments': [{'principal_id': str(p), 'role_id': r, 'scope_node_id': n, 'assigned_at': _iso(a)} for p, r, n, a in assignments],
     }
 
 
-def save_role(supabase_url: str, dsn: str, identity: AuthenticatedIdentity, customer: str, role_id: str | None,
-              payload: RoleDefinition, request_id: UUID) -> dict:
+class Refused(Exception):
+    """A request or decision the database refused, with its plain-language reason (shown to the administrator)."""
+    def __init__(self, status: int, message: str):
+        super().__init__(message)
+        self.status, self.message = status, message
+
+
+_REFUSALS = {'22023': 422, '55000': 409, '55006': 409, '23505': 409, 'P0002': 404}
+
+
+def _change_call(supabase_url: str, dsn: str, sql: str, args: tuple, *, fetch: str = 'one'):
+    """Approval workflow calls: the database's own explanation is passed on for refusals it raises deliberately."""
+    try:
+        with _dedicated(supabase_url, dsn) as conn:
+            cursor = conn.execute(sql, args)
+            return cursor.fetchall() if fetch == 'all' else cursor.fetchone() if fetch == 'one' else None
+    except psycopg.errors.InsufficientPrivilege as exc:
+        message = exc.diag.message_primary or ''
+        if message.startswith(('You cannot decide your own request', 'Only a confirmed, eligible administrator')):
+            raise Refused(403, message) from exc
+        raise Denied from exc
+    except psycopg.Error as exc:
+        status = _REFUSALS.get(exc.sqlstate or '')
+        if status is not None and exc.diag.message_primary:
+            raise Refused(status, exc.diag.message_primary) from exc
+        raise DatabaseUnavailable('customer administration unavailable') from exc
+
+
+KINDS = ('role.save', 'role.delete', 'role.assign', 'role.unassign', 'member.add', 'member.credentials', 'member.restore',
+         'admin.appoint', 'admin.remove', 'admin.restore', 'structure.create', 'structure.update', 'structure.delete')
+
+
+def request_change(supabase_url: str, dsn: str, identity: AuthenticatedIdentity, customer: str, kind: str,
+                   subject: UUID | None, target: str, proposed: dict, request_id: UUID) -> dict:
+    """Records an administrative change as a request. Nothing changes until a second administrator approves it."""
+    if kind not in KINDS:
+        raise Invalid('Unknown administrative change.')
+    row = _change_call(supabase_url, dsn, 'SELECT bri.request_admin_change(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)',
+                       (customer, *_writer_args(identity), kind, subject, target, json.dumps(proposed), request_id))
+    return {'request_id': str(row[0]), 'status': 'pending', 'kind': kind}
+
+
+def request_role(supabase_url, dsn, identity, customer, role_id: str | None, payload: RoleDefinition, request_id) -> dict:
     role = role_id or role_id_for(payload.name)
     if not re.fullmatch(r'cr-[a-z0-9][a-z0-9-]{1,40}', role):
         raise NotFound
-    _admin_call(supabase_url, dsn, 'SELECT bri.save_customer_role(%s,%s,%s,%s,%s,%s,%s,%s,%s)',
-                (customer, *_writer_args(identity), role, payload.name, payload.permissions, request_id))
-    return {'role_id': role, 'name': payload.name, 'permissions': payload.permissions}
+    return request_change(supabase_url, dsn, identity, customer, 'role.save', None, role,
+                          {'name': payload.name, 'permissions': payload.permissions}, request_id)
 
 
-def delete_role(supabase_url: str, dsn: str, identity: AuthenticatedIdentity, customer: str, role_id: str, request_id: UUID) -> None:
-    _admin_call(supabase_url, dsn, 'SELECT bri.delete_customer_role(%s,%s,%s,%s,%s,%s,%s)',
-                (customer, *_writer_args(identity), role_id, request_id))
+def request_node(supabase_url, dsn, identity, customer, node_id: str | None, payload: NodeChange, request_id,
+                 root_type: str | None = None) -> dict:
+    """root_type: the organisation itself (only its name can change; its type and position stay)."""
+    node = node_id or f'unit-{uuid4().hex[:12]}'
+    proposed = {'name': payload.name, 'node_type': payload.node_type, 'parent_node_id': payload.parent_node_id}
+    if root_type is not None:
+        proposed = {'name': payload.name, 'node_type': root_type, 'parent_node_id': None}
+    return request_change(supabase_url, dsn, identity, customer, 'structure.update' if node_id else 'structure.create',
+                          None, node, proposed, request_id)
 
 
-def assign_role(supabase_url: str, dsn: str, identity: AuthenticatedIdentity, customer: str, payload: RoleAssignment,
-                request_id: UUID) -> dict:
-    _admin_call(supabase_url, dsn, 'SELECT bri.assign_customer_role(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)',
-                (customer, *_writer_args(identity), payload.principal_id, payload.role_id, payload.scope_node_id,
-                 payload.assign, request_id))
-    return {'principal_id': str(payload.principal_id), 'role_id': payload.role_id, 'scope_node_id': payload.scope_node_id,
-            'assigned': payload.assign}
+def suspend_member(supabase_url: str, dsn: str, identity: AuthenticatedIdentity, customer: str, subject: UUID,
+                   request_id: UUID) -> dict:
+    """Emergency suspension of a user: immediate, no approval (restoring is a request)."""
+    _change_call(supabase_url, dsn, 'SELECT bri.suspend_customer_member(%s,%s,%s,%s,%s,%s,%s)',
+                 (customer, *_writer_args(identity), subject, request_id))
+    return {'principal_id': str(subject), 'status': 'suspended'}
 
 
-def set_member_status(supabase_url: str, dsn: str, identity: AuthenticatedIdentity, customer: str, subject: UUID,
-                      payload: MemberStatus, request_id: UUID) -> dict:
-    row = _admin_call(supabase_url, dsn, 'SELECT bri.set_customer_member_status(%s,%s,%s,%s,%s,%s,%s,%s)',
-                      (customer, *_writer_args(identity), subject, payload.suspended, request_id))
-    return {'principal_id': str(subject), 'status': row[0]}
-
-
-def add_member(supabase_url: str, dsn: str, identity: AuthenticatedIdentity, customer: str, payload: MemberAccount,
-               request_id: UUID, transport=None) -> dict:
-    """Create (or reuse) the provider account, then bind it as an active member. The temporary password, if any, is
-    returned once to the administrator and never stored by BRI."""
-    from bri.api.customer_onboarding import AdministratorAccount, invitations_enabled, provider_admin, temporary_password
-    admin = provider_admin(supabase_url, transport)
-    if payload.method == 'invitation' and not invitations_enabled():
-        raise Invalid('Email onboarding is not available.')
+def decide_change(supabase_url: str, dsn: str, identity: AuthenticatedIdentity, customer: str, change: UUID,
+                  approve: bool, reason: str | None, request_id: UUID, transport=None) -> dict:
+    """Approve or reject another administrator's request. An approved account change is carried out at the sign-in
+    provider right away, by this call, and only then recorded in BRI; a temporary password is returned once."""
     args = _writer_args(identity)
-    existing = _admin_call(supabase_url, dsn, 'SELECT bri.authorise_customer_member(%s,%s,%s,%s,%s,%s,%s)',
-                           (customer, *args, payload.email, request_id))[0]
-    account = AdministratorAccount(email=payload.email, first_name=payload.first_name, last_name=payload.last_name,
-                                   method=payload.method)
-    secret = None
-    if existing is not None:
-        account_id, setup = UUID(str(existing)), 'existing_account'
-    elif payload.method == 'temporary_password':
-        secret = temporary_password()
-        account_id, setup = admin.create_with_password(account, secret), 'temporary_password'
-    else:
-        account_id, setup = admin.create_with_password(account, temporary_password()), 'onboarding_email'
-    principal = _admin_call(supabase_url, dsn, 'SELECT bri.add_customer_member(%s,%s,%s,%s,%s,%s,%s,%s)',
-                            (customer, *args, account_id, payload.email, request_id))[0]
-    return {'principal_id': str(principal), 'email': payload.email, 'first_name': payload.first_name,
-            'last_name': payload.last_name, 'setup': setup, **({'temporary_password': secret} if secret else {})}
+    status, outcome, kind, subject = _change_call(
+        supabase_url, dsn, 'SELECT * FROM bri.decide_admin_change(%s,%s,%s,%s,%s,%s,%s,%s,%s)',
+        (customer, *args, change, approve, reason, request_id))
+    result = {'request_id': str(change), 'status': status, 'outcome': outcome}
+    if status != 'approved':
+        return result
+    return {**result, **_complete_account_change(supabase_url, dsn, identity, customer, change, args, request_id, transport)}
 
 
-def member_onboarding(supabase_url: str, dsn: str, identity: AuthenticatedIdentity, customer: str, subject: UUID,
-                      request_id: UUID, transport=None) -> dict:
-    """What the website server needs to email a member their setup link (only while they have not chosen a password)."""
+def _complete_account_change(supabase_url, dsn, identity, customer, change, args, request_id, transport) -> dict:
+    from bri.api.customer_onboarding import AdministratorAccount, invitations_enabled, provider_admin, temporary_password
+    kind, method, account_id, mailbox, first, last, change_required, _ = _change_call(
+        supabase_url, dsn, 'SELECT * FROM bri.admin_change_account(%s,%s,%s,%s,%s,%s,%s)', (customer, *args, change, request_id))
+    secret, setup, failure = None, None, None
+    try:
+        admin = provider_admin(supabase_url, transport)
+        if method == 'invitation' and not invitations_enabled():
+            failure = 'Email onboarding is not available.'
+        elif kind == 'member.add':
+            account = AdministratorAccount(email=mailbox, first_name=first, last_name=last, method=method)
+            if account_id is not None:
+                setup = 'existing_account'
+            elif method == 'temporary_password':
+                secret = temporary_password()
+                account_id, setup = admin.create_with_password(account, secret), 'temporary_password'
+            else:
+                account_id, setup = admin.create_with_password(account, temporary_password()), 'onboarding_email'
+        elif not change_required or account_id is None:
+            failure = 'The user has already chosen their own password.'
+        elif method == 'temporary_password':
+            secret = temporary_password()
+            admin.set_password(UUID(str(account_id)), secret, True)
+            setup = 'temporary_password'
+        else:
+            setup = 'onboarding_email'  # the setup link is created when the email is sent (deliver_onboarding)
+    except Exception:  # provider unavailable or refused: nothing changes in BRI
+        failure = 'The sign-in provider did not accept the change.'
+        secret = None
+    status, outcome, subject = _change_call(
+        supabase_url, dsn, 'SELECT * FROM bri.complete_admin_change(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)',
+        (customer, *args, change, account_id if failure is None else None, failure is None, failure, request_id))
+    reply = {'status': status, 'outcome': outcome, 'principal_id': str(subject) if subject else None}
+    if status == 'completed':
+        reply['setup'] = setup
+        if secret:
+            reply['temporary_password'] = secret
+    return reply
+
+
+def deliver_onboarding(supabase_url: str, dsn: str, identity: AuthenticatedIdentity, customer: str, change: UUID,
+                       request_id: UUID, transport=None) -> dict:
+    """What the website server needs to email the setup link of an approved account change (once)."""
     from datetime import timedelta
 
     from bri.api.customer_onboarding import invitations_enabled, provider_admin, setup_link_seconds
-    admin = provider_admin(supabase_url, transport)
     if not invitations_enabled():
         raise Invalid('Email onboarding is not available.')
-    row = _admin_call(supabase_url, dsn, 'SELECT * FROM bri.customer_member_account(%s,%s,%s,%s,%s,%s,%s)',
-                      (customer, *_writer_args(identity), subject, request_id))
+    admin = provider_admin(supabase_url, transport)
+    row = _change_call(supabase_url, dsn, 'SELECT * FROM bri.admin_change_delivery(%s,%s,%s,%s,%s,%s,%s)',
+                       (customer, *_writer_args(identity), change, request_id))
     if row is None:
         raise NotFound
-    account_id, mailbox, first, last, change_required, _, customer_name = row
+    account_id, mailbox, first, last, change_required, customer_name, subject = row
     if not change_required:
         raise CustomerConflict
     token = admin.setup_link(UUID(str(account_id)), mailbox)
@@ -318,30 +403,131 @@ def member_onboarding(supabase_url: str, dsn: str, identity: AuthenticatedIdenti
             'expires_in_hours': round(lifetime / 3600, 1), 'reference': str(request_id)}
 
 
-def member_temporary_password(supabase_url: str, dsn: str, identity: AuthenticatedIdentity, customer: str,
-                              subject: UUID, request_id: UUID, transport=None) -> dict:
-    from bri.api.customer_onboarding import provider_admin, temporary_password
-    admin = provider_admin(supabase_url, transport)
-    row = _admin_call(supabase_url, dsn, 'SELECT * FROM bri.customer_member_account(%s,%s,%s,%s,%s,%s,%s)',
-                      (customer, *_writer_args(identity), subject, request_id))
-    if row is None:
-        raise NotFound
-    account_id, mailbox, _, _, change_required, _, _ = row
-    if not change_required:
-        raise CustomerConflict  # never overwrite a password the member chose
-    secret = temporary_password()
-    admin.set_password(UUID(str(account_id)), secret, True)
-    return {'principal_id': str(subject), 'email': mailbox, 'setup': 'temporary_password', 'temporary_password': secret}
+def withdraw_change(supabase_url: str, dsn: str, identity: AuthenticatedIdentity, customer: str, change: UUID,
+                    request_id: UUID) -> dict:
+    _change_call(supabase_url, dsn, 'SELECT bri.withdraw_admin_change(%s,%s,%s,%s,%s,%s,%s)',
+                 (customer, *_writer_args(identity), change, request_id))
+    return {'request_id': str(change), 'status': 'withdrawn'}
+
+
+def count_awaiting(supabase_url: str, dsn: str, identity: AuthenticatedIdentity, customer: str) -> int:
+    uid, sid, issuer = _session(identity)
+    return int(_change_call(supabase_url, dsn, 'SELECT bri.count_admin_changes_awaiting(%s,%s,%s,%s)',
+                            (customer, uid, sid, issuer))[0])
+
+
+PERMISSION_LABELS = {'organisation:read': 'See the organisation', 'knowledge:read': 'Read published knowledge',
+                     'knowledge:propose': 'Contribute knowledge', 'knowledge:review': 'Review knowledge',
+                     'knowledge:publish': 'Publish knowledge', 'ai_question:ask': 'Ask BRI AI'}
+TYPE_LABELS = {'department': 'Department', 'team': 'Team', 'unit': 'Unit'}
+METHOD_LABELS = {'invitation': 'Setup email', 'temporary_password': 'Temporary password'}
+
+
+def _perms(values) -> str:
+    return ', '.join(PERMISSION_LABELS.get(v, v) for v in values or []) or 'No permissions'
+
+
+def describe_change(kind: str, subject: str, target: str, proposed: dict, current: dict, units: dict[str, str]) -> dict:
+    """Plain-language title with the configuration before and after the change."""
+    role = (current or {}).get('role') or {}
+    unit = lambda node: units.get(node or '', node or '—')  # noqa: E731
+    if kind == 'role.save':
+        before = [{'label': 'Role', 'value': role['name']}, {'label': 'Permissions', 'value': _perms(role['permissions'])}] if role else \
+                 [{'label': 'Role', 'value': 'Does not exist yet'}]
+        return {'title': f"{'Change' if role else 'Create'} role “{proposed['name']}”", 'before': before,
+                'after': [{'label': 'Role', 'value': proposed['name']}, {'label': 'Permissions', 'value': _perms(proposed['permissions'])}]}
+    if kind == 'role.delete':
+        return {'title': f"Delete role “{role.get('name', target)}”",
+                'before': [{'label': 'Role', 'value': role.get('name', target)}, {'label': 'Permissions', 'value': _perms(role.get('permissions'))}],
+                'after': [{'label': 'Role', 'value': 'Deleted'}]}
+    if kind in ('role.assign', 'role.unassign'):
+        where = current.get('unit') or unit(proposed.get('scope_node_id'))
+        name = role.get('name', target)
+        held = f'{name} in {where}'
+        return {'title': f"{'Give' if kind == 'role.assign' else 'Remove'} role “{name}” {'to' if kind == 'role.assign' else 'from'} {subject} in {where}",
+                'before': [{'label': f'{subject}', 'value': held if current.get('assigned') else f'Does not have {held}'}],
+                'after': [{'label': f'{subject}', 'value': held if kind == 'role.assign' else f'Does not have {held}'},
+                          {'label': 'Permissions of the role', 'value': _perms(role.get('permissions'))}]}
+    if kind == 'member.add':
+        person = f"{proposed['first_name']} {proposed['last_name']}"
+        return {'title': f'Add user {person}', 'before': [{'label': 'Account', 'value': 'None in this organisation'}],
+                'after': [{'label': 'User', 'value': f"{person} ({proposed['email']})"},
+                          {'label': 'Access', 'value': METHOD_LABELS[proposed['method']]},
+                          {'label': 'Roles', 'value': 'None until assigned'}]}
+    if kind == 'member.credentials':
+        return {'title': f'Issue new sign-in details to {subject}', 'before': [{'label': 'Setup', 'value': 'Not completed'}],
+                'after': [{'label': 'Sign-in details', 'value': f"New {METHOD_LABELS[proposed['method']].lower()}"}]}
+    if kind in ('member.restore', 'admin.restore'):
+        what = 'administrator' if kind == 'admin.restore' else 'user'
+        return {'title': f'Restore {what} {subject}', 'before': [{'label': 'Status', 'value': 'Suspended'}],
+                'after': [{'label': 'Status', 'value': 'Active'}]}
+    if kind == 'admin.appoint':
+        return {'title': f'Appoint {subject} as administrator', 'before': [{'label': 'Administrative authority', 'value': 'None'}],
+                'after': [{'label': 'Administrative authority', 'value': 'Administrator, after confirming with their own authenticator'},
+                          {'label': 'Access to information', 'value': 'Unchanged: only through roles'}]}
+    if kind == 'admin.remove':
+        return {'title': f'Remove administrator authority from {subject}',
+                'before': [{'label': 'Administrative authority', 'value': 'Administrator' + (' (eligible to approve)' if current.get('eligible') else '')}],
+                'after': [{'label': 'Administrative authority', 'value': 'None (stays a user with their roles)'}]}
+    if kind in ('structure.create', 'structure.update', 'structure.delete'):
+        node = (current or {}).get('unit') or {}
+        if kind == 'structure.create':
+            return {'title': f"Add {TYPE_LABELS.get(proposed['node_type'], 'unit').lower()} “{proposed['name']}”",
+                    'before': [{'label': 'Unit', 'value': 'Does not exist yet'}],
+                    'after': [{'label': 'Unit', 'value': f"{proposed['name']} ({TYPE_LABELS.get(proposed['node_type'], '')})"},
+                              {'label': 'Part of', 'value': unit(proposed['parent_node_id'])}]}
+        old = [{'label': 'Unit', 'value': f"{node.get('name')} ({TYPE_LABELS.get(node.get('node_type'), 'Organisation')})"},
+               {'label': 'Part of', 'value': unit(node.get('parent_node_id')) if node.get('parent_node_id') else '—'}]
+        if kind == 'structure.delete':
+            return {'title': f"Remove unit “{node.get('name', target)}”", 'before': old, 'after': [{'label': 'Unit', 'value': 'Removed'}]}
+        return {'title': f"Change unit “{node.get('name', target)}”", 'before': old,
+                'after': [{'label': 'Unit', 'value': f"{proposed['name']} ({TYPE_LABELS.get(proposed['node_type'], 'Organisation')})"},
+                          {'label': 'Part of', 'value': unit(proposed.get('parent_node_id')) if proposed.get('parent_node_id') else '—'}]}
+    return {'title': 'Administrative change', 'before': [], 'after': []}
+
+
+def read_changes(supabase_url: str, dsn: str, identity: AuthenticatedIdentity, customer: str, units: dict[str, str],
+                 limit: int = 200) -> dict:
+    uid, sid, issuer = _session(identity)
+    rows = _change_call(supabase_url, dsn, 'SELECT * FROM bri.read_admin_changes(%s,%s,%s,%s,%s)',
+                        (customer, uid, sid, issuer, limit), fetch='all')
+    people = read_people(supabase_url, dsn, identity, customer)['people']
+    names = {p['principal_id']: (f"{p['first_name']} {p['last_name']}".strip() or p['email'] or 'Unknown') for p in people}
+    me = next((p['principal_id'] for p in people if p['is_self']), None)
+    eligible_me = next((p.get('eligible', False) for p in people if p['is_self']), False)
+    out = []
+    for (rid, kind, subject, target, proposed, current, by, at, expires, status, reviewer, decided, reason, outcome,
+         completed) in rows:
+        subject_name = names.get(str(subject), 'a user') if subject else ''
+        out.append({'request_id': str(rid), 'kind': kind, 'target': target, **describe_change(kind, subject_name, target, proposed, current, units),
+                    'subject': subject_name or None, 'requested_by': names.get(str(by), 'An administrator'),
+                    'requested_by_me': str(by) == me, 'requested_at': _iso(at), 'expires_at': _iso(expires),
+                    'status': status, 'reviewed_by': names.get(str(reviewer)) if reviewer else None,
+                    'decided_at': _iso(decided), 'rejection_reason': reason, 'outcome': outcome, 'completed_at': _iso(completed),
+                    'can_decide': status == 'pending' and str(by) != me and bool(eligible_me),
+                    'self_change': bool(subject) and str(subject) == str(by),
+                    'about_me': bool(subject) and str(subject) == me})
+    return {'requests': out, 'can_approve': bool(eligible_me),
+            'eligible_administrators': sum(1 for p in people if p.get('eligible'))}
 
 
 ADMIN_EVENT_LABELS = {
+    'tenant.change.requested': 'Change requested', 'tenant.change.approved': 'Change approved',
+    'tenant.change.rejected': 'Change rejected', 'tenant.change.withdrawn': 'Request withdrawn',
+    'tenant.change.completed': 'Change applied', 'tenant.change.failed': 'Change not applied',
     'tenant.member.added': 'User added', 'tenant.member.suspended': 'User suspended', 'tenant.member.restored': 'User restored',
+    'tenant.member.credentials_issued': 'New sign-in details issued',
     'tenant.role.saved': 'Role saved', 'tenant.role.deleted': 'Role deleted', 'tenant.role.assigned': 'Role assigned',
-    'tenant.role.unassigned': 'Role removed', 'platform.customer.module_enabled': 'Module enabled by Black Raven Studios',
+    'tenant.role.unassigned': 'Role removed', 'tenant.structure.changed': 'Organisation structure changed',
+    'tenant.client_admin.appointed': 'Administrator appointed', 'tenant.client_admin.removed': 'Administrator authority removed',
+    'tenant.client_admin.restored': 'Administrator restored', 'tenant.client_admin.suspended': 'Administrator suspended',
+    'tenant.client_admin.confirmed': 'Administrator confirmed',
+    'platform.customer.module_enabled': 'Module enabled by Black Raven Studios',
     'platform.customer.module_disabled': 'Module disabled by Black Raven Studios',
-    'platform.client.activated': 'Organisation activated', 'tenant.client_admin.confirmed': 'Administrator confirmed',
+    'platform.client.activated': 'Organisation activated',
     'platform.client_admin.prepared': 'Administrator prepared by Black Raven Studios',
     'platform.client_admin.suspended': 'Administrator suspended by Black Raven Studios',
+    'platform.client_admin.recovery_prepared': 'Replacement administrator prepared by Black Raven Studios',
 }
 
 
@@ -350,8 +536,9 @@ def read_admin_audit(supabase_url: str, dsn: str, identity: AuthenticatedIdentit
     rows = _admin_call(supabase_url, dsn, 'SELECT * FROM bri.read_customer_admin_audit(%s,%s,%s,%s,%s)',
                        (customer, uid, sid, issuer, limit), fetch='all')
     return [{'event_id': str(e), 'at': _iso(at), 'type': t, 'label': ADMIN_EVENT_LABELS.get(t, 'Administrative change'),
-             'outcome': o, 'actor_principal_id': str(a) if a else None, 'subject_principal_id': str(s) if s else None}
-            for e, at, t, o, a, s in rows]
+             'outcome': o, 'actor_principal_id': str(a) if a else None, 'subject_principal_id': str(s) if s else None,
+             'request_id': str(q) if q else None}
+            for e, at, t, o, a, s, q in rows]
 
 
 # ---------------------------------------------------------------- organisation structure
@@ -396,58 +583,6 @@ def descendants(tree: list[dict], roots: Iterable[str]) -> set[str]:
         seen.add(node)
         stack.extend(children.get(node, []))
     return seen
-
-
-def create_node(session: TenantSession, payload: NodeChange) -> dict:
-    tree = read_tree(session)
-    if payload.parent_node_id not in {n['node_id'] for n in tree}:
-        raise Invalid('Choose an existing parent unit.')
-    node_id = f'unit-{uuid4().hex[:12]}'
-    session.connection.execute(
-        'INSERT INTO bri.org_nodes(tenant_id,node_id,node_type,display_name,parent_node_id) VALUES (%s,%s,%s,%s,%s)',
-        (session.tenant_id, node_id, payload.node_type, payload.name, payload.parent_node_id))
-    return {'node_id': node_id, 'node_type': payload.node_type, 'name': payload.name, 'parent_node_id': payload.parent_node_id}
-
-
-def update_node(session: TenantSession, node_id: str, payload: NodeChange) -> dict:
-    tree = read_tree(session)
-    node = next((n for n in tree if n['node_id'] == node_id), None)
-    if node is None:
-        raise NotFound
-    if node['parent_node_id'] is None:
-        if payload.parent_node_id != node_id:
-            raise Invalid('The organisation itself cannot be moved.')
-        session.connection.execute('UPDATE bri.org_nodes SET display_name=%s WHERE tenant_id=%s AND node_id=%s',
-                                   (payload.name, session.tenant_id, node_id))
-        return {**node, 'name': payload.name}
-    if payload.parent_node_id in descendants(tree, [node_id]) or payload.parent_node_id not in {n['node_id'] for n in tree}:
-        raise Invalid('A unit cannot be placed inside itself.')
-    session.connection.execute(
-        'UPDATE bri.org_nodes SET display_name=%s, node_type=%s, parent_node_id=%s WHERE tenant_id=%s AND node_id=%s',
-        (payload.name, payload.node_type, payload.parent_node_id, session.tenant_id, node_id))
-    return {'node_id': node_id, 'node_type': payload.node_type, 'name': payload.name, 'parent_node_id': payload.parent_node_id}
-
-
-def delete_node(session: TenantSession, node_id: str) -> None:
-    tree = read_tree(session)
-    node = next((n for n in tree if n['node_id'] == node_id), None)
-    if node is None:
-        raise NotFound
-    if node['parent_node_id'] is None or any(n['parent_node_id'] == node_id for n in tree):
-        raise CustomerConflict
-    connection = session.connection
-    in_use = connection.execute(
-        'SELECT EXISTS (SELECT FROM bri.auth_role_assignments WHERE tenant_id=%s AND scope_node_id=%s AND status=%s)',
-        (session.tenant_id, node_id, 'active')).fetchone()[0]
-    try:
-        with connection.transaction():
-            records = connection.execute('SELECT EXISTS (SELECT FROM bri.library_records WHERE tenant_id=%s AND scope_node_id=%s)',
-                                         (session.tenant_id, node_id)).fetchone()[0]
-    except psycopg.errors.UndefinedTable:
-        records = False
-    if in_use or records:
-        raise CustomerConflict
-    connection.execute('DELETE FROM bri.org_nodes WHERE tenant_id=%s AND node_id=%s', (session.tenant_id, node_id))
 
 
 # ---------------------------------------------------------------- knowledge library

@@ -116,74 +116,142 @@ def register(app: FastAPI, *, current_principal: Callable, verify_remote_identit
         tenant, identity = administrator(request, principal)
         return _reply({'events': admin_call(cw.read_admin_audit, settings.supabase_url, customer_admin_dsn(), identity, tenant)})
 
-    @app.post('/v1/customer-admin/roles', status_code=201, tags=['customer administration'])
+    # Every administrative change is a request (202): it changes nothing until a second eligible administrator
+    # account approves it on the Approvals page. Only emergency suspension acts immediately.
+    def ask(request: Request, principal: Principal, kind: str, subject: UUID | None, target: str, proposed: dict):
+        tenant, identity = administrator(request, principal)
+        return _reply(change_call(cw.request_change, settings.supabase_url, customer_admin_dsn(), identity, tenant, kind,
+                                  subject, target, proposed, request_id(request)), 202)
+
+    def change_call(fn, *args):
+        try:
+            return fn(*args)
+        except cw.Refused as exc:
+            raise HTTPException(status_code=exc.status, detail=exc.message) from exc
+        except (cw.Denied, cw.NotFound, cw.Invalid, CustomerConflict, CustomerPreparationDenied) as exc:
+            _fail(exc)
+
+    @app.post('/v1/customer-admin/roles', status_code=202, tags=['customer administration'])
     def customer_admin_create_role(request: Request, payload: cw.RoleDefinition, principal: Principal = Depends(current_principal)):
         require('BRI_CUSTOMER_ADMINISTRATION')
         tenant, identity = administrator(request, principal)
-        return _reply(admin_call(cw.save_role, settings.supabase_url, customer_admin_dsn(), identity, tenant, None, payload,
-                                 request_id(request)), 201)
+        return _reply(change_call(cw.request_role, settings.supabase_url, customer_admin_dsn(), identity, tenant, None, payload,
+                                  request_id(request)), 202)
 
-    @app.put('/v1/customer-admin/roles/{role_id}', tags=['customer administration'])
+    @app.put('/v1/customer-admin/roles/{role_id}', status_code=202, tags=['customer administration'])
     def customer_admin_update_role(request: Request, role_id: str, payload: cw.RoleDefinition,
                                    principal: Principal = Depends(current_principal)):
         require('BRI_CUSTOMER_ADMINISTRATION')
         tenant, identity = administrator(request, principal)
-        return _reply(admin_call(cw.save_role, settings.supabase_url, customer_admin_dsn(), identity, tenant, role_id, payload,
-                                 request_id(request)))
+        return _reply(change_call(cw.request_role, settings.supabase_url, customer_admin_dsn(), identity, tenant, role_id, payload,
+                                  request_id(request)), 202)
 
-    @app.delete('/v1/customer-admin/roles/{role_id}', status_code=204, tags=['customer administration'])
+    @app.delete('/v1/customer-admin/roles/{role_id}', status_code=202, tags=['customer administration'])
     def customer_admin_delete_role(request: Request, role_id: str, principal: Principal = Depends(current_principal)):
         require('BRI_CUSTOMER_ADMINISTRATION')
-        tenant, identity = administrator(request, principal)
         if not re.fullmatch(r'cr-[a-z0-9][a-z0-9-]{1,40}', role_id):
             raise HTTPException(status_code=404, detail='Not found.')
-        admin_call(cw.delete_role, settings.supabase_url, customer_admin_dsn(), identity, tenant, role_id, request_id(request))
-        return Response(status_code=204, headers=NO_STORE)
+        return ask(request, principal, 'role.delete', None, role_id, {})
 
-    @app.post('/v1/customer-admin/assignments', tags=['customer administration'])
+    @app.post('/v1/customer-admin/assignments', status_code=202, tags=['customer administration'])
     def customer_admin_assign(request: Request, payload: cw.RoleAssignment, principal: Principal = Depends(current_principal)):
         require('BRI_CUSTOMER_ADMINISTRATION')
-        tenant, identity = administrator(request, principal)
-        return _reply(admin_call(cw.assign_role, settings.supabase_url, customer_admin_dsn(), identity, tenant, payload,
-                                 request_id(request)))
+        return ask(request, principal, 'role.assign' if payload.assign else 'role.unassign', payload.principal_id,
+                   payload.role_id, {'scope_node_id': payload.scope_node_id})
 
-    @app.post('/v1/customer-admin/members', status_code=201, tags=['customer administration'])
+    @app.post('/v1/customer-admin/members', status_code=202, tags=['customer administration'])
     def customer_admin_add_member(request: Request, payload: cw.MemberAccount, principal: Principal = Depends(current_principal)):
         require('BRI_CUSTOMER_ADMINISTRATION')
-        tenant, identity = administrator(request, principal)
-        transport = getattr(request.app.state, 'provider_transport', None)
-        try:
-            return _reply(admin_call(cw.add_member, settings.supabase_url, customer_admin_dsn(), identity, tenant, payload,
-                                     request_id(request), transport), 201)
-        except Exception as exc:  # provider refusals become a plain unavailable answer; nothing is half-reported
-            from bri.api.customer_onboarding import OnboardingUnavailable, ProviderRefused
-            if isinstance(exc, (OnboardingUnavailable, ProviderRefused)):
-                raise HTTPException(status_code=503, detail='Account creation is not available right now.') from exc
-            raise
+        return ask(request, principal, 'member.add', None, payload.email,
+                   {'email': payload.email, 'first_name': payload.first_name, 'last_name': payload.last_name,
+                    'method': payload.method})
 
-    @app.post('/v1/customer-admin/members/{principal_id}/status', tags=['customer administration'])
-    def customer_admin_member_status(request: Request, principal_id: UUID, payload: cw.MemberStatus,
+    @app.post('/v1/customer-admin/members/{principal_id}/suspension', tags=['customer administration'])
+    def customer_admin_suspend_member(request: Request, principal_id: UUID, principal: Principal = Depends(current_principal)):
+        """Emergency suspension of a user: immediate. (Administrators: /v1/customers/{customer}/administrators/{id}/suspension.)"""
+        require('BRI_CUSTOMER_ADMINISTRATION')
+        tenant, identity = administrator(request, principal)
+        return _reply(change_call(cw.suspend_member, settings.supabase_url, customer_admin_dsn(), identity, tenant,
+                                  principal_id, request_id(request)))
+
+    @app.post('/v1/customer-admin/administrators/{principal_id}/suspension', tags=['customer administration'])
+    def customer_admin_suspend_administrator(request: Request, principal_id: UUID, principal: Principal = Depends(current_principal)):
+        """Emergency suspension of an administrator account (0008): immediate, never blocked by the minimum."""
+        require('BRI_CUSTOMER_ADMINISTRATION')
+        tenant, identity = administrator(request, principal)
+        from bri.api.customer_administration import suspend_administrator
+        return _reply(change_call(suspend_administrator, settings.supabase_url, customer_admin_dsn(), identity, tenant,
+                                  principal_id, request_id(request)))
+
+    @app.post('/v1/customer-admin/people/{principal_id}/restore', status_code=202, tags=['customer administration'])
+    def customer_admin_restore(request: Request, principal_id: UUID, payload: cw.PersonKind,
+                               principal: Principal = Depends(current_principal)):
+        require('BRI_CUSTOMER_ADMINISTRATION')
+        return ask(request, principal, 'admin.restore' if payload.administrator else 'member.restore', principal_id,
+                   str(principal_id), {})
+
+    @app.post('/v1/customer-admin/people/{principal_id}/administrator', status_code=202, tags=['customer administration'])
+    def customer_admin_administrator(request: Request, principal_id: UUID, payload: cw.AdministratorChange,
                                      principal: Principal = Depends(current_principal)):
         require('BRI_CUSTOMER_ADMINISTRATION')
-        tenant, identity = administrator(request, principal)
-        return _reply(admin_call(cw.set_member_status, settings.supabase_url, customer_admin_dsn(), identity, tenant,
-                                 principal_id, payload, request_id(request)))
+        return ask(request, principal, 'admin.appoint' if payload.appoint else 'admin.remove', principal_id,
+                   str(principal_id), {})
 
-    @app.post('/v1/customer-admin/members/{principal_id}/onboarding', tags=['customer administration'])
-    def customer_admin_member_onboarding(request: Request, principal_id: UUID, principal: Principal = Depends(current_principal)):
+    @app.post('/v1/customer-admin/members/{principal_id}/credentials', status_code=202, tags=['customer administration'])
+    def customer_admin_member_credentials(request: Request, principal_id: UUID, payload: cw.CredentialsChange,
+                                          principal: Principal = Depends(current_principal)):
+        require('BRI_CUSTOMER_ADMINISTRATION')
+        return ask(request, principal, 'member.credentials', principal_id, str(principal_id), {'method': payload.method})
+
+    # ------------------------------------------------------------ approvals
+    def unit_names(request: Request, principal: Principal) -> dict[str, str]:
+        with guarded(request, principal, write=False) as session:
+            return {n['node_id']: n['name'] for n in cw.read_tree(session)}
+
+    @app.get('/v1/customer-admin/approvals', tags=['customer administration'])
+    def customer_admin_approvals(request: Request, principal: Principal = Depends(current_principal)):
+        require('BRI_CUSTOMER_ADMINISTRATION')
+        tenant, identity = administrator(request, principal)
+        units = unit_names(request, principal)
+        return _reply(change_call(cw.read_changes, settings.supabase_url, customer_admin_dsn(), identity, tenant, units))
+
+    @app.get('/v1/customer-admin/approvals/summary', tags=['customer administration'])
+    def customer_admin_approvals_summary(request: Request, principal: Principal = Depends(current_principal)):
+        require('BRI_CUSTOMER_ADMINISTRATION')
+        tenant, identity = administrator(request, principal)
+        return _reply({'awaiting': change_call(cw.count_awaiting, settings.supabase_url, customer_admin_dsn(), identity, tenant)})
+
+    @app.post('/v1/customer-admin/approvals/{change_id}/approve', tags=['customer administration'])
+    def customer_admin_approve(request: Request, change_id: UUID, principal: Principal = Depends(current_principal)):
         require('BRI_CUSTOMER_ADMINISTRATION')
         tenant, identity = administrator(request, principal)
         transport = getattr(request.app.state, 'provider_transport', None)
-        return _reply(admin_call(cw.member_onboarding, settings.supabase_url, customer_admin_dsn(), identity, tenant,
-                                 principal_id, request_id(request), transport))
+        return _reply(change_call(cw.decide_change, settings.supabase_url, customer_admin_dsn(), identity, tenant, change_id,
+                                  True, None, request_id(request), transport))
 
-    @app.post('/v1/customer-admin/members/{principal_id}/temporary-password', tags=['customer administration'])
-    def customer_admin_member_password(request: Request, principal_id: UUID, principal: Principal = Depends(current_principal)):
+    @app.post('/v1/customer-admin/approvals/{change_id}/reject', tags=['customer administration'])
+    def customer_admin_reject(request: Request, change_id: UUID, payload: cw.Rejection,
+                              principal: Principal = Depends(current_principal)):
+        require('BRI_CUSTOMER_ADMINISTRATION')
+        tenant, identity = administrator(request, principal)
+        return _reply(change_call(cw.decide_change, settings.supabase_url, customer_admin_dsn(), identity, tenant, change_id,
+                                  False, payload.reason, request_id(request)))
+
+    @app.post('/v1/customer-admin/approvals/{change_id}/withdraw', tags=['customer administration'])
+    def customer_admin_withdraw(request: Request, change_id: UUID, principal: Principal = Depends(current_principal)):
+        require('BRI_CUSTOMER_ADMINISTRATION')
+        tenant, identity = administrator(request, principal)
+        return _reply(change_call(cw.withdraw_change, settings.supabase_url, customer_admin_dsn(), identity, tenant, change_id,
+                                  request_id(request)))
+
+    @app.post('/v1/customer-admin/approvals/{change_id}/onboarding', tags=['customer administration'])
+    def customer_admin_approval_onboarding(request: Request, change_id: UUID, principal: Principal = Depends(current_principal)):
+        """Setup-link details for the website server's email after an approved account change (once)."""
         require('BRI_CUSTOMER_ADMINISTRATION')
         tenant, identity = administrator(request, principal)
         transport = getattr(request.app.state, 'provider_transport', None)
-        return _reply(admin_call(cw.member_temporary_password, settings.supabase_url, customer_admin_dsn(), identity, tenant,
-                                 principal_id, request_id(request), transport))
+        return _reply(change_call(cw.deliver_onboarding, settings.supabase_url, customer_admin_dsn(), identity, tenant, change_id,
+                                  request_id(request), transport))
 
     # ------------------------------------------------------------ organisation structure
     @app.get('/v1/customer-admin/structure', tags=['customer administration'])
@@ -193,28 +261,34 @@ def register(app: FastAPI, *, current_principal: Callable, verify_remote_identit
         with guarded(request, principal, write=False) as session:
             return _reply({'nodes': cw.read_tree(session)})
 
-    @app.post('/v1/customer-admin/structure', status_code=201, tags=['customer administration'])
+    @app.post('/v1/customer-admin/structure', status_code=202, tags=['customer administration'])
     def customer_admin_create_node(request: Request, payload: cw.NodeChange, principal: Principal = Depends(current_principal)):
         require('BRI_ORGANISATION_EDITOR')
-        administrator(request, principal)
-        with guarded(request, principal, write=True) as session:
-            return _reply(admin_call(cw.create_node, session, payload), 201)
+        tenant, identity = administrator(request, principal)
+        return _reply(change_call(cw.request_node, settings.supabase_url, customer_admin_dsn(), identity, tenant, None, payload,
+                                  request_id(request)), 202)
 
-    @app.put('/v1/customer-admin/structure/{node_id}', tags=['customer administration'])
+    @app.put('/v1/customer-admin/structure/{node_id}', status_code=202, tags=['customer administration'])
     def customer_admin_update_node(request: Request, node_id: str, payload: cw.NodeChange,
                                    principal: Principal = Depends(current_principal)):
         require('BRI_ORGANISATION_EDITOR')
-        administrator(request, principal)
-        with guarded(request, principal, write=True) as session:
-            return _reply(admin_call(cw.update_node, session, node_id, payload))
+        tenant, identity = administrator(request, principal)
+        if not cw.NODE_ID.fullmatch(node_id):
+            raise HTTPException(status_code=404, detail='Not found.')
+        with guarded(request, principal, write=False) as session:
+            node = next((n for n in cw.read_tree(session) if n['node_id'] == node_id), None)
+        if node is None:
+            raise HTTPException(status_code=404, detail='Not found.')
+        root_type = node['node_type'] if node['parent_node_id'] is None else None
+        return _reply(change_call(cw.request_node, settings.supabase_url, customer_admin_dsn(), identity, tenant, node_id, payload,
+                                  request_id(request), root_type), 202)
 
-    @app.delete('/v1/customer-admin/structure/{node_id}', status_code=204, tags=['customer administration'])
+    @app.delete('/v1/customer-admin/structure/{node_id}', status_code=202, tags=['customer administration'])
     def customer_admin_delete_node(request: Request, node_id: str, principal: Principal = Depends(current_principal)):
         require('BRI_ORGANISATION_EDITOR')
-        administrator(request, principal)
-        with guarded(request, principal, write=True) as session:
-            admin_call(cw.delete_node, session, node_id)
-        return Response(status_code=204, headers=NO_STORE)
+        if not cw.NODE_ID.fullmatch(node_id):
+            raise HTTPException(status_code=404, detail='Not found.')
+        return ask(request, principal, 'structure.delete', None, node_id, {})
 
     # ------------------------------------------------------------ knowledge library
     def library(request: Request, principal: Principal, write: bool):
