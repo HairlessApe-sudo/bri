@@ -1032,6 +1032,35 @@ def qualify():
                     assert r.status_code == 200, r.text
                     checks.append('B4. both administrators eligible; customer activated')
 
+                    # N1: leaving an unfinished sign-in. The logo leads to the homepage; "Back to sign in" on the
+                    # authenticator step ends the half-completed sign-in, so the workspace is not reachable afterwards.
+                    leaver = Browser(playwright, chrome, MOBILE)
+                    leaver.page.goto(f'{WEB}/login')
+                    leaver.page.get_by_label('Email', exact=True).fill('temp@example.invalid')
+                    leaver.page.get_by_label('Password', exact=True).fill('Tom-Own-Password-2026')
+                    leaver.page.get_by_role('button', name='Continue securely').click()
+                    leaver.wait_path('/auth/mfa/challenge')
+                    assert leaver.page.get_by_role('link', name='BRI homepage').get_attribute('href') == '/'
+                    back = leaver.page.get_by_role('link', name='Back to sign in')
+                    box = back.bounding_box()
+                    assert box and box['height'] >= 40, box  # comfortable touch target on mobile
+                    shot(leaver, 'auth-challenge-back-mobile')
+                    back.click()
+                    leaver.wait_path('/login')
+                    cookies = [c['name'] for c in leaver.context.cookies() if c['name'].startswith('sb-')]
+                    assert not cookies, cookies
+                    leaver.page.goto(f'{WEB}/workspace')
+                    leaver.page.wait_for_url(lambda url: urlparse(url).path == '/login', timeout=30000)
+                    leaver.close()
+                    checks.append('N1. on the authenticator step the logo leads to the homepage and "Back to sign in" (mobile) ends the '
+                                  'unfinished sign-in: back on the sign-in page, no session cookies, the workspace sends to sign-in')
+
+                    # N2: an account with two verified authenticators. The newer one is listed first; a code from the
+                    # original app must still be accepted (it was checked only against the first-listed one before).
+                    lina_uid = str(owner.execute("SELECT id FROM auth.users WHERE email='link@example.invalid'").fetchone()[0])
+                    auth.factors[lina_uid].insert(0, {'id': str(uuid4()), 'secret': base64.b32encode(os.urandom(20)).decode().rstrip('='),
+                                                      'status': 'verified', 'friendly_name': 'second app'})
+
                     # B5: customer administrators enter their workspace (Release 3: desktop and mobile).
                     people = {}
                     for name, (mail, password, secret), viewport in (
@@ -1046,6 +1075,7 @@ def qualify():
                         assert person.page.get_by_text('No active tenant access').count() == 0
                         people[name] = person
                     checks.append('B5. after activation both customer administrators sign in and enter the customer workspace')
+                    checks.append('N2. a code from the original authenticator is accepted although a second verified authenticator is listed first')
 
                     for name, person in people.items():
                         release3_workspace(person, checks, label=f'{name} ({"desktop" if name == "lina" else "mobile"})')

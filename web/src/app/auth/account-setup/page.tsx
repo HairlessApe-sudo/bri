@@ -10,7 +10,7 @@ export const metadata: Metadata = { title: 'Set up your account — BRI', referr
 // after signing in with a temporary password. Order: own password, authenticator app, administrator confirmation.
 export default function AccountSetupPage() {
   return <AuthFrame eyebrow="ACCOUNT SETUP" title="Set up your BRI account"
-    description="Black Raven Studios prepared an administrator account for your organisation in BRI. Choose your own password, set up an authenticator app and confirm your administrator access.">
+    description="Black Raven Studios prepared an administrator account for your organisation in BRI. Choose your own password, set up an authenticator app and confirm your administrator access." backToSignIn>
     <AccountSetupForm enabled={onboardingEnabled()} />
   </AuthFrame>;
 }

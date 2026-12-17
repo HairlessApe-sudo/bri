@@ -18,10 +18,9 @@ export default async function AdministratorConfirmationPage({ searchParams }: { 
   if (auth.reason) redirect(loginRoute(auth.reason));
   if (auth.destination !== WORKSPACE_HOME) redirect(auth.destination ?? '/login');
   return <AuthFrame eyebrow="ACCOUNT SETUP · STEP 3 OF 3" title="Confirm your administrator access"
-    description="Black Raven Studios prepared this account as an administrator of your organisation in BRI. Your password and authenticator app are set up; confirm your administrator access to complete your onboarding. Confirmation is personal to this account and counts towards your organisation’s minimum of two administrators. Already confirmed? Confirming again keeps your eligibility current.">
+    description="Black Raven Studios prepared this account as an administrator of your organisation in BRI. Your password and authenticator app are set up; confirm your administrator access to complete your onboarding. Confirmation is personal to this account and counts towards your organisation’s minimum of two administrators. Already confirmed? Confirming again keeps your eligibility current." backToSignIn>
     <ol className="setup-steps"><li>Choose your password</li><li>Set up your authenticator app</li><li><strong>Confirm your administrator access</strong></li></ol>
     {status === 'awaiting-activation' ? <AwaitingActivation /> : <AdministratorConfirmation enabled={lifecycleEnabled()} />}
     <p className="field-hint">If this account was not prepared as an administrator, confirmation is refused and nothing changes; contact BRI support.</p>
-    <p><a href="/login">Back to sign in</a></p>
   </AuthFrame>;
 }

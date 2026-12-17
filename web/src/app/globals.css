@@ -210,3 +210,11 @@ button:focus-visible,a:focus-visible,input:focus-visible{outline-color:var(--brs
 .topbar-support{padding-left:14px}
 
 .setup-steps{margin:0 0 4px;padding-left:20px;display:grid;gap:6px;color:var(--muted);font-size:12px;line-height:1.5}.setup-steps strong{color:var(--ink)}
+/* Way back from an unfinished sign-in, setup or recovery: above the heading, same on mobile and desktop. */
+.auth-back-row{margin:-4px 0 16px}
+.auth-back{display:inline-flex;align-items:center;gap:7px;min-height:32px;color:var(--brs-blue-400);font-size:14px;font-weight:600;text-decoration:none}
+.auth-back:hover,.auth-back:focus-visible{text-decoration:underline}
+.auth-back:focus-visible{outline:2px solid var(--brs-blue-400);outline-offset:3px;border-radius:4px}
+.auth-back[aria-busy="true"]{opacity:.7;pointer-events:none}
+.auth-brand:focus-visible{outline:2px solid var(--brs-blue-400);outline-offset:4px;border-radius:8px}
+@media(max-width:650px){.auth-back-row{margin:-2px 0 12px}.auth-back{min-height:44px}}
