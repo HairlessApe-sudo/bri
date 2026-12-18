@@ -1,6 +1,6 @@
 # BRI integration contract v1 (BRS Control Centre → BRI)
 
-**Version 1.1.0, 2026-12-18** (1.0.0 plus the Owner's security clarifications; see the changelog at the end).
+**Version 1.1.1, 2026-12-18** (see the changelog at the end).
 - **Status:** published for implementation; BRI implementation in progress.
 - **Owners:**
   - BRI side: Claude (BRI repository);
@@ -105,7 +105,7 @@ This is a compact JSON object, base64url-encoded into `BRI-Integration-Operator`
 | `bri.customers.provision` | provision, link existing |
 | `bri.entitlements.manage` | entitlements (modules) |
 | `bri.lifecycle.manage` | entitlements that change `service_status` (suspend or reactivate) |
-| `bri.onboarding.manage` | administrators, credentials, confirmation, activation, recovery |
+| `bri.onboarding.manage` | administrators, credentials, activation, recovery |
 | `bri.setup_mode.manage` | the Setup Mode product action |
 
 ### 4.1 Queued operations, retries and expired authorisation
@@ -242,7 +242,7 @@ All paths are under `/integration/v1`. `{tenant_id}` is BRI's tenant id from the
 |---|---|
 | `prepared` | account created, setup not started |
 | `invited` | onboarding email accepted by the mail server, or temporary password issued |
-| `setup_complete` | own password and authenticator set; awaiting confirmation |
+| `setup_complete` | own password and authenticator set; confirmation in progress (normally immediate) |
 | `confirmed` | eligible administrator |
 | `suspended` | |
 | `removed` | |
@@ -300,11 +300,11 @@ Prepare initial administrators, before activation.
 - Only for an administrator who has not finished setup. Earlier setup links stop working.
 - **201** returns the administrator, and a one-time `temporary_password` when that was requested.
 
-### 7.7 `POST /environments/{tenant_id}/administrators/{administrator_id}/confirmation` (`bri.onboarding.manage`)
+### 7.7 Administrator confirmation (no endpoint)
 
-- **Body:** `{}`.
-- Confirms an administrator who completed setup (own password and authenticator). This is the existing BRI confirmation rule.
-- **200** returns the administrator with `state: "confirmed"`.
+- An administrator confirms themself in BRI when they finish account setup: their own password plus their authenticator. This is the existing BRI rule.
+- BRS cannot confirm on their behalf.
+- BRS sees the result as `state: "confirmed"` and `confirmed_at` on the environment (§7.2), and polls until enough administrators are confirmed.
 
 ### 7.8 `POST /environments/{tenant_id}/activation` (`bri.onboarding.manage`)
 
@@ -376,6 +376,7 @@ brs-test-1
 
 ## 10. Changelog
 
+- **1.1.1 (2026-12-18):** §7.7 no longer defines a confirmation endpoint. Administrators confirm themselves in BRI when they finish setup (existing rule); BRS reads `confirmed`. Nothing else changes.
 - **1.1.0 (2026-12-18), Owner security clarifications:**
   1. Mutations require MFA within 60 minutes; reads keep the 12-hour staff session window or the reconciliation-service assertion (§4, §4.2).
   2. Idempotency records hold only a redacted response from the outset (§6).
