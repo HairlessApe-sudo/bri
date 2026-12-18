@@ -319,7 +319,8 @@ def web_environment(cert: Path):
             'BRI_UI_CUSTOMER_DIRECTORY': 'qualified', 'BRI_UI_CUSTOMER_LIFECYCLE': 'qualified', 'BRI_UI_PLATFORM_INSIGHT': 'qualified',
             'BRI_UI_CUSTOMER_ADMIN_PREPARATION': 'qualified', 'BRI_UI_CUSTOMER_ONBOARDING': 'qualified', 'BRI_UI_PLATFORM_AUDIT': 'qualified',
             **({'BRI_UI_CUSTOMER_MODULES': 'qualified', 'BRI_UI_CUSTOMER_ADMINISTRATION': 'qualified', 'BRI_UI_ORGANISATION_EDITOR': 'qualified',
-                'BRI_UI_KNOWLEDGE_LIBRARY': 'qualified', 'BRI_UI_BRI_AI': 'qualified'} if os.environ.get('BRI_BROWSER_RELEASE4') == '1' else {})}
+                'BRI_UI_KNOWLEDGE_LIBRARY': 'qualified', 'BRI_UI_BRI_AI': 'qualified',
+                'BRI_UI_CUSTOMER_SUSPENSION': 'qualified'} if os.environ.get('BRI_BROWSER_RELEASE4') == '1' else {})}
 
 
 def start_web(cert: Path):
@@ -1160,6 +1161,43 @@ def release4(playwright, chrome, admin, platform_secret, owner, lina_secret, tom
     checks.append(f'R4-E1. withdrawal removes the record from readers and BRI AI; a BRS platform administrator gets {response.status} '
                   'from the library (module enablement gives BRS no access)')
 
+    # R5-B1. Customer suspension (DB-7): the platform administrator suspends with a reason; the directory shows it; the
+    # customer's people are told at sign-in; reactivation restores access.
+    page = admin.page
+    page.goto(f'{WEB}/platform-administration/customers/tenant-browser')
+    access = page.locator('#customer-access')
+    page.locator('#customer-access[data-customer-service="active"]').wait_for(timeout=30000)
+    access.get_by_role('button', name='Suspend customer').click()
+    access.get_by_label('Reason (recorded in the history)').fill('Contract ended pending renewal')
+    access.get_by_role('button', name='Suspend customer').click()
+    step_up(admin, platform_secret, 5000)
+    page.locator('#customer-access[data-customer-service="suspended"]').wait_for(timeout=30000)
+    assert 'Nothing was deleted' in access.inner_text() and 'Contract ended pending renewal' in access.inner_text()
+    shot(admin, 'r5-customer-suspended')
+    page.goto(f'{WEB}/platform-administration/customers')
+    page.locator('[data-customer-suspended="tenant-browser"]').wait_for(timeout=30000)
+    time.sleep(1.1)
+    tom = Browser(playwright, chrome, DESKTOP)
+    tom.sign_in('temp@example.invalid', 'Tom-Own-Password-2026', tom_secret)
+    tom.see('access to BRI is suspended')
+    assert tom.page.get_by_role('link', name='Back to sign in').count() >= 1 or urlparse(tom.page.url).path == '/login', tom.page.url
+    shot(tom, 'r5-customer-suspended-sign-in')
+    tom.close()
+    page.goto(f'{WEB}/platform-administration/customers/tenant-browser')
+    access.get_by_role('button', name='Reactivate customer').click()
+    access.get_by_label('Reason (recorded in the history)').fill('Renewal signed')
+    access.get_by_role('button', name='Reactivate customer').click()
+    step_up(admin, platform_secret, 5000)
+    page.locator('#customer-access[data-customer-service="active"]').wait_for(timeout=30000)
+    time.sleep(1.1)
+    tom = Browser(playwright, chrome, DESKTOP)
+    tom.sign_in('temp@example.invalid', 'Tom-Own-Password-2026', tom_secret)
+    tom.page.wait_for_url(lambda url: urlparse(url).path.startswith('/workspace'), timeout=30000)
+    tom.close()
+    checks.append('R5-B1. customer suspension: the platform administrator suspends with a confirmation and a reason (authenticator); '
+                  'the customer page and directory show it; the customer\'s administrator is refused at sign-in with a plain '
+                  'suspension notice; reactivation with a reason restores normal sign-in')
+
 
 # ---------------------------------------------------------------- the workflow
 def qualify():
@@ -1181,6 +1219,8 @@ def qualify():
             if RELEASE4:
                 with migration.transaction():
                     migration.execute((ROOT / 'db/iam_changes/0013_customer_workspace_foundation.sql').read_text(), prepare=False)
+                with migration.transaction():
+                    migration.execute((ROOT / 'db/iam_changes/0014_commercial_integration.sql').read_text(), prepare=False)
             owner.execute('INSERT INTO bri.provider_event_source(issuer) VALUES (%s)', (ISSUER,))
             provider = FakeProvider(owner)
             auth = FakeAuth(owner, provider)
@@ -1200,7 +1240,8 @@ def qualify():
                    'BRI_ADMIN_INVITATIONS': 'qualified', 'BRI_WEB_ORIGIN': WEB, 'BRI_PLATFORM_AUDIT': 'qualified',
                    'BRI_SETUP_LINK_SECONDS': '86400', 'BRI_API_EDGE_TOKEN': EDGE,
                    **({'BRI_CUSTOMER_MODULES': 'qualified', 'BRI_CUSTOMER_ADMINISTRATION': 'qualified', 'BRI_ORGANISATION_EDITOR': 'qualified',
-                       'BRI_KNOWLEDGE_LIBRARY': 'qualified', 'BRI_AI_ANSWERS': 'deterministic'} if RELEASE4 else {})}
+                       'BRI_KNOWLEDGE_LIBRARY': 'qualified', 'BRI_AI_ANSWERS': 'deterministic',
+                       'BRI_CUSTOMER_SUSPENSION': 'qualified'} if RELEASE4 else {})}
             with patch.dict(os.environ, env), \
                  patch('bri.api.database.is_approved_app_target', return_value=True), \
                  patch('bri.api.database.Database._connect_args', lambda self: {'connect_timeout': 5}), \

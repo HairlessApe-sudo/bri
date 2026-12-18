@@ -2,6 +2,7 @@ import '@/components/customer-administration.css';
 import { CustomerDirectoryBrowser } from '@/components/customer-directory-browser';
 import { readPlatformCustomers, requireNavigationContext } from '@/lib/navigation-session';
 import { directoryEnabled } from '@/lib/platform-customers';
+import { featureEnabled } from '@/lib/workspace-features.mjs';
 export const dynamic = 'force-dynamic';
 
 export default async function CustomersPage() {
@@ -20,7 +21,7 @@ export default async function CustomersPage() {
         ? <p className="state-message state-error" role="alert">The customer directory could not be read from BRI just now. No customers are shown rather than guessed; reload to try again.</p>
         : customers.length === 0
           ? <div className="empty-state" role="status"><strong>No customers yet.</strong><p>Create the first customer organisation to start onboarding.</p><a className="solid-link" href="/platform-administration/customers/new">Create customer →</a></div>
-          : <CustomerDirectoryBrowser customers={customers} showCreated={customers.some(customer => customer.createdAt)} />}
+          : <CustomerDirectoryBrowser customers={customers} showCreated={customers.some(customer => customer.createdAt)} suspension={featureEnabled('suspension')} />}
       {!complete && <p className="panel-copy">The full customer list is not switched on yet, so only the demonstration customer is shown. No customers are inferred or invented.</p>}
     </section>
   </>;

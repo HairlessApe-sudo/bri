@@ -403,6 +403,45 @@ def set_setup_mode(supabase_url, dsn, identity, customer, turn_on: bool, request
     return read_setup_mode(supabase_url, dsn, identity, customer)
 
 
+class ServiceChange(BaseModel):
+    """Suspend or reactivate a customer (BRS); a reason is always recorded."""
+    model_config = ConfigDict(extra='forbid')
+    suspended: bool
+    reason: str = Field(min_length=3, max_length=500)
+
+    @field_validator('reason')
+    @classmethod
+    def plain(cls, value: str) -> str:
+        return _plain(value, 500)
+
+
+def read_service_state(supabase_url, dsn, identity, customer) -> dict:
+    """Platform view of a customer's service state (active or suspended) with its recent history."""
+    uid, sid, issuer = _session(identity)
+    status, reason, changed, via, history = _change_call(
+        supabase_url, dsn, 'SELECT * FROM bri.read_customer_service_state(%s,%s,%s,%s)', (uid, sid, issuer, customer))
+    return {'status': status, 'reason': reason, 'changed_at': _iso(changed), 'changed_via': via,
+            'history': [{'status': h['status'], 'reason': h['reason'], 'at': h['at'], 'via': h['via']} for h in (history or [])]}
+
+
+def read_service_states(supabase_url, dsn, identity) -> dict:
+    uid, sid, issuer = _session(identity)
+    rows = _change_call(supabase_url, dsn, 'SELECT * FROM bri.read_customer_service_states(%s,%s,%s)', (uid, sid, issuer), fetch='all')
+    return {'customers': [{'tenant_id': t, 'status': s, 'changed_at': _iso(c)} for t, s, c in rows]}
+
+
+def set_service_state(supabase_url, dsn, identity, customer, suspend: bool, reason: str, request_id) -> dict:
+    """Suspend or reactivate a customer (platform administrator, 60-minute verification, recorded reason)."""
+    try:
+        totp = _totp(identity, PLATFORM_MFA_SECONDS)
+    except CustomerPreparationDenied as exc:
+        raise Denied from exc
+    uid, sid, issuer = _session(identity)
+    _, _, ended = _change_call(supabase_url, dsn, 'SELECT * FROM bri.set_customer_service_state(%s,%s,%s,%s,%s,%s,%s,%s)',
+                               (customer, uid, sid, issuer, totp, suspend, reason, request_id))
+    return {**read_service_state(supabase_url, dsn, identity, customer), 'sessions_ended': int(ended or 0)}
+
+
 def read_customer_setup(supabase_url, dsn, identity, customer) -> dict:
     uid, sid, issuer = _session(identity)
     active, enabled, expires, ended = _change_call(supabase_url, dsn, 'SELECT * FROM bri.read_customer_setup(%s,%s,%s,%s)',

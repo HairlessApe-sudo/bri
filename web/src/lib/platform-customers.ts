@@ -116,7 +116,7 @@ export async function customerAudit(token: string, tenant: string, options: { ty
 export const platformAuditEnabled = () => process.env.BRI_UI_PLATFORM_AUDIT === 'qualified';
 export const PLATFORM_AUDIT_TYPES = [...AUDIT_TYPES, 'platform.client_admin.onboarding_issued', 'platform.client_admin.onboarding_sent',
   'platform.customer.module_enabled', 'platform.customer.module_disabled', 'platform.customer.setup_mode_enabled',
-  'platform.customer.setup_mode_ended'] as const;
+  'platform.customer.setup_mode_ended', 'platform.customer.suspended', 'platform.customer.reactivated', 'platform.customer.provisioned', 'platform.customer.linked', 'platform.customer.entitlements_applied', 'platform.customer.emergency_revision'] as const;
 export type PlatformAuditFilters = { customer?: string; administrator?: string; type?: string; outcome?: string; from?: string; to?: string; before?: string; beforeId?: string };
 export type PlatformAuditEvent = { id: string; at: string; type: string; label: string; outcome: string; actorRole: string;
   customer: { tenantId: string; name: string }; administrator: { principalId: string; name: string | null; email: string | null } | null };

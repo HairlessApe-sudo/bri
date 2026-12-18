@@ -833,6 +833,11 @@ def create_app(
             identity.auth_user_id,
         )
         if principal is None or (not principal.platform_superadmin and not principal.tenant_ids):
+            if (principal is not None and os.environ.get("BRI_CUSTOMER_SUSPENSION") == "qualified"
+                    and hasattr(active_database, "own_organisations_suspended")
+                    and active_database.own_organisations_suspended(identity.auth_user_id)):
+                raise HTTPException(status_code=403, detail="Your organisation's access to BRI is suspended",
+                                    headers=auth_outcome("organisation-suspended"))
             raise HTTPException(status_code=403, detail="No active BRI access assignment exists",
                                 headers=auth_outcome("account-ineligible"))
         request.state.audit_phase = "session"

@@ -15,6 +15,7 @@ const notices = new Map([
   ['password-updated', 'Your password was updated. Sign in with your new password and verify your authenticator.'],
   ['password-change-required', 'Choose your own password to continue. Your temporary password cannot be used to open BRI.'],
   ['own-access-changed', 'A change to your own access was applied. Sign in again to continue with your updated access.'],
+  ['organisation-suspended', 'Your organisation’s access to BRI is suspended. Your organisation’s information is kept. Contact Black Raven Studios if you have questions.'],
   ['account-password-set', 'Your password is saved. Sign in with your email address and new password to continue with your authenticator app.'],
 ]);
 
@@ -49,7 +50,7 @@ export function providerFailureReason(error, operation) {
 export function explicitBriAuthOutcome(response) {
   const code = response.headers.get('x-bri-auth-outcome');
   if (response.status === 401 && ['mfa-required', 'session-inactive'].includes(code)) return code;
-  if (response.status === 403 && ['account-ineligible', 'no-tenant-access', 'password-change-required'].includes(code)) return code;
+  if (response.status === 403 && ['account-ineligible', 'no-tenant-access', 'password-change-required', 'organisation-suspended'].includes(code)) return code;
   if (response.status === 503 && code === 'auth-unavailable') return code;
   return undefined;
 }

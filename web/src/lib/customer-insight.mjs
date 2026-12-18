@@ -48,6 +48,12 @@ export const AUDIT_FILTERS = Object.freeze([
   ['platform.customer.module_disabled', 'Module disabled'],
   ['platform.customer.setup_mode_enabled', 'Organisation setup mode activated'],
   ['platform.customer.setup_mode_ended', 'Organisation setup mode ended'],
+  ['platform.customer.suspended', 'Customer suspended'],
+  ['platform.customer.reactivated', 'Customer reactivated'],
+  ['platform.customer.provisioned', 'Environment provisioned through BRS'],
+  ['platform.customer.linked', 'Customer linked to BRS'],
+  ['platform.customer.entitlements_applied', 'Entitlements applied from BRS'],
+  ['platform.customer.emergency_revision', 'Emergency change by the platform administrator'],
 ]);
 
 export const AUDIT_OUTCOMES = Object.freeze([['', 'All outcomes'], ['success', 'Succeeded'], ['failure', 'Failed'], ['denied', 'Denied']]);

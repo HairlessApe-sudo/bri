@@ -309,6 +309,20 @@ class Database:
         except psycopg.Error as exc:
             raise DatabaseUnavailable("authenticated identity lookup failed") from exc
 
+    def own_organisations_suspended(self, auth_user_id: str) -> bool:
+        """True when every active organisation of this account is suspended (DB-7). Reveals nothing about others."""
+        try:
+            normalized_user = str(UUID(auth_user_id))
+        except (ValueError, TypeError, AttributeError):
+            return False
+        try:
+            with self._connect() as connection:
+                self._begin_read_only_as_user(connection, normalized_user)
+                row = connection.execute("SELECT bri.own_organisations_suspended()").fetchone()
+                return bool(row and row[0])
+        except psycopg.Error:
+            return False  # before DB-7 or on any failure: the generic refusal stays
+
     def auth_session_is_active(self, auth_user_id: str, session_id: str) -> bool:
         """Return false for missing, revoked, or expired BRI sessions."""
         try:

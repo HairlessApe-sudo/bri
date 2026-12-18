@@ -3,7 +3,8 @@
 
 export function featureEnabled(name, env = process.env) {
   const keys = { modules: 'BRI_UI_CUSTOMER_MODULES', administration: 'BRI_UI_CUSTOMER_ADMINISTRATION',
-    structure: 'BRI_UI_ORGANISATION_EDITOR', library: 'BRI_UI_KNOWLEDGE_LIBRARY', ai: 'BRI_UI_BRI_AI' };
+    structure: 'BRI_UI_ORGANISATION_EDITOR', library: 'BRI_UI_KNOWLEDGE_LIBRARY', ai: 'BRI_UI_BRI_AI',
+    suspension: 'BRI_UI_CUSTOMER_SUSPENSION' };
   return Object.hasOwn(keys, name) && env[keys[name]] === 'qualified';
 }
 
@@ -19,6 +20,9 @@ const ROUTES = /** @type {any[]} */ ([
   ['GET', `^/v1/platform/customers/${TENANT}/modules$`, 'modules', 0, []],
   ['PUT', `^/v1/platform/customers/${TENANT}/modules/(knowledge|ai)$`, 'modules', 200, []],
   ['GET', `^/v1/platform/customers/${TENANT}/setup-mode$`, 'administration', 0, []],
+  ['GET', '^/v1/platform/customer-service$', 'suspension', 0, []],
+  ['GET', `^/v1/platform/customers/${TENANT}/service$`, 'suspension', 0, []],
+  ['PUT', `^/v1/platform/customers/${TENANT}/service$`, 'suspension', 700, []],
   ['PUT', `^/v1/platform/customers/${TENANT}/setup-mode$`, 'administration', 200, []],
   ['GET', '^/v1/customer-admin/setup$', 'administration', 0, []],
   ['POST', '^/v1/customer-admin/setup/end$', 'administration', 0, []],
@@ -68,5 +72,5 @@ export function workspaceRoute(method, path, searchParams, env = process.env) {
 
 /** The switches that are on, for navigation (server-side only: switches are not public configuration). */
 export function enabledFeatures(env = process.env) {
-  return ['modules', 'administration', 'structure', 'library', 'ai'].filter(name => featureEnabled(name, env));
+  return ['modules', 'administration', 'structure', 'library', 'ai', 'suspension'].filter(name => featureEnabled(name, env));
 }

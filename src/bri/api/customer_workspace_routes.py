@@ -124,6 +124,35 @@ def register(app: FastAPI, *, current_principal: Callable, verify_remote_identit
         return _reply(await run_in_threadpool(change_call, cw.set_setup_mode, settings.supabase_url, customer_admin_dsn(),
                                               identity, customer, payload.enabled, request_id(request)))
 
+    # ------------------------------------------------------------ customer suspension (platform)
+    @app.get('/v1/platform/customer-service', tags=['identity'])
+    async def platform_customer_service_states(request: Request, authorization: str | None = Header(default=None),
+                                               x_dev_identity: str | None = Header(default=None, alias='X-Dev-Identity')):
+        require('BRI_CUSTOMER_SUSPENSION')
+        identity = await verify_remote_identity(request, authorization, x_dev_identity, typed=True)
+        return _reply(await run_in_threadpool(change_call, cw.read_service_states, settings.supabase_url, customer_admin_dsn(), identity))
+
+    @app.get('/v1/platform/customers/{customer}/service', tags=['identity'])
+    async def platform_customer_service(request: Request, customer: str, authorization: str | None = Header(default=None),
+                                        x_dev_identity: str | None = Header(default=None, alias='X-Dev-Identity')):
+        require('BRI_CUSTOMER_SUSPENSION')
+        if not cw.TENANT.fullmatch(customer):
+            raise HTTPException(status_code=404, detail='Customer not found')
+        identity = await verify_remote_identity(request, authorization, x_dev_identity, typed=True)
+        return _reply(await run_in_threadpool(change_call, cw.read_service_state, settings.supabase_url, customer_admin_dsn(),
+                                              identity, customer))
+
+    @app.put('/v1/platform/customers/{customer}/service', tags=['identity'])
+    async def platform_set_customer_service(request: Request, customer: str, payload: cw.ServiceChange,
+                                            authorization: str | None = Header(default=None),
+                                            x_dev_identity: str | None = Header(default=None, alias='X-Dev-Identity')):
+        require('BRI_CUSTOMER_SUSPENSION')
+        if not cw.TENANT.fullmatch(customer):
+            raise HTTPException(status_code=404, detail='Customer not found')
+        identity = await verify_remote_identity(request, authorization, x_dev_identity, typed=True)
+        return _reply(await run_in_threadpool(change_call, cw.set_service_state, settings.supabase_url, customer_admin_dsn(),
+                                              identity, customer, payload.suspended, payload.reason, request_id(request)))
+
     # ------------------------------------------------------------ customer administration
     @app.get('/v1/customer-admin/people', tags=['customer administration'])
     def customer_admin_people(request: Request, principal: Principal = Depends(current_principal)):

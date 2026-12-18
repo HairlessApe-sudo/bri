@@ -29,6 +29,12 @@ AUDIT_EVENTS = {
     'platform.customer.module_disabled': ('Module disabled', 'platform administrator'),
     'platform.customer.setup_mode_enabled': ('Organisation setup mode activated', 'platform administrator'),
     'platform.customer.setup_mode_ended': ('Organisation setup mode ended', 'platform administrator'),
+    'platform.customer.suspended': ('Customer suspended', 'platform administrator'),
+    'platform.customer.reactivated': ('Customer reactivated', 'platform administrator'),
+    'platform.customer.provisioned': ('Customer environment provisioned through BRS', 'BRS Control Centre'),
+    'platform.customer.linked': ('Customer linked to BRS', 'BRS Control Centre'),
+    'platform.customer.entitlements_applied': ('Entitlements applied from BRS', 'BRS Control Centre'),
+    'platform.customer.emergency_revision': ('Emergency change by the platform administrator', 'platform administrator'),
 }
 # 0009 customer audit lists only the original lifecycle events; the platform audit history (0012) lists all.
 CUSTOMER_AUDIT_EVENTS = tuple(list(AUDIT_EVENTS)[:7])

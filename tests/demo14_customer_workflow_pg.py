@@ -112,6 +112,15 @@ def install_0013(migration):
     migration.execute((FOLDER / '0009_platform_customer_insight_readback.sql').read_text(), prepare=False)
 
 
+def install_0014(migration):
+    with migration.transaction():
+        migration.execute((FOLDER / '0014_commercial_integration.sql').read_text(), prepare=False)
+    for name in ('0014_commercial_integration_readback.sql', '0013_customer_workspace_foundation_readback.sql',
+                 '0012_customer_admin_communications_readback.sql', '0011_customer_admin_onboarding_readback.sql',
+                 '0009_platform_customer_insight_readback.sql'):
+        migration.execute((FOLDER / name).read_text(), prepare=False)
+
+
 def install_0011(owner, migration):
     with owner.transaction():  # infrastructure owner (postgres), like 0003
         owner.execute((FOLDER / '0011_customer_account_reader.sql').read_text(), prepare=False)
@@ -1014,6 +1023,82 @@ def qualify():
             checks.append('R4-6. emergency suspension of administrators is immediate even below two eligible accounts (degraded); '
                           'the restoration request waits for a second eligible administrator; the existing platform recovery '
                           'prepares a replacement administrator; all of it is in the administrative history')
+
+            # --- DB-7 (0014): customer suspension and reactivation ---
+            install_0014(migration)
+            os.environ['BRI_CUSTOMER_SUSPENSION'] = 'qualified'
+            records_before = owner.execute('SELECT count(*) FROM bri.library_records WHERE tenant_id=%s', (T,)).fetchone()[0]
+            people_before = owner.execute("SELECT count(*) FROM bri.auth_tenant_memberships WHERE tenant_id=%s", (T,)).fetchone()[0]
+            roles_before = owner.execute("SELECT count(*) FROM bri.auth_role_assignments WHERE tenant_id=%s", (T,)).fetchone()[0]
+            modules_before = owner.execute("SELECT module, enabled FROM bri.customer_modules WHERE tenant_id=%s ORDER BY 1", (T,)).fetchall()
+            as_admin(ada)
+            ada_sid = verifier.identity.session_id
+            assert client.get('/v1/customer-admin/people', headers=AUTH).status_code == 200
+            verifier.identity = platform_identity
+            stale(30)
+            r = client.get(f'/v1/platform/customers/{T}/service', headers=AUTH)
+            assert r.status_code == 200 and r.json()['status'] == 'active' and r.json()['history'] == [], r.text
+            assert client.put(f'/v1/platform/customers/{T}/service', headers=AUTH, json={'suspended': True, 'reason': 'x'}).status_code == 422
+            stale(61)
+            assert client.put(f'/v1/platform/customers/{T}/service', headers=AUTH,
+                              json={'suspended': True, 'reason': 'Contract ended pending renewal'}).status_code == 403
+            stale(30)
+            assert client.put('/v1/platform/customers/tenant-synth-noordlicht/service', headers=AUTH,
+                              json={'suspended': True, 'reason': 'Not ours to suspend'}).status_code == 403
+            r = client.put(f'/v1/platform/customers/{T}/service', headers=AUTH, json={'suspended': True, 'reason': 'Contract ended pending renewal'})
+            assert r.status_code == 200 and r.json()['status'] == 'suspended' and r.json()['reason'] == 'Contract ended pending renewal', r.text
+            assert r.json()['sessions_ended'] >= 1, r.text
+            r = client.put(f'/v1/platform/customers/{T}/service', headers=AUTH, json={'suspended': True, 'reason': 'Twice'})
+            assert r.status_code == 409 and 'already suspended' in r.text, r.text
+            states = {c['tenant_id']: c['status'] for c in client.get('/v1/platform/customer-service', headers=AUTH).json()['customers']}
+            assert states[T] == 'suspended' and states['tenant-brs'] == 'active', states
+            kinds = [e['event_type'] for e in client.get('/v1/platform/audit', headers=AUTH, params={'customer': T, 'limit': 100}).json()['events']]
+            assert 'platform.customer.suspended' in kinds, kinds
+            # Sessions: everyone in T is signed out (a person belongs to one customer organisation); the platform
+            # administrator, who holds no customer membership, keeps working.
+            live = lambda sid: owner.execute('SELECT revoked_at IS NULL FROM bri.auth_sessions WHERE session_id=%s', (sid,)).fetchone()[0]
+            assert live(ada_sid) is False
+            assert client.get('/v1/platform/customers', headers=AUTH).status_code == 200
+            # Even an old session token is refused for T's administration and library.
+            sign_in(verifier, ada, ada_sid)
+            fresh()
+            assert client.get('/v1/customer-admin/people', headers=AUTH).status_code in (401, 403)
+            assert client.get('/v1/library', headers=AUTH).status_code in (401, 403, 404)
+            # The API role cannot see T's memberships or tenant data even when asked directly.
+            app = cluster.connect('bri_app')
+            with app.transaction():
+                app.execute("SELECT set_config('bri.auth_user_id',%s,true), set_config('bri.tenant_id',%s,true)", (str(ada), T))
+                assert app.execute('SELECT count(*) FROM bri.auth_tenant_memberships WHERE tenant_id=%s', (T,)).fetchone() == (0,)
+                assert app.execute('SELECT count(*) FROM bri.library_records').fetchone() == (0,)
+                assert app.execute('SELECT count(*) FROM bri.org_nodes').fetchone() == (0,)
+            # Ada signs in again: told that the organisation is suspended (not a generic refusal).
+            time.sleep(1.1)
+            sign_in(verifier, ada)
+            r = client.post('/v1/auth/session', headers=AUTH)
+            assert r.status_code == 403 and r.headers.get('X-BRI-Auth-Outcome') == 'organisation-suspended', (r.status_code, r.headers, r.text)
+            # Everything is preserved.
+            assert owner.execute('SELECT count(*) FROM bri.library_records WHERE tenant_id=%s', (T,)).fetchone()[0] == records_before
+            assert owner.execute("SELECT count(*) FROM bri.auth_tenant_memberships WHERE tenant_id=%s", (T,)).fetchone()[0] == people_before
+            assert owner.execute("SELECT count(*) FROM bri.auth_role_assignments WHERE tenant_id=%s", (T,)).fetchone()[0] == roles_before
+            assert owner.execute("SELECT module, enabled FROM bri.customer_modules WHERE tenant_id=%s ORDER BY 1", (T,)).fetchall() == modules_before
+            checks.append('R5-1. suspension: only a platform administrator with authority and a 60-minute verification, always with '
+                          'a reason; the customer disappears from every API session, its administration, library and tenant tables '
+                          'are refused (also directly in the database); its people are signed out and told it is suspended at sign-in; '
+                          'the platform administrator is unaffected; data, users, roles and modules are preserved; audited')
+            # Reactivation restores access under the existing configuration.
+            verifier.identity = platform_identity
+            stale(30)
+            r = client.put(f'/v1/platform/customers/{T}/service', headers=AUTH, json={'suspended': False, 'reason': 'Renewal signed'})
+            assert r.status_code == 200 and r.json()['status'] == 'active' and len(r.json()['history']) == 2, r.text
+            assert [h['status'] for h in r.json()['history']] == ['active', 'suspended']
+            as_admin(ada)
+            assert client.get('/v1/customer-admin/people', headers=AUTH).status_code == 200
+            kinds = [e['event_type'] for e in (setattr(verifier, 'identity', platform_identity) or stale(30) or
+                     client.get('/v1/platform/audit', headers=AUTH, params={'customer': T, 'limit': 100}).json()['events'])]
+            assert 'platform.customer.reactivated' in kinds, kinds
+            checks.append('R5-2. reactivation restores access under the existing configuration with a new sign-in; the history keeps '
+                          'both reasons; audited')
+            os.environ.pop('BRI_CUSTOMER_SUSPENSION', None)
 
         # Platform authority without membership is still bounded: not for AM7 customers, not after a revoked grant.
         sid = uuid4()

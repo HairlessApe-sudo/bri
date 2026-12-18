@@ -1,13 +1,21 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import { call } from '@/lib/workspace-client';
 import { CONTINUITY, STATUS_FILTERS, administratorSummary, continuityState, filterCustomers, formatDate, lifecycleLabel, lifecycleTone, organisationTypeLabel, type OnboardingCustomer } from '@/lib/customer-onboarding.mjs';
 
 const pill = (tone: string) => `status-pill status-${tone}`;
 
 // Search and filtering happen in the browser over rows the server already read
 // for this session; no extra request and no additional data.
-export function CustomerDirectoryBrowser({ customers, showCreated }: { customers: OnboardingCustomer[]; showCreated: boolean }) {
+export function CustomerDirectoryBrowser({ customers, showCreated, suspension = false }: { customers: OnboardingCustomer[]; showCreated: boolean; suspension?: boolean }) {
+  // Customer access (active or suspended), read once from BRI when suspension is switched on.
+  const [access, setAccess] = useState<Record<string, string>>({});
+  useEffect(() => {
+    if (!suspension) return;
+    void call<{ customers: { tenant_id: string; status: string }[] }>('platform/customer-service')
+      .then(r => { if (r.ok && r.data) setAccess(Object.fromEntries(r.data.customers.map(c => [c.tenant_id, c.status]))); });
+  }, [suspension]);
   const [query, setQuery] = useState('');
   const [status, setStatus] = useState('all');
   const shown = useMemo(() => filterCustomers(customers, { query, status }), [customers, query, status]);
@@ -29,7 +37,8 @@ export function CustomerDirectoryBrowser({ customers, showCreated }: { customers
           return <tr key={customer.id}>
             <td><a className="knowledge-title" href={href}>{customer.name}</a><small className="cell-note">{organisationTypeLabel(customer.sector) ?? customer.kind}</small></td>
             <td className="mono">{customer.tenantId}</td>
-            <td><span className={pill(lifecycleTone(customer))}>{lifecycleLabel(customer)}</span></td>
+            <td><span className={pill(lifecycleTone(customer))}>{lifecycleLabel(customer)}</span>
+              {access[customer.tenantId] === 'suspended' && <span className={pill('warning')} data-customer-suspended={customer.tenantId}>Suspended</span>}</td>
             <td><span className={pill(continuity.tone)}>{continuity.label}</span><small className="cell-note">{administratorSummary(customer)}</small></td>
             {showCreated && <td>{formatDate(customer.createdAt) ?? '—'}</td>}
             <td><a className="text-link" href={href}>Manage →</a></td>
