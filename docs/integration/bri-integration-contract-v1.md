@@ -1,6 +1,6 @@
 # BRI integration contract v1 (BRS Control Centre → BRI)
 
-**Version 1.0.0, 2026-12-18.**
+**Version 1.1.0, 2026-12-18** (1.0.0 plus the Owner's security clarifications; see the changelog at the end).
 - **Status:** published for implementation; BRI implementation in progress.
 - **Owners:**
   - BRI side: Claude (BRI repository);
@@ -90,10 +90,12 @@ This is a compact JSON object, base64url-encoded into `BRI-Integration-Operator`
 ```
 
 - **BRS signs only after checking that** the operator is signed in with MFA (`aal2`) and holds the permissions listed.
-- **BRI requires:**
-  - `aal` = `aal2`;
-  - `mfa_at` within the last 12 h and not more than 300 s in the future;
+- **BRI requires, for every attempt including retries and replays:**
+  - **mutations (POST, PUT):** `aal` = `aal2` and `mfa_at` no more than **3600 s (60 minutes)** before BRI's clock at the moment of verification. This is the existing 60-minute freshness rule for commercial changes.
+  - **reads (GET):** either `aal` = `aal2` with `mfa_at` within the last 12 h (the staff session window), or a reconciliation-service assertion (§4.2);
+  - `mfa_at` never more than 300 s in the future;
   - the operation's permission in `permissions`.
+  - A mutation whose `mfa_at` is too old gets `403 operator_mfa_stale`, even if the same Idempotency-Key succeeded before.
 - **BRI records** the operator's `sub` and `name` in its platform audit history ("Black Raven Studios: <name> via BRS Control Centre").
 - **Permissions:**
 
@@ -105,6 +107,37 @@ This is a compact JSON object, base64url-encoded into `BRI-Integration-Operator`
 | `bri.lifecycle.manage` | entitlements that change `service_status` (suspend or reactivate) |
 | `bri.onboarding.manage` | administrators, credentials, confirmation, activation, recovery |
 | `bri.setup_mode.manage` | the Setup Mode product action |
+
+### 4.1 Queued operations, retries and expired authorisation
+
+- **Signing.** BRS signs every attempt at the moment it sends it, never ahead of time. Before signing, BRS checks again that the operator:
+  - still exists and is active;
+  - still holds the required permission;
+  - has an `mfa_at` within the 60-minute window.
+  If any of these fails, BRS does not send the request.
+- **Confirmation window.** A queued mutation carries the operator and `mfa_at` of the operator who confirmed it. It may be sent and retried only while that `mfa_at` is less than 60 minutes old.
+- **When the window passes, or the operator's permission is revoked,** BRS:
+  1. marks the operation **requires operator confirmation** and stops retrying it;
+  2. shows it to operators in the Control Centre;
+  3. resumes only after an operator with the permission confirms it again with a fresh MFA;
+  4. then sends it with the **same Idempotency-Key**, signed with the new operator's assertion.
+  The request digest excludes the operator, so BRI either recognises it as the same request or completes it.
+- **BRI re-checks the operator on every attempt,** including idempotent replays. A stored result is returned only to a request whose current operator assertion passes §4. Otherwise BRI answers `403 operator_mfa_stale` or `403 operator_not_permitted` and performs nothing.
+- **Outcome unknown** with an expired window: first read the environment (§4.2). If it shows the change, mark the operation completed. Otherwise ask for operator confirmation as above.
+- **Never:**
+  - re-sign an old assertion with a new timestamp;
+  - substitute another operator automatically;
+  - send a mutation with a service assertion.
+
+### 4.2 Reconciliation reads (service assertion)
+
+The BRS worker may read environments without an operator present, for status display and reconciliation, using:
+
+```json
+{"sub":"service:brs-reconciliation","name":"BRS reconciliation","permissions":["bri.customers.read"],"aal":"service"}
+```
+
+BRI accepts `aal: "service"` **only** on GET requests and only with `bri.customers.read`. Any other use is `403 operator_invalid`. The request is still signed with the BRS key.
 
 ## 5. Errors
 
@@ -119,6 +152,7 @@ Every error is JSON, with no secrets and no stack traces:
 | 400 | `bad_request` | Malformed JSON or headers; no |
 | 401 | `invalid_signature`, `unknown_key`, `key_not_valid`, `timestamp_out_of_range`, `nonce_reused` | Authentication failed; no (`timestamp_out_of_range`: fix the clock, re-sign) |
 | 403 | `operator_not_permitted`, `operator_invalid`, `operation_not_permitted` | Permission or MFA claim missing, or the key's scope lacks the operation; no |
+| 403 | `operator_mfa_stale` | Mutation with `mfa_at` older than 60 minutes; no (needs operator confirmation, §4.1) |
 | 404 | `environment_not_found`, `environment_not_linked`, `administrator_not_found` | no |
 | 409 | `idempotency_conflict` | Same Idempotency-Key with a different request; no |
 | 409 | `environment_conflict` | Reference already bound to another customer or tenant; no |
@@ -136,8 +170,8 @@ Treat a timeout or connection loss after sending as **outcome unknown**: retry w
 
 - **Scope.** Every POST and PUT carries `Idempotency-Key`. BRI keeps, per key id, `(Idempotency-Key → request digest, status, response)` for 7 days.
   - Request digest: `SHA-256(METHOD \n path \n canonical query \n SHA-256(body))`, lowercase hex. It excludes timestamp, nonce and operator, so retries match.
-- **Same key and same digest:** BRI returns the stored status and body with `BRI-Idempotent-Replay: true` and performs nothing again.
-  - **A replay never repeats a secret:** a stored `temporary_password` is replaced by `"temporary_password": null, "temporary_password_redacted": true`.
+- **What BRI stores.** A **redacted** response from the outset: wherever the live response contained `temporary_password`, the stored copy has `"temporary_password": null, "temporary_password_redacted": true`. The password exists only in the original HTTP response, never in any BRI table, idempotency record, audit record or log.
+- **Same key and same digest:** BRI returns the stored (redacted) status and body with `BRI-Idempotent-Replay: true` and performs nothing again, after re-checking the operator (§4.1).
   - If the password was lost, issue new sign-in details (§7.6) with a new Idempotency-Key.
 - **Same key, different digest:** `409 idempotency_conflict`.
 - **Provisioning is also idempotent on `brs_environment_ref`:** repeating it with the same customer and name returns the existing environment (200).
@@ -340,7 +374,16 @@ brs-test-1
 - The public key and its key id are registered in BRI by the authorised commissioning step, with allowed operations and a validity period.
 - **Rotation:** register the new key id, switch BRS, then revoke the old key id. Both are valid during the overlap.
 
-## 10. Out of scope for v1
+## 10. Changelog
+
+- **1.1.0 (2026-12-18), Owner security clarifications:**
+  1. Mutations require MFA within 60 minutes; reads keep the 12-hour staff session window or the reconciliation-service assertion (§4, §4.2).
+  2. Idempotency records hold only a redacted response from the outset (§6).
+  3. Queued operations and retries re-check permission and MFA freshness on every attempt; expired authorisation stops the operation until an operator confirms it again; new error `operator_mfa_stale` (§4.1, §5).
+  The wire format and test vectors are unchanged.
+- **1.0.0 (2026-12-18):** first published version.
+
+## 11. Out of scope for v1
 
 - Events from BRI to BRS: BRS polls the environment and reconciles.
 - Deleting environments.
