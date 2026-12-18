@@ -583,6 +583,47 @@ def describe_change(kind: str, subject: str, target: str, proposed: dict, curren
     return {'title': 'Administrative change', 'before': [], 'after': []}
 
 
+def action_details(kind: str, subject: str, target: str, proposed: dict, current: dict, units: dict[str, str]) -> tuple[str, str]:
+    """Short action type and details for the administrative history ("Create department", "Finance"). Roles and units
+    are named as they were when the request was made (the stored snapshot or the proposal), never by a later name."""
+    proposed, current = proposed or {}, current or {}
+    role = current.get('role') or {}
+    node = current.get('unit') if isinstance(current.get('unit'), dict) else {}
+    kind_of = lambda t: TYPE_LABELS.get(t or '', 'unit').lower()  # noqa: E731
+    if kind == 'role.save':
+        return ('Change role' if role else 'Create role'), (
+            f"{role['name']} → {proposed['name']}" if role and role.get('name') != proposed.get('name') else proposed.get('name', ''))
+    if kind == 'role.delete':
+        return 'Delete role', role.get('name', target)
+    if kind in ('role.assign', 'role.unassign'):
+        where = current.get('unit') if isinstance(current.get('unit'), str) else units.get(proposed.get('scope_node_id') or '', '')
+        name = role.get('name', target)
+        return ('Assign role', f'{name} to {subject}' + (f' in {where}' if where else '')) if kind == 'role.assign' else \
+               ('Remove role', f'{name} from {subject}' + (f' in {where}' if where else ''))
+    if kind == 'member.add':
+        return 'Add user', f"{proposed.get('first_name', '')} {proposed.get('last_name', '')} ({proposed.get('email', '')}), " \
+                           f"{METHOD_LABELS.get(proposed.get('method'), '').lower()}"
+    if kind == 'member.credentials':
+        return 'Issue new sign-in details', f"{subject}: new {METHOD_LABELS.get(proposed.get('method'), '').lower()}"
+    if kind == 'member.restore':
+        return 'Restore user', subject
+    if kind == 'admin.restore':
+        return 'Restore administrator', subject
+    if kind == 'admin.appoint':
+        return 'Appoint administrator', subject
+    if kind == 'admin.remove':
+        return 'Remove administrator', subject
+    if kind == 'structure.create':
+        return f"Create {kind_of(proposed.get('node_type'))}", proposed.get('name', '')
+    if kind == 'structure.update':
+        old = node.get('name', target)
+        new = proposed.get('name', old)
+        return f"Change {kind_of(node.get('node_type') or proposed.get('node_type'))}", (f'{old} → {new}' if new != old else old)
+    if kind == 'structure.delete':
+        return f"Remove {kind_of(node.get('node_type'))}", node.get('name', target)
+    return 'Administrative change', ''
+
+
 def read_changes(supabase_url: str, dsn: str, identity: AuthenticatedIdentity, customer: str, units: dict[str, str],
                  limit: int = 200) -> dict:
     uid, sid, issuer = _session(identity)
@@ -596,7 +637,9 @@ def read_changes(supabase_url: str, dsn: str, identity: AuthenticatedIdentity, c
     for (rid, kind, subject, target, proposed, current, by, at, expires, status, reviewer, decided, reason, outcome,
          completed, batch, batch_title, depends, waived, submitted) in rows:
         subject_name = names.get(str(subject), 'a user') if subject else ''
+        action, details = action_details(kind, subject_name, target, proposed, current, units)
         out.append({'request_id': str(rid), 'kind': kind, 'target': target, **describe_change(kind, subject_name, target, proposed, current, units),
+                    'action': action, 'details': details,
                     'subject': subject_name or None, 'requested_by': names.get(str(by), 'An administrator'),
                     'requested_by_me': str(by) == me, 'requested_at': _iso(at), 'expires_at': _iso(expires),
                     'status': status, 'reviewed_by': names.get(str(reviewer)) if reviewer else None,

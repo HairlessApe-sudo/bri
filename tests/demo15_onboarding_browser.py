@@ -437,19 +437,24 @@ def release3_workspace(person, checks, label):
     assert 'MY WORKSPACE' in body and 'Organisation administrator' in body
     assert 'Noordlicht' not in body  # another organisation's name never appears
     cards = {c.get_attribute('data-module'): c.get_attribute('data-state') for c in page.locator('.module-card').all()}
-    expected = ({'organisation': 'no-permission', 'library': 'not-enabled', 'ai': 'not-enabled', 'administration': 'available', 'account': 'available'}
+    # With the structure editor on, administrators reach the structure through Administration (no role needed).
+    expected = ({'organisation': 'empty', 'library': 'not-enabled', 'ai': 'not-enabled', 'administration': 'available', 'account': 'available'}
                 if os.environ.get('BRI_BROWSER_RELEASE4') == '1' else
                 {'organisation': 'no-permission', 'knowledge': 'no-permission', 'account': 'available'})
     assert cards == expected, cards
-    assert page.locator('[data-module="organisation"]').inner_text().count('Not assigned') == 1
-    assert 'Contact Black Raven Studios support' in page.locator('[data-module="organisation"]').inner_text()
+    if os.environ.get('BRI_BROWSER_RELEASE4') == '1':
+        assert page.locator('[data-module="organisation"]').inner_text().count('Ready to set up') == 1
+        assert page.locator('[data-module="organisation"]').get_by_role('link', name='Manage').count() == 1
+    else:
+        assert page.locator('[data-module="organisation"]').inner_text().count('Not assigned') == 1
+        assert 'Contact Black Raven Studios support' in page.locator('[data-module="organisation"]').inner_text()
     if os.environ.get('BRI_BROWSER_RELEASE4') == '1':
         assert 'not part of your organisation’s BRI subscription' in page.locator('[data-module="library"]').inner_text()
     assert not re.search(r'release|\bR\d', body, re.I), 'customer text references internal releases'
     assert page.get_by_text('Decision support', exact=False).count() == 0 and page.get_by_text('Decision Support').count() == 0
     nav = [a.inner_text().strip() for a in page.locator('nav[aria-label="Main navigation"] a').all()]
     if os.environ.get('BRI_BROWSER_RELEASE4') == '1':
-        assert len(nav) == 3 and 'Overview' in nav[0] and 'Administration' in nav[1] and 'My Account' in nav[2], nav
+        assert len(nav) == 4 and 'Overview' in nav[0] and 'Organisation' in nav[1] and 'Administration' in nav[2] and 'My Account' in nav[3], nav
     else:
         assert len(nav) == 2 and 'Overview' in nav[0] and 'My Account' in nav[1], nav
     assert ('GET', '/api/bri/v1/organizations/structure') not in person.requests and ('GET', '/api/bri/v1/knowledge') not in person.requests
@@ -717,6 +722,26 @@ def release4(playwright, chrome, admin, platform_secret, owner, lina_secret, tom
     def requested(browser, text=REQUESTED):
         browser.see(text)
 
+    # A0. Module access for an administrator without roles: the structure through Administration (administrative
+    # authority), knowledge and BRI AI only through roles (not assigned, with a way to request them).
+    lp.goto(f'{WEB}/workspace')
+    org = lp.locator('article[data-module="organisation"]')
+    org.wait_for(timeout=30000)
+    lp.wait_for_function("() => { const s = document.querySelector('article[data-module=organisation]')?.dataset.state; return s === 'available' || s === 'empty'; }", timeout=30000)
+    # Lina holds organisation:read since R3-6: her own view comes first (the administration route without it is in R3-1..5).
+    assert org.get_by_role('link').first.get_attribute('href') == '/organization'
+    library = lp.locator('article[data-module="library"]')
+    assert library.get_attribute('data-state') == 'no-permission', library.inner_text()
+    assert 'does not give access to knowledge' in library.inner_text()
+    assert library.locator('[data-request-access="library"]').get_attribute('href') == '/administration?tab=roles'
+    ai = lp.locator('article[data-module="ai"]')
+    assert ai.get_attribute('data-state') == 'no-permission', ai.inner_text()
+    assert lp.locator('nav.main-nav a', has_text='Organisation').get_attribute('href') == '/organization'
+    assert lp.locator('nav.main-nav a', has_text='Knowledge library').count() == 0
+    checks.append('R4-A0. an administrator with only organisation:read: the organisation structure is available in her own view; the '
+                  'knowledge library and BRI AI are enabled for the customer but not assigned, with a way to request access '
+                  '(administrator status gives no knowledge access)')
+
     # A1. Lina requests the structure, roles and users; nothing changes until a second administrator approves.
     lp.goto(f'{WEB}/administration?tab=structure')
     lp.locator('li[data-unit="Browser Customer"]').get_by_role('button', name='Add unit').click()
@@ -884,13 +909,35 @@ def release4(playwright, chrome, admin, platform_secret, owner, lina_secret, tom
     lina.see('Contracts stays part of Policy and Legal for now.')
     lp.locator('li.ws-request', has_text='Give role “Reader” to Lina-Maria van Link', has=lp.get_by_text('Own account')).first.wait_for(timeout=30000)
     lp.goto(f'{WEB}/administration?tab=history')
-    for label in ('Change requested', 'Change approved', 'Change applied', 'Change rejected', 'User added', 'Role assigned',
-                  'Administrator authority removed', 'User suspended'):
-        lp.locator('table.ws-table td', has_text=label).first.wait_for(timeout=30000)
+    table = lp.locator('table.history-table')
+    table.wait_for(timeout=30000)
+    head = [h.strip() for h in table.locator('thead th').all_inner_texts()]
+    assert head == ['DATE AND TIME', 'ADMINISTRATOR', 'ACTION', 'DETAILS', 'STATUS'] or \
+        [h.lower() for h in head] == ['date and time', 'administrator', 'action', 'details', 'status'], head
+    # One readable row per request: action, the affected user, role or unit, and its status.
+    for action, details, status in (('Add user', 'Eve Editor (eve@example.invalid)', 'Applied'),
+                                    ('Assign role', 'Reader to Lina-Maria van Link', ''),
+                                    ('Remove administrator', '', 'Applied'),
+                                    ('Create team', 'Contracts', 'Rejected')):
+        row = table.locator(f'tr[data-history="{action}"]', has_text=details)
+        row = (row.filter(has_text=status) if status else row).first
+        row.wait_for(timeout=30000)
+    # Events without a request (emergency suspension) are listed too.
+    table.locator('tr[data-history="User suspended"]').first.wait_for(timeout=30000)
+    # The detail view: original and proposed values, who requested and who decided, and the rejection reason.
+    rejected = table.locator('tr[data-history="Create team"]', has_text='Rejected').first
+    rejected.get_by_role('button', name='Create team').click()
+    detail = lp.locator('[data-history-detail]').first
+    detail.wait_for(timeout=30000)
+    text = detail.inner_text()
+    for part in ('Original', 'Proposed', 'Requested', 'Rejected', 'Reason', 'Contracts stays part of Policy and Legal for now.'):
+        assert part.lower() in text.lower(), (part, text)
+    assert 'token' not in text.lower() and 'password' not in text.lower()
     checks.append('R4-A3. the administrator requests roles for others and for herself (approved by the second administrator); a '
                   'rejection carries its reason; an administrator removal is approved, the next one is refused because fewer than two '
                   'eligible administrator accounts would remain; emergency suspension is immediate and restoring is a request; the '
-                  'history shows requests, approvals and changes')
+                  'history lists each request with its action, details and status, and the detail view shows the original and proposed '
+                  'values, requester, decision and reason')
     lina.close()
 
     # A4. Batch: Lina prepares related changes as one batch (a role and a unit that another change uses), submits it;
@@ -933,15 +980,16 @@ def release4(playwright, chrome, admin, platform_secret, owner, lina_secret, tom
     step_up(lina, lina_secret, 2500)
     lina.see(DRAFTED)
     assert lp.locator('tr[data-person="rita@example.invalid"]', has_text='Facility staff').count() == 0  # drafts change nothing
+    add_user('Bea', 'Batch', 'bea@example.invalid', DRAFTED)  # an account change in the batch (temporary password)
     lp.get_by_role('tab', name='Approvals').click()
     section = lp.locator('[data-batch="Facilities set-up"]')
     section.wait_for(timeout=30000)
-    assert section.locator('li.ws-request').count() == 4, section.inner_text()
+    assert section.locator('li.ws-request').count() == 5, section.inner_text()
     assert 'Depends on 2 other changes' in section.inner_text()
     shot(lina, 'r4-batch-draft')
     section.get_by_role('button', name='Submit batch for approval').click()
     step_up(lina, lina_secret, 2500)
-    lina.see('4 changes wait for another administrator')
+    lina.see('5 changes wait for another administrator')
     time.sleep(1.1)
     tom = Browser(playwright, chrome, DESKTOP)
     tom.sign_in('temp@example.invalid', 'Tom-Own-Password-2026', tom_secret)
@@ -957,17 +1005,22 @@ def release4(playwright, chrome, admin, platform_secret, owner, lina_secret, tom
     step_up(tom, tom_secret, 2500)
     tp.locator('li.ws-request', has_text='Add department “Reception”').filter(has_text='Reason: Reception belongs').first.wait_for(timeout=30000)
     shot(tom, 'r4-batch-approver')
-    for title in ('Add department “Facilities”', 'Create role “Facility staff”', 'Give role “Facility staff” to Rita Reader'):
+    for title in ('Add department “Facilities”', 'Create role “Facility staff”', 'Give role “Facility staff” to Rita Reader', 'Add user Bea Batch'):
         tp.locator('li.ws-request', has_text=title).first.locator('input.ws-select').check()
-    tp.get_by_role('button', name='Approve selected (3)').click()
+    tp.get_by_role('button', name='Approve selected (4)').click()
     step_up(tom, tom_secret, 2500)
-    tom.see('3 applied.')
+    tom.see('4 applied.')
+    # The account change in the selection gets its one-time temporary password, as with a single approval.
+    tp.get_by_text('Temporary password for bea@example.invalid').wait_for(timeout=30000)
+    assert len(tp.locator('[data-temporary-password]').inner_text().strip()) >= 12
+    tp.get_by_role('button', name='I have passed it on').click()
     tom.close()
     lp.goto(f'{WEB}/administration?tab=users')
     lp.locator('tr[data-person="rita@example.invalid"]', has_text='Facility staff · Facilities').wait_for(timeout=30000)
     checks.append('R4-A4. batch: the administrator prepares a unit, a role and an assignment that uses both (planned roles and units are '
                   'offered while the batch is open), plus an independent unit, sees them as private drafts and submits them; the second '
-                  'administrator rejects the independent change with a reason and approves the dependent changes in one action')
+                  'administrator rejects the independent change with a reason and approves the dependent changes and a new user in one '
+                  'action; the new user\'s one-time temporary password is shown as with a single approval')
 
     # S1. Organisation Setup Mode: activated by BRS (once, within 90 days of creation); setup changes apply at once; an
     # administrator's own access still needs a second administrator; BRS ends it early and it cannot be restarted.
@@ -1006,7 +1059,7 @@ def release4(playwright, chrome, admin, platform_secret, owner, lina_secret, tom
     lp.locator('tr[data-person="link@example.invalid"]').wait_for(timeout=30000)
     assert lp.locator('[data-setup-banner]').count() == 0
     lp.goto(f'{WEB}/administration?tab=history')
-    lp.locator('table.ws-table td', has_text='Applied during organisation setup').first.wait_for(timeout=30000)
+    lp.locator('table.history-table td', has_text='Applied (setup mode)').first.wait_for(timeout=30000)
     lina.close()
     checks.append('R4-S1. Organisation Setup Mode: BRS activates it (status, dates and remaining time shown); the administrator sees '
                   'the indication and a new unit applies immediately; a role for herself still goes to a second administrator; '

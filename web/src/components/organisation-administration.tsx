@@ -1,6 +1,6 @@
 'use client';
 
-import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import { Fragment, createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { useAuthenticatorStepUp, withStepUp } from '@/components/authenticator-step-up';
 import { PERMISSION_LABELS, call, formatWhen, plainError, unitTree, type Unit } from '@/lib/workspace-client';
 import { createSupabaseBrowserClient } from '@/lib/supabase/browser';
@@ -11,9 +11,9 @@ type Role = { role_id: string; name: string; permissions: string[]; holders: num
 type Assignment = { principal_id: string; role_id: string; scope_node_id: string };
 type People = { people: Person[]; roles: Role[]; assignments: Assignment[] };
 type AuditEvent = { event_id: string; at: string; label: string; outcome: string; actor_principal_id: string | null; subject_principal_id: string | null; request_id: string | null };
-type Notice = { tone: 'success' | 'error'; text: string } | null;
+type Notice = { tone: 'success' | 'error' | 'warning'; text: string } | null;
 type Line = { label: string; value: string };
-type ChangeRequest = { request_id: string; kind: string; title: string; before: Line[]; after: Line[]; subject: string | null;
+type ChangeRequest = { request_id: string; kind: string; title: string; action?: string; details?: string; before: Line[]; after: Line[]; subject: string | null;
   requested_by: string; requested_by_me: boolean; requested_at: string; expires_at: string; status: string; reviewed_by: string | null;
   decided_at: string | null; rejection_reason: string | null; outcome: string | null; completed_at: string | null; can_decide: boolean; self_change: boolean; about_me: boolean;
   batch_id: string | null; batch_title: string | null; depends_on: string[]; setup_mode: boolean; target: string; proposed: Record<string, unknown> | null };
@@ -62,11 +62,12 @@ function useRequest(after: () => Promise<void>) {
       if (data.status === 'draft') text = `Added to the batch “${batch?.title ?? ''}”. Submit the batch under Approvals when it is complete.`;
       else if (data.status === 'completed' && data.request_id) text = 'Done. Applied immediately (organisation setup mode) and recorded in the history.';
       if (data.temporary_password) setSecret({ email: email ?? 'the user', password: data.temporary_password });
+      let tone: 'success' | 'warning' = 'success';
       if (data.status === 'completed' && data.setup === 'onboarding_email' && data.request_id) {
-        const mailed = await fetch(`/api/customer-admin/approvals/${data.request_id}/onboarding`, { method: 'POST', credentials: 'same-origin' }).catch(() => null);
-        text += mailed?.ok ? ' The onboarding emails have been sent.' : ' The onboarding emails could not be sent; request new sign-in details for this user.';
+        const mailed = await sendOnboarding(data.request_id);
+        text += ` ${mailed.text}`; if (!mailed.ok) tone = 'warning';
       }
-      setNotice({ tone: 'success', text }); announce(); await after(); return true;
+      setNotice({ tone, text }); announce(); await after(); return true;
     } finally { setBusy(false); }
   }, [ensureFresh, after, batch]);
   const secretView = secret ? <TemporaryPassword secret={secret} onClose={() => setSecret(null)} /> : null;
@@ -214,6 +215,22 @@ function AddUserForm({ onDone }: { onDone: () => Promise<void> }) {
   </section>;
 }
 
+// After an approved account change by email, the website server sends the onboarding email (once, within minutes of the
+// approval). The mail server's acceptance is reported as such: arrival in the mailbox cannot be confirmed from here.
+export const ONBOARDING_SENT = 'The onboarding email was accepted by the mail server for delivery. Arrival in the mailbox cannot be confirmed: if it has not arrived within a few minutes, ask the user to check their junk mail, or request new sign-in details for them.';
+const ONBOARDING_RECOVER = 'The account exists; under Users, request new sign-in details for this user (a new onboarding email or a temporary password).';
+async function sendOnboarding(requestId: string): Promise<{ ok: boolean; text: string }> {
+  const mailed = await fetch(`/api/customer-admin/approvals/${requestId}/onboarding`, { method: 'POST', credentials: 'same-origin' }).catch(() => null);
+  if (mailed?.ok) return { ok: true, text: ONBOARDING_SENT };
+  const body = await mailed?.json().catch(() => null) as { outcome?: string; detail?: string } | null;
+  const why = body?.outcome === 'not-enabled' ? 'Email onboarding is not available at the moment.'
+    : body?.outcome === 'conflict' ? 'This user has already set up their account, so no email was sent.'
+    : body?.outcome === 'denied' ? 'The onboarding email for this approval was already sent or is no longer available.'
+    : body?.outcome === 'send-failed' ? 'The mail server did not accept the onboarding email.'
+    : 'The onboarding email could not be sent.';
+  return { ok: false, text: body?.outcome === 'conflict' ? why : `${why} ${ONBOARDING_RECOVER}` };
+}
+
 function TemporaryPassword({ secret, onClose }: { secret: { email: string; password: string }; onClose: () => void }) {
   return <div className="ws-secret" role="status">
     <p><strong>Temporary password for {secret.email}</strong></p>
@@ -251,6 +268,10 @@ function ManagePerson({ person, data, units, assigned, onChange }: { person: Per
     </div>}
     <p className="ws-muted">A role in a unit also covers its sub-units.</p>
     <h3>Account</h3>
+    {!admin && person.stage === 'invited' && person.status === 'active' && <p className="ws-muted" data-invitation-status>
+      Invited: this user has not finished setting up their account yet. Setup links expire and work once. If the onboarding
+      email did not arrive or the link has expired, request a new onboarding email (the earlier link stops working) or a
+      temporary password instead. The user then chooses their own password and sets up their authenticator.</p>}
     <div className="ws-actions">
       {!admin && person.stage === 'invited' && person.status === 'active' && <>
         <button className="ws-button secondary small" type="button" disabled={busy}
@@ -393,6 +414,8 @@ const STATUS: Record<string, [string, string]> = {
   rejected: ['Rejected', 'warning'], failed: ['Not applied', 'warning'], withdrawn: ['Withdrawn', 'neutral'], expired: ['Expired', 'neutral'],
 };
 
+type Selected = { request_id: string; status: string; setup?: string; temporary_password?: string };
+
 function ApprovalsPanel({ onChange }: { onChange: () => Promise<void> }) {
   const { batch, setBatch } = useContext(AdminContext);
   const { ensureFresh, prompt } = useAuthenticatorStepUp();
@@ -400,6 +423,7 @@ function ApprovalsPanel({ onChange }: { onChange: () => Promise<void> }) {
   const [error, setError] = useState<string | null>(null);
   const [title, setTitle] = useState('');
   const [selected, setSelected] = useState<string[]>([]);
+  const [secrets, setSecrets] = useState<{ email: string; password: string }[]>([]);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<Notice>(null);
   const load = useCallback(async () => {
@@ -426,15 +450,32 @@ function ApprovalsPanel({ onChange }: { onChange: () => Promise<void> }) {
   }
   async function approveSelected() {
     const ids = selected;
-    const result = await act(() => call('customer-admin/approvals/approve', { method: 'POST', body: { request_ids: ids } }), raw => {
-      const rows = ((raw as { results?: { status: string }[] })?.results ?? []);
+    const userOf = (id: string) => {
+      const item = data?.requests.find(r => r.request_id === id);
+      return item?.after.find(l => l.label === 'User')?.value.match(/\(([^)]+)\)$/)?.[1] ?? item?.subject ?? 'the user';
+    };
+    setBusy(true); setNotice(null);
+    try {
+      const sent = await withStepUp(ensureFresh, () => call('customer-admin/approvals/approve', { method: 'POST', body: { request_ids: ids } }));
+      if (!sent) return;
+      if (!sent.ok) { setNotice({ tone: 'error', text: sent.detail }); return; }
+      const rows = ((sent.data as { results?: Selected[] })?.results ?? []);
       const applied = rows.filter(r => r.status === 'completed').length;
       const failed = rows.filter(r => r.status === 'failed').length;
       const waiting = rows.filter(r => r.status === 'pending').length;
-      return [`${applied} applied`, failed ? `${failed} not applied (see each request)` : '', waiting ? `${waiting} still waiting: select them together with the changes they depend on` : '']
+      // Account changes in the selection: the same onboarding email or one-time temporary password as a single approval.
+      const mail: string[] = [];
+      let mailFailed = false;
+      for (const row of rows.filter(r => r.status === 'completed' && r.setup === 'onboarding_email')) {
+        const mailed = await sendOnboarding(row.request_id);
+        mail.push(`${userOf(row.request_id)}: ${mailed.text}`); mailFailed ||= !mailed.ok;
+      }
+      setSecrets(rows.filter(r => r.temporary_password).map(r => ({ email: userOf(r.request_id), password: r.temporary_password as string })));
+      const summary = [`${applied} applied`, failed ? `${failed} not applied (see each request)` : '', waiting ? `${waiting} still waiting: select them together with the changes they depend on` : '']
         .filter(Boolean).join('; ') + '.';
-    });
-    if (result) setSelected([]);
+      setNotice({ tone: failed || mailFailed ? 'warning' : 'success', text: [summary, ...mail].join(' ') });
+      setSelected([]); announce(); await refresh();
+    } finally { setBusy(false); }
   }
   if (error) return <p className="ws-notice error" role="alert">{error}</p>;
   if (!data) return <p className="ws-muted" role="status">Loading…</p>;
@@ -455,6 +496,7 @@ function ApprovalsPanel({ onChange }: { onChange: () => Promise<void> }) {
         <button className="ws-button secondary small" type="submit" disabled={busy}>Start a batch</button></form>}
       {prompt}
       <NoticeLine notice={notice} />
+      {secrets[0] && <TemporaryPassword secret={secrets[0]} onClose={() => setSecrets(secrets.slice(1))} />}
     </section>
     {drafts.map(b => {
       const items = data.requests.filter(r => r.batch_id === b.batch_id && r.status === 'draft');
@@ -523,11 +565,12 @@ function RequestCard({ item, onChange, selected, onSelect }: { item: ChangeReque
         setSecret({ email, password: result.temporary_password });
       }
       let text = result.status === 'completed' ? 'Approved and applied.' : result.status === 'rejected' ? 'Rejected. Nothing was changed.' : result.outcome ?? 'Not applied.';
+      let mailFailed = false;
       if (result.status === 'completed' && result.setup === 'onboarding_email') {
-        const mailed = await fetch(`/api/customer-admin/approvals/${item.request_id}/onboarding`, { method: 'POST', credentials: 'same-origin' }).catch(() => null);
-        text += mailed?.ok ? ' The onboarding emails have been sent.' : ' The onboarding emails could not be sent; request new sign-in details for this user.';
+        const mailed = await sendOnboarding(item.request_id);
+        text += ` ${mailed.text}`; mailFailed = !mailed.ok;
       }
-      setNotice({ tone: result.status === 'failed' ? 'error' : 'success', text });
+      setNotice({ tone: result.status === 'failed' ? 'error' : mailFailed ? 'warning' : 'success', text });
       if (result.status === 'completed' && item.about_me) {
         // A change to one's own access ends one's own sessions (security rule): continue with a new sign-in.
         try { await createSupabaseBrowserClient().auth.signOut({ scope: 'local' }); } catch { /* the sign-in page opens anyway */ }
@@ -582,19 +625,85 @@ function RequestCard({ item, onChange, selected, onSelect }: { item: ChangeReque
 }
 
 // ---------------------------------------------------------------- history
+// History rows: one per administrative request (with its whole course) plus the events that have no request (emergency
+// suspension, modules and setup mode set by Black Raven Studios, confirmations). Roles and units are named as they were
+// when the request was made; people by their current name.
+const HISTORY_STATUS: Record<string, [string, string]> = {
+  pending: ['Pending', 'pending'], approved: ['Approved', 'pending'], completed: ['Applied', 'positive'], rejected: ['Rejected', 'warning'],
+  failed: ['Not applied', 'warning'], withdrawn: ['Withdrawn', 'neutral'], expired: ['Expired', 'neutral'],
+};
+type HistoryRow = { key: string; at: string; who: string; action: string; details: string; status: [string, string] | null; request?: ChangeRequest };
+
 function HistoryPanel({ people }: { people: Person[] }) {
   const [events, setEvents] = useState<AuditEvent[] | null>(null);
+  const [requests, setRequests] = useState<ChangeRequest[] | null>(null);
   const [error, setError] = useState<string | null>(null);
-  useEffect(() => { void call<{ events: AuditEvent[] }>('customer-admin/audit').then(r => r.ok && r.data ? setEvents(r.data.events) : setError(r.detail)); }, []);
+  const [open, setOpen] = useState<string | null>(null);
+  useEffect(() => {
+    void Promise.all([call<{ events: AuditEvent[] }>('customer-admin/audit'), call<Approvals>('customer-admin/approvals')]).then(([a, r]) => {
+      if (!a.ok || !a.data) { setError(a.detail); return; }
+      if (!r.ok || !r.data) { setError(r.detail); return; }
+      setEvents(a.data.events); setRequests(r.data.requests);
+    });
+  }, []);
   const who = (id: string | null) => (id ? personName(people.find(p => p.principal_id === id)) : '—');
+  const rows: HistoryRow[] = useMemo(() => {
+    if (!events || !requests) return [];
+    const fromRequests = requests.filter(r => r.status !== 'draft').map(r => ({
+      key: r.request_id, at: r.requested_at, who: r.requested_by, action: r.action || r.title, details: r.details || r.subject || '',
+      status: r.setup_mode && r.status === 'completed' ? ['Applied (setup mode)', 'positive'] as [string, string] : HISTORY_STATUS[r.status] ?? [r.status, 'neutral'],
+      request: r }));
+    const known = new Set(requests.map(r => r.request_id));
+    const standalone = events.filter(e => !e.request_id || !known.has(e.request_id)).filter(e => !e.request_id).map(e => ({
+      key: e.event_id, at: e.at, who: e.label.includes('Black Raven Studios') ? 'Black Raven Studios' : who(e.actor_principal_id),
+      action: e.label, details: e.subject_principal_id ? who(e.subject_principal_id) : '', status: null }));
+    return [...fromRequests, ...standalone].sort((x, y) => (x.at < y.at ? 1 : x.at > y.at ? -1 : 0));
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [events, requests, people]);
+  const titleOf = (id: string) => requests?.find(r => r.request_id === id)?.title ?? 'another change';
   return <section className="ws-panel" aria-labelledby="history-title">
     <h2 id="history-title">Administrative history</h2>
-    <p className="ws-muted">Requests, approvals and changes to users, administrators, roles, structure and modules of your organisation. Knowledge has its own history on each record.</p>
+    <p className="ws-muted">Requests, approvals and changes to users, administrators, roles, structure and modules of your organisation. Select a row for its full course. Knowledge has its own history on each record.</p>
     {error && <p className="ws-notice error" role="alert">{error}</p>}
     {!events && !error && <p className="ws-muted">Loading…</p>}
-    {events && (events.length === 0 ? <p className="ws-empty">No administrative changes yet.</p>
-      : <div className="ws-table-wrap"><table className="ws-table audit-table"><thead><tr><th>When</th><th>What</th><th>By</th><th>About</th></tr></thead>
-        <tbody>{events.map(e => <tr key={e.event_id}><td>{formatWhen(e.at)}</td><td>{e.label}</td>
-          <td>{e.label.includes('Black Raven Studios') ? 'Black Raven Studios' : who(e.actor_principal_id)}</td><td>{e.subject_principal_id ? who(e.subject_principal_id) : '—'}</td></tr>)}</tbody></table></div>)}
+    {events && requests && (rows.length === 0 ? <p className="ws-empty">No administrative changes yet.</p>
+      : <div className="ws-table-wrap"><table className="ws-table audit-table history-table"><thead><tr><th>Date and time</th><th>Administrator</th><th>Action</th><th>Details</th><th>Status</th></tr></thead>
+        <tbody>{rows.map(row => <Fragment key={row.key}>
+          <tr data-history={row.action} aria-expanded={row.request ? open === row.key : undefined}>
+            <td>{formatWhen(row.at)}</td><td>{row.who}</td>
+            <td>{row.request ? <button className="ws-link" type="button" aria-expanded={open === row.key} aria-controls={`history-${row.key}`}
+              onClick={() => setOpen(open === row.key ? null : row.key)}>{row.action}</button> : row.action}</td>
+            <td>{row.details || '—'}</td>
+            <td>{row.status ? <span className={`ws-pill tone-${row.status[1]}`}>{row.status[0]}</span> : <span className="ws-muted">Recorded</span>}</td></tr>
+          {row.request && open === row.key && <tr className="history-detail" id={`history-${row.key}`}><td colSpan={5}>
+            <HistoryDetail item={row.request} titleOf={titleOf} events={events.filter(e => e.request_id === row.key)} who={who} /></td></tr>}
+        </Fragment>)}</tbody></table></div>)}
   </section>;
+}
+
+function HistoryDetail({ item, titleOf, events, who }: { item: ChangeRequest; titleOf: (id: string) => string; events: AuditEvent[]; who: (id: string | null) => string }) {
+  const lines = (list: Line[]) => list.length ? <dl>{list.map((l, i) => <div key={i}><dt>{l.label}</dt><dd>{l.value}</dd></div>)}</dl> : <p className="ws-muted">—</p>;
+  const applied = item.status === 'completed';
+  return <div className="history-course" data-history-detail={item.request_id}>
+    <p><strong>{item.title}</strong></p>
+    <div className={`ws-compare${applied ? ' three' : ''}`}>
+      <div><h4>Original</h4>{lines(item.before)}</div>
+      <div><h4>Proposed</h4>{lines(item.after)}</div>
+      {applied && <div><h4>Applied</h4>{lines(item.after)}</div>}
+    </div>
+    <dl className="history-facts">
+      <dt>Requested</dt><dd>{formatWhen(item.requested_at)} by {item.requested_by}</dd>
+      {item.setup_mode && <><dt>Approval</dt><dd>Not needed: applied during organisation setup mode</dd></>}
+      {item.reviewed_by && item.decided_at && <><dt>{item.status === 'rejected' ? 'Rejected' : 'Approved'}</dt><dd>{formatWhen(item.decided_at)} by {item.reviewed_by}</dd></>}
+      {item.status === 'withdrawn' && <><dt>Withdrawn</dt><dd>{item.completed_at ? formatWhen(item.completed_at) : '—'} by {item.requested_by}</dd></>}
+      {item.status === 'expired' && <><dt>Expired</dt><dd>{item.completed_at ? formatWhen(item.completed_at) : formatWhen(item.expires_at)} without a decision</dd></>}
+      {item.rejection_reason && <><dt>Reason</dt><dd>{item.rejection_reason}</dd></>}
+      {(applied || item.status === 'failed') && item.completed_at && <><dt>{applied ? 'Applied' : 'Not applied'}</dt><dd>{formatWhen(item.completed_at)}</dd></>}
+      {item.outcome && <><dt>Outcome</dt><dd>{item.outcome}</dd></>}
+      {item.batch_title && <><dt>Batch</dt><dd>{item.batch_title}</dd></>}
+      {item.depends_on.length > 0 && <><dt>Depends on</dt><dd>{item.depends_on.map(titleOf).join('; ')}</dd></>}
+    </dl>
+    {events.length > 0 && <><h4 className="history-events-title">Recorded events</h4><ul className="history-events">{events.map(e => <li key={e.event_id}>
+      <span className="ws-muted">{formatWhen(e.at)}</span> {e.label}{e.actor_principal_id ? ` · ${e.label.includes('Black Raven Studios') ? 'Black Raven Studios' : who(e.actor_principal_id)}` : ''}</li>)}</ul></>}
+  </div>;
 }

@@ -82,3 +82,48 @@ test('customer-facing shell, overview and account carry no development or infras
   assert.match(source('components/app-shell.tsx'), /theme-customer/);
   assert.match(source('app/(authenticated)/(workspace)/workspace/page.tsx'), /CustomerWorkspace/);
 });
+
+test('module access: administrators manage the structure, never reach knowledge or AI through their status', async () => {
+  const { customerModules, visibleModules, moduleAccess, moduleState, stateExplanation, MODULE_STATES, stateLabels } = await import('../src/lib/customer-workspace.mjs');
+  const features = ['modules', 'administration', 'structure', 'library'];
+  const modules = visibleModules(customerModules, { features, administrator: true }).map((m) => moduleAccess(m, { administrator: true, features }));
+  const byId = Object.fromEntries(modules.map((m) => [m.id, m]));
+  const none = new Set();
+  // Structure: administrators reach it through Administration, without organisation:read.
+  assert.equal(byId.organisation.viaAdministration, true);
+  assert.equal(byId.organisation.href, '/administration?tab=structure');
+  assert.equal(byId.organisation.source, '/api/workspace/customer-admin/structure');
+  assert.equal(moduleState(byId.organisation, { permissions: none, remote: { loading: false, error: null }, count: 3 }), MODULE_STATES.AVAILABLE);
+  assert.equal(moduleState(byId.organisation, { permissions: none, remote: { loading: false, error: null }, count: 0 }), MODULE_STATES.EMPTY);
+  assert.equal(stateLabels[MODULE_STATES.EMPTY].label, 'Ready to set up');
+  // Library: enabled for the customer but not assigned to the person; the administrator is told how to request it.
+  assert.equal(byId.library.viaAdministration, undefined);
+  assert.equal(moduleState(byId.library, { permissions: none, customerEnabled: true }), MODULE_STATES.NO_PERMISSION);
+  assert.match(stateExplanation(byId.library, MODULE_STATES.NO_PERMISSION, { administrator: true }), /does not give access to knowledge.*another administrator approves/);
+  assert.equal(moduleState(byId.library, { permissions: none, customerEnabled: false }), MODULE_STATES.NOT_ENABLED);
+  // BRI AI: shown while the service is off; enabled customer -> temporarily unavailable, otherwise not enabled.
+  assert.ok(byId.ai, 'BRI AI card shown while its service is off');
+  assert.equal(moduleState(byId.ai, { permissions: none, customerEnabled: true, serviceAvailable: false }), MODULE_STATES.UNAVAILABLE);
+  assert.match(stateExplanation(byId.ai, MODULE_STATES.UNAVAILABLE), /enabled for your organisation but is not yet in service/);
+  assert.equal(moduleState(byId.ai, { permissions: none, customerEnabled: false, serviceAvailable: false }), MODULE_STATES.NOT_ENABLED);
+  assert.equal(moduleState(byId.ai, { permissions: new Set(['ai_question:ask']), customerEnabled: true, serviceAvailable: true }), MODULE_STATES.AVAILABLE);
+  // Members: nothing through administration.
+  const member = visibleModules(customerModules, { features, administrator: false }).map((m) => moduleAccess(m, { administrator: false, features }));
+  assert.equal(member.find((m) => m.id === 'organisation').href, '/organization');
+  assert.equal(moduleState(member.find((m) => m.id === 'organisation'), { permissions: none }), MODULE_STATES.NO_PERMISSION);
+  // An administrator who also holds organisation:read keeps their own view.
+  const own = moduleAccess(customerModules.find((m) => m.id === 'organisation'), { administrator: true, features, permissions: new Set(['organisation:read']) });
+  assert.equal(own.href, '/organization');
+  assert.equal(own.viaAdministration, undefined);
+});
+
+test('navigation: administrators get Organisation through Administration; knowledge stays permission-only', async () => {
+  const { availableWorkspaces } = await import('../src/lib/workspace-registry.mjs');
+  const context = { workspace: 'customer', modules: ['knowledge', 'ai'], authorization: { platform_administrator: false, customers: [{ tenant_id: 't', administrator: true, permissions: [] }] } };
+  const nav = availableWorkspaces(context, ['modules', 'administration', 'structure', 'library'])[0].navigation;
+  const ids = nav.map((n) => n.id);
+  assert.deepEqual(ids, ['overview', 'organisation', 'administration']);
+  assert.equal(nav.find((n) => n.id === 'organisation').href, '/administration?tab=structure');
+  const member = availableWorkspaces({ ...context, authorization: { platform_administrator: false, customers: [{ tenant_id: 't', administrator: false, permissions: [] }] } }, ['modules', 'administration', 'structure', 'library'])[0].navigation;
+  assert.deepEqual(member.map((n) => n.id), ['overview']);
+});

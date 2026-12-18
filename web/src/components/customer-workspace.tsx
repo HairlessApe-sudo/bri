@@ -4,15 +4,16 @@ import Link from 'next/link';
 import { useRemote } from '@/components/data-state';
 import { ModuleIcon } from '@/components/workspace-icons';
 import type { KnowledgeRecord, OrganizationStructure } from '@/lib/api';
-import { MODULE_STATES, customerEnabled, moduleState, shouldLoad, stateExplanation, stateLabels, visibleModules } from '@/lib/customer-workspace.mjs';
+import { MODULE_STATES, customerEnabled, moduleAccess, moduleState, shouldLoad, stateExplanation, stateLabels, visibleModules } from '@/lib/customer-workspace.mjs';
 
-type Module = ReturnType<typeof visibleModules>[number];
+type Module = ReturnType<typeof visibleModules>[number] & { viaAdministration?: boolean; administratorRequest?: string };
 
 export function CustomerWorkspace({ organisationName, administrator, permissions, features = [], enabledModules = null }: {
   organisationName: string | null; administrator: boolean; permissions: string[]; features?: string[]; enabledModules?: string[] | null;
 }) {
   const granted = new Set(permissions);
-  const modules = visibleModules(undefined, { features, administrator });
+  const modules: Module[] = visibleModules(undefined, { features, administrator }).map((module) => moduleAccess(module, { administrator, features, permissions: granted }));
+  const serviceOn = (module: Module) => !(module as { service?: boolean }).service || features.includes(module.feature as string);
   // Platform module settings apply only once BRS manages them (the context then carries the enabled list).
   const enabledFor = (module: Module) => (enabledModules === null ? null : customerEnabled(module, enabledModules));
   const byId = Object.fromEntries(modules.map((module) => [module.id, module]));
@@ -21,7 +22,7 @@ export function CustomerWorkspace({ organisationName, administrator, permissions
   const knowledge = useRemote<KnowledgeRecord[]>(byId.knowledge && shouldLoad(byId.knowledge, granted) ? byId.knowledge.source : null);
   const library = useRemote<{ records: unknown[] }>(byId.library && shouldLoad(byId.library, granted, enabledFor(byId.library)) ? byId.library.source : null);
   const facts: Record<string, { remote: { loading: boolean; error: Error | null } | null; count: number | null; metric: string }> = {
-    organisation: { remote: structure, count: structure.data ? structure.data.nodes.filter((node) => node.parent_node_id).length : null, metric: 'departments and teams' },
+    organisation: { remote: structure, count: structure.data ? structure.data.nodes.filter((node) => node.parent_node_id).length : null, metric: byId.organisation?.viaAdministration ? 'departments and teams in your organisation' : 'departments and teams' },
     knowledge: { remote: knowledge, count: knowledge.data ? knowledge.data.length : null, metric: 'approved records' },
     library: { remote: library, count: library.data ? library.data.records.length : null, metric: 'records you can see' },
   };
@@ -44,7 +45,7 @@ export function CustomerWorkspace({ organisationName, administrator, permissions
       <div className="workspace-section-head"><h2 id="modules-title">Modules</h2><p>Modules appear here as they become available to your organisation.</p></div>
       <div className="module-grid">
         {modules.map((module) => <ModuleCard key={module.id} module={module} administrator={administrator}
-          state={moduleState(module, { permissions: granted, customerEnabled: enabledFor(module), remote: facts[module.id]?.remote ?? null, count: facts[module.id]?.count ?? null })}
+          state={moduleState(module, { permissions: granted, customerEnabled: enabledFor(module), serviceAvailable: serviceOn(module), remote: facts[module.id]?.remote ?? null, count: facts[module.id]?.count ?? null })}
           count={facts[module.id]?.count ?? null} metric={facts[module.id]?.metric} />)}
       </div>
     </section>
@@ -64,6 +65,8 @@ function ModuleCard({ module, state, administrator, count, metric }: { module: M
     {state === MODULE_STATES.EMPTY && module.empty ? <p className="module-empty-title">{module.empty.title}</p> : null}
     <p className="module-copy">{stateExplanation(module, state, { administrator })}</p>
     {state === MODULE_STATES.AVAILABLE && count !== null && metric ? <p className="module-metric"><strong>{count.toLocaleString()}</strong> {metric}</p> : null}
-    {open ? <Link className="module-action" href={module.href}>{state === MODULE_STATES.EMPTY ? 'View' : 'Open'} <span aria-hidden="true">→</span><span className="sr-only"> {module.title}</span></Link> : null}
+    {open ? <Link className="module-action" href={module.href}>{module.viaAdministration ? 'Manage' : state === MODULE_STATES.EMPTY ? 'View' : 'Open'} <span aria-hidden="true">→</span><span className="sr-only"> {module.title}</span></Link> : null}
+    {state === MODULE_STATES.NO_PERMISSION && administrator && module.administratorRequest
+      ? <Link className="module-action" href="/administration?tab=roles" data-request-access={module.id}>Request access <span aria-hidden="true">→</span><span className="sr-only"> to {module.title}</span></Link> : null}
   </article>;
 }

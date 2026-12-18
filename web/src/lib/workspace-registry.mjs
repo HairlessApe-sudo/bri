@@ -6,7 +6,9 @@ export const workspaceRegistry = Object.freeze([
       {id:'library',label:'Knowledge library',href:'/library',requiredPermissions:[],feature:'library',requiredModule:'knowledge',
         anyPermissions:['knowledge:read','knowledge:propose','knowledge:review','knowledge:publish']},
       {id:'ai',label:'BRI AI',href:'/ask',requiredPermissions:['knowledge:read','ai_question:ask'],feature:'ai',requiredModule:'ai'},
-      {id:'organisation',label:'Organisation',href:'/organization',requiredPermissions:['organisation:read']},
+      // Administrators reach the structure through Administration (administrative authority; no knowledge access).
+      {id:'organisation',label:'Organisation',href:'/organization',requiredPermissions:['organisation:read'],
+        administrator:{feature:'structure',href:'/administration?tab=structure'}},
       {id:'knowledge',label:'Knowledge Base',href:'/knowledge',requiredPermissions:['knowledge:read'],hiddenWithFeature:'library'},
       {id:'administration',label:'Administration',href:'/administration',requiredPermissions:[],feature:'administration',administratorOnly:true},
       // Release 10 (BRI AI). Not released to customer workspaces; the route stays independently authorized.
@@ -71,8 +73,10 @@ export function availableWorkspaces(context, features=[]) {
     && (!n.requiredModule || modules.has(n.requiredModule))
     && (!n.anyPermissions || n.anyPermissions.some(p=>permissions.has(p)))
     && (!n.administratorOnly || administrator);
+  const viaAdministration=n=>administrator && n.administrator && on.has(n.administrator.feature) && !n.requiredPermissions.every(p=>permissions.has(p))
+    ? {...n,href:n.administrator.href,requiredPermissions:[]} : n;
   return workspaceRegistry.filter(w=>w.implemented && (w.scope==='operational' || (w.scope==='platform' && context.authorization.platform_administrator)))
-    .map(w=>({...w,navigation:w.navigation.filter(visible)}));
+    .map(w=>({...w,navigation:w.navigation.map(viaAdministration).filter(visible)}));
 }
 export function workspaceForPath(path,list,previous='platform') {
   if (path==='/account' || path.startsWith('/account/')) return list.some(w=>w.id===previous)?previous:list[0]?.id;

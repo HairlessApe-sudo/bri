@@ -133,3 +133,21 @@ test('search evidence export reports only server-returned citations and provenan
   assert.match(formatSearchEvidenceMarkdown({ query: 'x', search: { status: 'no-evidence', answer: null, citations: [] } }), /No answer is inferred/);
   assert.throws(() => formatSearchEvidenceMarkdown({ query: 'x', search: null }));
 });
+
+test('onboarding email: every approval path sends it (single, selected, organisation setup mode) and reports acceptance honestly', () => {
+  const ui = readFileSync(new URL('../src/components/organisation-administration.tsx', import.meta.url), 'utf8');
+  // One helper sends the onboarding email after an approved account change, wherever the approval happened.
+  assert.equal((ui.match(/\/api\/customer-admin\/approvals\/\$\{requestId\}\/onboarding/g) ?? []).length, 1);
+  assert.ok(!/fetch\(`\/api\/customer-admin\/approvals\/\$\{(data|item)\./.test(ui), 'no per-path copies of the email call');
+  const selectedFn = ui.slice(ui.indexOf('async function approveSelected'), ui.indexOf('if (error) return <p className="ws-notice error"'));
+  assert.match(selectedFn, /r\.setup === 'onboarding_email'/);
+  assert.match(selectedFn, /await sendOnboarding\(row\.request_id\)/);
+  assert.match(selectedFn, /temporary_password/);
+  assert.match(ui, /await sendOnboarding\(item\.request_id\)/);
+  assert.match(ui, /await sendOnboarding\(data\.request_id\)/);
+  // Acceptance by the mail server is not reported as delivery; a failure says how to recover without support.
+  assert.match(ui, /accepted by the mail server for delivery\. Arrival in the mailbox cannot be confirmed/);
+  assert.match(ui, /request new sign-in details for this user \(a new onboarding email or a temporary password\)/);
+  assert.ok(!/onboarding emails have been sent/.test(ui));
+  assert.match(ui, /data-invitation-status/);
+});
