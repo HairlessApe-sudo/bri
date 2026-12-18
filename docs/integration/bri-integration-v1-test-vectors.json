@@ -1,0 +1,177 @@
+{
+  "contract": "bri-integration-v1",
+  "warning": "TEST KEYS ONLY. Never register these keys in any environment.",
+  "keys": {
+    "brs-test-1": {
+      "seed_hex": "7d59c938b520b7a4a81f623edd596d5e20b5f98d92840c9d3955adb602e499c1",
+      "public_key_b64url": "zWhPv77ZkPWlkA2WL1KNDPFZtA-uPX8tkZeHnAi-uPQ",
+      "public_key_hex": "cd684fbfbed990f5a5900d962f528d0cf159b40fae3d7f2d9197879c08beb8f4"
+    },
+    "brs-test-2 (key B)": {
+      "public_key_b64url": "HQi1ISu-Cg5HRykTyQqzunrtU5DByLZK1YnCWz9aJUw"
+    }
+  },
+  "operator": {
+    "sub": "6f1d2c3b-4a59-4e8f-9b0a-1c2d3e4f5a6b",
+    "name": "Test Operator",
+    "permissions": [
+      "bri.customers.read",
+      "bri.customers.provision",
+      "bri.entitlements.manage",
+      "bri.lifecycle.manage",
+      "bri.onboarding.manage",
+      "bri.setup_mode.manage"
+    ],
+    "aal": "aal2",
+    "mfa_at": "2026-12-18T11:55:00Z"
+  },
+  "vectors": [
+    {
+      "name": "capabilities",
+      "method": "GET",
+      "path": "/integration/v1/capabilities",
+      "query": [],
+      "canonical_query": "",
+      "headers": {
+        "BRI-Integration-Key": "brs-test-1",
+        "BRI-Integration-Timestamp": "2026-12-18T12:00:00Z",
+        "BRI-Integration-Nonce": "fkevFY6dtU_F5JAplvU2Cg",
+        "Idempotency-Key": null,
+        "BRI-Integration-Operator": "eyJzdWIiOiI2ZjFkMmMzYi00YTU5LTRlOGYtOWIwYS0xYzJkM2U0ZjVhNmIiLCJuYW1lIjoiVGVzdCBPcGVyYXRvciIsInBlcm1pc3Npb25zIjpbImJyaS5jdXN0b21lcnMucmVhZCIsImJyaS5jdXN0b21lcnMucHJvdmlzaW9uIiwiYnJpLmVudGl0bGVtZW50cy5tYW5hZ2UiLCJicmkubGlmZWN5Y2xlLm1hbmFnZSIsImJyaS5vbmJvYXJkaW5nLm1hbmFnZSIsImJyaS5zZXR1cF9tb2RlLm1hbmFnZSJdLCJhYWwiOiJhYWwyIiwibWZhX2F0IjoiMjAyNi0xMi0xOFQxMTo1NTowMFoifQ",
+        "BRI-Integration-Signature": "kvnvuWm0MkUoFMpaOwAHZ2s_in6uor-xQcjO6zXCcnCjhRKblYPA42_i-Y1tLaSiKwQu1oXwapVmhET-XYhsAQ"
+      },
+      "body_utf8": "",
+      "body_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "operator_sha256": "85589302bdc2e37a4beff5c8a1c32c05cc01ac0c4a476b68b6018815e31139d5",
+      "canonical_string": "BRI-INTEGRATION-V1\nGET\n/integration/v1/capabilities\n\n2026-12-18T12:00:00Z\nfkevFY6dtU_F5JAplvU2Cg\n\nbrs-test-1\n85589302bdc2e37a4beff5c8a1c32c05cc01ac0c4a476b68b6018815e31139d5\ne3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "signature_hex": "92f9efb969b432452814ca5a3b0007676b3f8a7eaea2bfb141c8ceeb35c27270a385129b9583c0e36fe2f98d6d2da4a22b042ed685f06a95668444fe5d886c01",
+      "valid": true,
+      "request_digest": "0d748ce65d69fa9d285611342d0c57b759d79a75630d1ebbfcf4a6387052a353"
+    },
+    {
+      "name": "lookup by reference",
+      "method": "GET",
+      "path": "/integration/v1/environments",
+      "query": [
+        [
+          "brs_environment_ref",
+          "BRS-ENV-00042"
+        ]
+      ],
+      "canonical_query": "brs_environment_ref=BRS-ENV-00042",
+      "headers": {
+        "BRI-Integration-Key": "brs-test-1",
+        "BRI-Integration-Timestamp": "2026-12-18T12:01:00Z",
+        "BRI-Integration-Nonce": "ZU4sh9eCDL6xtbVQ9DFmVA",
+        "Idempotency-Key": null,
+        "BRI-Integration-Operator": "eyJzdWIiOiI2ZjFkMmMzYi00YTU5LTRlOGYtOWIwYS0xYzJkM2U0ZjVhNmIiLCJuYW1lIjoiVGVzdCBPcGVyYXRvciIsInBlcm1pc3Npb25zIjpbImJyaS5jdXN0b21lcnMucmVhZCIsImJyaS5jdXN0b21lcnMucHJvdmlzaW9uIiwiYnJpLmVudGl0bGVtZW50cy5tYW5hZ2UiLCJicmkubGlmZWN5Y2xlLm1hbmFnZSIsImJyaS5vbmJvYXJkaW5nLm1hbmFnZSIsImJyaS5zZXR1cF9tb2RlLm1hbmFnZSJdLCJhYWwiOiJhYWwyIiwibWZhX2F0IjoiMjAyNi0xMi0xOFQxMTo1NTowMFoifQ",
+        "BRI-Integration-Signature": "RPDf0bOAObzsTI0IIuJrjhqZNx2aeW7L5YXcbpyYpTPBh2ceWWsHPJqAvAzRwdOPqeUx_ruqZqYZOLMG_U3fCg"
+      },
+      "body_utf8": "",
+      "body_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "operator_sha256": "85589302bdc2e37a4beff5c8a1c32c05cc01ac0c4a476b68b6018815e31139d5",
+      "canonical_string": "BRI-INTEGRATION-V1\nGET\n/integration/v1/environments\nbrs_environment_ref=BRS-ENV-00042\n2026-12-18T12:01:00Z\nZU4sh9eCDL6xtbVQ9DFmVA\n\nbrs-test-1\n85589302bdc2e37a4beff5c8a1c32c05cc01ac0c4a476b68b6018815e31139d5\ne3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "signature_hex": "44f0dfd1b38039bcec4c8d0822e26b8e1a99371d9a796ecbe585dc6e9c98a533c187671e596b073c9a80bc0cd1c1d38fa9e531febbaa66a61938b306fd4ddf0a",
+      "valid": true,
+      "request_digest": "279492b39ea5666210faca94b0bb05fe103572e933a5f733a3763c5c47e471ad"
+    },
+    {
+      "name": "provision",
+      "method": "POST",
+      "path": "/integration/v1/environments",
+      "query": [],
+      "canonical_query": "",
+      "headers": {
+        "BRI-Integration-Key": "brs-test-1",
+        "BRI-Integration-Timestamp": "2026-12-18T12:02:00Z",
+        "BRI-Integration-Nonce": "6InTC4VCHozIMNFfO1AIwQ",
+        "Idempotency-Key": "0b6e1f52-2f0a-4d43-9a57-6f1e0d6c2a10",
+        "BRI-Integration-Operator": "eyJzdWIiOiI2ZjFkMmMzYi00YTU5LTRlOGYtOWIwYS0xYzJkM2U0ZjVhNmIiLCJuYW1lIjoiVGVzdCBPcGVyYXRvciIsInBlcm1pc3Npb25zIjpbImJyaS5jdXN0b21lcnMucmVhZCIsImJyaS5jdXN0b21lcnMucHJvdmlzaW9uIiwiYnJpLmVudGl0bGVtZW50cy5tYW5hZ2UiLCJicmkubGlmZWN5Y2xlLm1hbmFnZSIsImJyaS5vbmJvYXJkaW5nLm1hbmFnZSIsImJyaS5zZXR1cF9tb2RlLm1hbmFnZSJdLCJhYWwiOiJhYWwyIiwibWZhX2F0IjoiMjAyNi0xMi0xOFQxMTo1NTowMFoifQ",
+        "BRI-Integration-Signature": "xEpx1DG4fQ7Vtg_XqxcARxeoUXcsPLEFUfkQnM_HXz5zbP-vX2c91SGOFZe3clA5bg2P2ohB9IXSIewXVB0_BA"
+      },
+      "body_utf8": "{\"brs_environment_ref\":\"BRS-ENV-00042\",\"brs_customer_id\":\"9a3c1e7d-0b5f-4c2e-8d61-2f4a6b8c0d12\",\"name\":\"Noorderzon Zorg\",\"organisation_type\":\"Healthcare\"}",
+      "body_sha256": "c0b876c5b03508988e3873dac4a0358ff1502d9708450b78ba8706bc60f17ca8",
+      "operator_sha256": "85589302bdc2e37a4beff5c8a1c32c05cc01ac0c4a476b68b6018815e31139d5",
+      "canonical_string": "BRI-INTEGRATION-V1\nPOST\n/integration/v1/environments\n\n2026-12-18T12:02:00Z\n6InTC4VCHozIMNFfO1AIwQ\n0b6e1f52-2f0a-4d43-9a57-6f1e0d6c2a10\nbrs-test-1\n85589302bdc2e37a4beff5c8a1c32c05cc01ac0c4a476b68b6018815e31139d5\nc0b876c5b03508988e3873dac4a0358ff1502d9708450b78ba8706bc60f17ca8",
+      "signature_hex": "c44a71d431b87d0ed5b60fd7ab17004717a851772c3cb10551f9109ccfc75f3e736cffaf5f673dd5218e1597b77250396e0d8fda8841f485d221ec17541d3f04",
+      "valid": true,
+      "request_digest": "73d00e6ffa130a58d4acc916cd7b05110b65a6f028307ed0506a8d82b5c994c9"
+    },
+    {
+      "name": "entitlements with suspension",
+      "method": "PUT",
+      "path": "/integration/v1/environments/tenant-brs-env-00042/entitlements",
+      "query": [],
+      "canonical_query": "",
+      "headers": {
+        "BRI-Integration-Key": "brs-test-1",
+        "BRI-Integration-Timestamp": "2026-12-18T12:03:00Z",
+        "BRI-Integration-Nonce": "gBElE20ypih85CsmMPBtUw",
+        "Idempotency-Key": "5d0c8a3e-7b21-4f9e-a6d4-3c2b1a0f9e88",
+        "BRI-Integration-Operator": "eyJzdWIiOiI2ZjFkMmMzYi00YTU5LTRlOGYtOWIwYS0xYzJkM2U0ZjVhNmIiLCJuYW1lIjoiVGVzdCBPcGVyYXRvciIsInBlcm1pc3Npb25zIjpbImJyaS5jdXN0b21lcnMucmVhZCIsImJyaS5jdXN0b21lcnMucHJvdmlzaW9uIiwiYnJpLmVudGl0bGVtZW50cy5tYW5hZ2UiLCJicmkubGlmZWN5Y2xlLm1hbmFnZSIsImJyaS5vbmJvYXJkaW5nLm1hbmFnZSIsImJyaS5zZXR1cF9tb2RlLm1hbmFnZSJdLCJhYWwiOiJhYWwyIiwibWZhX2F0IjoiMjAyNi0xMi0xOFQxMTo1NTowMFoifQ",
+        "BRI-Integration-Signature": "SdwgoH8kTTOFSj51xDglELMEZEZnQSG8Ncb5CQ-bmNumrdmX5tVCU0-f41S-Nc0fTOdVVOEAFAz-fGMySBeTCg"
+      },
+      "body_utf8": "{\"revision\":3,\"modules\":{\"knowledge\":true,\"ai\":false},\"service_status\":\"suspended\",\"reason\":\"Contract ended pending renewal\"}",
+      "body_sha256": "32bac11e13ba3f862dba0c5250d238b421c70e393399d5bdedd063cc0dadb2e8",
+      "operator_sha256": "85589302bdc2e37a4beff5c8a1c32c05cc01ac0c4a476b68b6018815e31139d5",
+      "canonical_string": "BRI-INTEGRATION-V1\nPUT\n/integration/v1/environments/tenant-brs-env-00042/entitlements\n\n2026-12-18T12:03:00Z\ngBElE20ypih85CsmMPBtUw\n5d0c8a3e-7b21-4f9e-a6d4-3c2b1a0f9e88\nbrs-test-1\n85589302bdc2e37a4beff5c8a1c32c05cc01ac0c4a476b68b6018815e31139d5\n32bac11e13ba3f862dba0c5250d238b421c70e393399d5bdedd063cc0dadb2e8",
+      "signature_hex": "49dc20a07f244d33854a3e75c4382510b3046446674121bc35c6f9090f9b98dba6add997e6d542534f9fe354be35cd1f4ce75554e100140cfe7c63324817930a",
+      "valid": true,
+      "request_digest": "c97ec0a575a34a4b4f149ab804aa73aacbb55163022c419051f76e5f54cdd540"
+    },
+    {
+      "name": "prepare administrators (unicode, pretty-printed body)",
+      "method": "POST",
+      "path": "/integration/v1/environments/tenant-brs-env-00042/administrators",
+      "query": [],
+      "canonical_query": "",
+      "headers": {
+        "BRI-Integration-Key": "brs-test-1",
+        "BRI-Integration-Timestamp": "2026-12-18T12:04:00Z",
+        "BRI-Integration-Nonce": "9UKd66tVmrM70wiCSkrHSA",
+        "Idempotency-Key": "c47e2b19-1d8a-4a0b-b5f3-90e7d6c5b4a3",
+        "BRI-Integration-Operator": "eyJzdWIiOiI2ZjFkMmMzYi00YTU5LTRlOGYtOWIwYS0xYzJkM2U0ZjVhNmIiLCJuYW1lIjoiVGVzdCBPcGVyYXRvciIsInBlcm1pc3Npb25zIjpbImJyaS5jdXN0b21lcnMucmVhZCIsImJyaS5jdXN0b21lcnMucHJvdmlzaW9uIiwiYnJpLmVudGl0bGVtZW50cy5tYW5hZ2UiLCJicmkubGlmZWN5Y2xlLm1hbmFnZSIsImJyaS5vbmJvYXJkaW5nLm1hbmFnZSIsImJyaS5zZXR1cF9tb2RlLm1hbmFnZSJdLCJhYWwiOiJhYWwyIiwibWZhX2F0IjoiMjAyNi0xMi0xOFQxMTo1NTowMFoifQ",
+        "BRI-Integration-Signature": "tGFIcf2oKyjQdM5_nDs7FRUcszjc076NtK7GKnl9aBQwTn4HoMBN8DkFFjnPQihL5wUUFcBUYIuYFA1c3J41CQ"
+      },
+      "body_utf8": "{\n  \"administrators\": [\n    {\n      \"first_name\": \"Zoë\",\n      \"last_name\": \"de Vries\",\n      \"email\": \"zoe@noorderzon.example\",\n      \"setup\": \"email\"\n    },\n    {\n      \"first_name\": \"Ruben\",\n      \"last_name\": \"Bakker\",\n      \"email\": \"ruben@noorderzon.example\",\n      \"setup\": \"temporary_password\"\n    }\n  ]\n}",
+      "body_sha256": "dce9d841ed8b53f9648db0c7cbf1512d7b8264d8d466f6fa58cc69f9dd8bbbb4",
+      "operator_sha256": "85589302bdc2e37a4beff5c8a1c32c05cc01ac0c4a476b68b6018815e31139d5",
+      "canonical_string": "BRI-INTEGRATION-V1\nPOST\n/integration/v1/environments/tenant-brs-env-00042/administrators\n\n2026-12-18T12:04:00Z\n9UKd66tVmrM70wiCSkrHSA\nc47e2b19-1d8a-4a0b-b5f3-90e7d6c5b4a3\nbrs-test-1\n85589302bdc2e37a4beff5c8a1c32c05cc01ac0c4a476b68b6018815e31139d5\ndce9d841ed8b53f9648db0c7cbf1512d7b8264d8d466f6fa58cc69f9dd8bbbb4",
+      "signature_hex": "b4614871fda82b28d074ce7f9c3b3b15151cb338dcd3be8db4aec62a797d6814304e7e07a0c04df039051639cf42284be7051415c054608b98140d5cdc9e3509",
+      "valid": true,
+      "request_digest": "af505b6ae4e439b780daebf5e4d364a6cdeb719e0a0ad66709027c045d973d84"
+    }
+  ],
+  "negative": [
+    {
+      "name": "body changed after signing",
+      "of": "entitlements with suspension",
+      "body_utf8": "{\"revision\":3,\"modules\":{\"knowledge\":true,\"ai\":false},\"service_status\":\"active\",\"reason\":\"Contract ended pending renewal\"}",
+      "expect": "invalid_signature"
+    },
+    {
+      "name": "signed by another key (key B) under key id brs-test-1",
+      "of": "entitlements with suspension",
+      "signature": "pTo5ETaXptCLFt-q9B-Exaun-fuG1uS0s2sH7prDnMalNb_L09PNWrePgx-bPu9B0GNQYN-R_dlXNs-hPOEfDw",
+      "expect": "invalid_signature"
+    },
+    {
+      "name": "operator header changed (permission removed)",
+      "of": "entitlements with suspension",
+      "operator": "eyJzdWIiOiI2ZjFkMmMzYi00YTU5LTRlOGYtOWIwYS0xYzJkM2U0ZjVhNmIiLCJuYW1lIjoiVGVzdCBPcGVyYXRvciIsInBlcm1pc3Npb25zIjpbImJyaS5jdXN0b21lcnMucmVhZCJdLCJhYWwiOiJhYWwyIiwibWZhX2F0IjoiMjAyNi0xMi0xOFQxMTo1NTowMFoifQ",
+      "expect": "invalid_signature"
+    },
+    {
+      "name": "path changed",
+      "of": "entitlements with suspension",
+      "path": "/integration/v1/environments/tenant-other/entitlements",
+      "expect": "invalid_signature"
+    },
+    {
+      "name": "malleable signature (S + L)",
+      "of": "entitlements with suspension",
+      "signature": "SdwgoH8kTTOFSj51xDglELMEZEZnQSG8Ncb5CQ-bmNuTgc_0ADlVqyU82_ecL6w0TOdVVOEAFAz-fGMySBeTGg",
+      "expect": "invalid_signature"
+    }
+  ]
+}
