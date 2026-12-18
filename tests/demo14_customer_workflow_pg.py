@@ -112,7 +112,7 @@ def install_0013(migration):
     migration.execute((FOLDER / '0009_platform_customer_insight_readback.sql').read_text(), prepare=False)
 
 
-def integration_verification(cluster, migration):
+def integration_verification(cluster, migration, T):
     """R5-3: the database verifies BRS-signed requests itself (contract 1.1 §3-§4)."""
     import base64
     import hashlib
@@ -173,6 +173,73 @@ def integration_verification(cluster, migration):
     forged = list(signed('GET', '/integration/v1/capabilities'))
     forged[-1] = b64(other.sign(b'anything'))
     refused(tuple(forged), 'invalid_signature')
+    # --- operations: verify and act in one transaction, as the API does ---
+    ops = {'environments.provision': 'SELECT * FROM bri.integration_provision(%s)', 'environments.link': 'SELECT bri.integration_link(%s)',
+           'environments.read': 'SELECT bri.integration_read(%s)', 'environments.lookup': 'SELECT bri.integration_read(%s)',
+           'entitlements.sync': 'SELECT bri.integration_entitlements(%s)'}
+    full = ['bri.customers.read', 'bri.customers.provision', 'bri.entitlements.manage', 'bri.lifecycle.manage']
+
+    def call(method, path, payload=None, permissions=full, query='[]', **kw):
+        body = _json.dumps(payload).encode() if payload is not None else b''
+        args = list(signed(method, path, body, str(uuid4()) if method != 'GET' else None, op=operator(permissions=permissions), **kw))
+        if query != '[]':
+            q = _json.loads(query)
+            args[6] = query
+            # sign with the canonical query
+            nonce = b64(os.urandom(16)); ts = now(); args[1], args[2] = ts, nonce
+            canon = '\n'.join(['BRI-INTEGRATION-V1', method, path, '&'.join(f'{a}={b}' for a, b in sorted(q)), ts, nonce, '', 'brs-test-1',
+                               hashlib.sha256(args[7].encode()).hexdigest(), hashlib.sha256(body).hexdigest()])
+            args[9] = b64(key.sign(canon.encode()))
+        with api.transaction():
+            rid, operation, _ = api.execute('SELECT * FROM bri.integration_verify(%s,%s,%s,%s,%s,%s,%s::jsonb,%s,%s,%s)', args).fetchone()
+            return api.execute(ops[operation], (rid,)).fetchone()
+
+    def fails(code, *a, **kw):
+        try:
+            call(*a, **kw)
+        except psycopg.Error as exc:
+            assert f'integration:{code}' in str(exc), (code, str(exc))
+            return exc
+        raise AssertionError(f'{code} expected')
+
+    customer = str(uuid4())
+    status, env = call('POST', '/integration/v1/environments',
+                       {'brs_environment_ref': 'BRS-ENV-00042', 'brs_customer_id': customer, 'name': 'Noorderzon Zorg', 'organisation_type': 'Healthcare'})
+    assert status == 201 and env['tenant_id'] == 'tenant-brs-env-00042' and env['entitlements']['revision'] == 0, env
+    assert env['activation']['activated'] is False and env['setup_mode']['status'] == 'not_used' and env['administrators'] == []
+    status, again = call('POST', '/integration/v1/environments',
+                         {'brs_environment_ref': 'BRS-ENV-00042', 'brs_customer_id': customer, 'name': 'Noorderzon Zorg', 'organisation_type': 'Healthcare'})
+    assert status == 200 and again['tenant_id'] == env['tenant_id']
+    fails('environment_conflict', 'POST', '/integration/v1/environments',
+          {'brs_environment_ref': 'BRS-ENV-00042', 'brs_customer_id': str(uuid4()), 'name': 'Noorderzon Zorg', 'organisation_type': 'Healthcare'})
+    assert call('GET', '/integration/v1/environments', query='[["brs_environment_ref","BRS-ENV-00042"]]')[0]['tenant_id'] == 'tenant-brs-env-00042'
+    # Link the existing customer once; nothing changes; its creation time (Setup Mode period) is kept.
+    linked = call('POST', '/integration/v1/environments/link', {'brs_environment_ref': 'BRS-ENV-00007', 'brs_customer_id': str(uuid4()), 'tenant_id': T})[0]
+    assert linked['tenant_id'] == T and linked['entitlements']['revision'] == 0 and linked['activation']['activated'] is True, linked
+    fails('environment_conflict', 'POST', '/integration/v1/environments/link', {'brs_environment_ref': 'BRS-ENV-00008', 'brs_customer_id': str(uuid4()), 'tenant_id': T})
+    # Entitlement revisions: apply, identical replay, conflicting and older revisions, suspension needs the lifecycle
+    # permission and a reason.
+    path = f'/integration/v1/environments/{T}/entitlements'
+    r1 = call('PUT', path, {'revision': 1, 'modules': {'knowledge': True, 'ai': False}, 'service_status': 'active'})[0]
+    assert r1['changed'] is True and r1['revision'] == 1, r1
+    assert call('PUT', path, {'revision': 1, 'modules': {'knowledge': True, 'ai': False}, 'service_status': 'active'})[0]['changed'] is False
+    exc = fails('stale_revision', 'PUT', path, {'revision': 1, 'modules': {'knowledge': False, 'ai': False}, 'service_status': 'active'})
+    assert 'revision_content_differs' in str(exc.diag.message_hint)
+    fails('operator_not_permitted', 'PUT', path, {'revision': 2, 'modules': {'knowledge': True, 'ai': False}, 'service_status': 'suspended', 'reason': 'Contract ended'},
+          permissions=['bri.entitlements.manage'])
+    fails('validation_failed', 'PUT', path, {'revision': 2, 'modules': {'knowledge': True, 'ai': False}, 'service_status': 'suspended'})
+    fails('validation_failed', 'PUT', path, {'revision': 2, 'modules': {'knowledge': True}, 'service_status': 'active'})
+    r3 = call('PUT', path, {'revision': 3, 'modules': {'knowledge': True, 'ai': False}, 'service_status': 'suspended', 'reason': 'Contract ended'})[0]
+    assert r3['changed'] is True and r3['service_status'] == 'suspended'
+    assert call('GET', f'/integration/v1/environments/{T}')[0]['service_status'] == 'suspended'
+    r4 = call('PUT', path, {'revision': 4, 'modules': {'knowledge': True, 'ai': False}, 'service_status': 'active', 'reason': 'Renewal signed'})[0]
+    assert r4['service_status'] == 'active'
+    exc = fails('stale_revision', 'PUT', path, {'revision': 2, 'modules': {'knowledge': True, 'ai': False}, 'service_status': 'active'})
+    assert 'older_revision' in str(exc.diag.message_hint)
+    fails('environment_not_linked', 'PUT', '/integration/v1/environments/tenant-brs/entitlements',
+          {'revision': 1, 'modules': {'knowledge': True, 'ai': False}, 'service_status': 'active'})
+    fails('environment_not_linked', 'GET', '/integration/v1/environments/tenant-brs')
+
     # The integration login can execute nothing else.
     try:
         with api.transaction():
@@ -1098,11 +1165,6 @@ def qualify():
             # --- DB-7 (0014): customer suspension and reactivation ---
             owner.execute('CREATE ROLE bri_integration_api LOGIN NOINHERIT')
             install_0014(migration)
-            integration_verification(cluster, migration)
-            checks.append('R5-3. the database verifies BRS-signed requests itself: a valid signature passes; a replayed nonce, a '
-                          'changed body, a forged signature or a late timestamp is refused; a change needs MFA within 60 minutes '
-                          '(reads within 12 hours, or the reconciliation service for reads only); the permission must be signed; the '
-                          'integration login cannot register keys')
             os.environ['BRI_CUSTOMER_SUSPENSION'] = 'qualified'
             records_before = owner.execute('SELECT count(*) FROM bri.library_records WHERE tenant_id=%s', (T,)).fetchone()[0]
             people_before = owner.execute("SELECT count(*) FROM bri.auth_tenant_memberships WHERE tenant_id=%s", (T,)).fetchone()[0]
@@ -1175,6 +1237,20 @@ def qualify():
             assert 'platform.customer.reactivated' in kinds, kinds
             checks.append('R5-2. reactivation restores access under the existing configuration with a new sign-in; the history keeps '
                           'both reasons; audited')
+            integration_verification(cluster, migration, T)
+            checks.append('R5-3. the database verifies BRS-signed requests itself: a valid signature passes; a replayed nonce, a '
+                          'changed body, a forged signature or a late timestamp is refused; a change needs MFA within 60 minutes '
+                          '(reads within 12 hours, or the reconciliation service for reads only); the permission must be signed; the '
+                          'integration login cannot register keys')
+            checks.append('R5-4. integration operations: provisioning is idempotent on the BRS reference and refuses a different '
+                          'customer; lookup by reference; an existing customer is linked once without change; entitlement '
+                          'revisions apply, an identical replay changes nothing, a conflicting or older revision is refused; suspension '
+                          'needs the lifecycle permission and a reason; unlinked customers are unreachable')
+            # Once linked, the customer is suspended in BRS only; BRI's platform action refuses.
+            verifier.identity = platform_identity
+            stale(30)
+            r = client.put(f'/v1/platform/customers/{T}/service', headers=AUTH, json={'suspended': True, 'reason': 'Local attempt'})
+            assert r.status_code == 409 and 'BRS Control Centre' in r.text, r.text
             os.environ.pop('BRI_CUSTOMER_SUSPENSION', None)
 
         # Platform authority without membership is still bounded: not for AM7 customers, not after a revoked grant.

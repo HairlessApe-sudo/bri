@@ -177,6 +177,10 @@ BEGIN
  IF NOT bri.customer_platform_authority(t,actor) THEN
    RAISE EXCEPTION 'Customer service change denied' USING ERRCODE='42501';
  END IF;
+ -- A customer managed in BRS is suspended and reactivated there; BRI only has the emergency revision.
+ IF to_regclass('bri.commercial_links') IS NOT NULL AND EXISTS (SELECT FROM bri.commercial_links l WHERE l.tenant_id=t) THEN
+   RAISE EXCEPTION 'This customer is managed in the BRS Control Centre. Use an emergency change only in an incident.' USING ERRCODE='55000';
+ END IF;
  target := CASE WHEN suspend THEN 'suspended' ELSE 'active' END;
  SELECT s.status INTO previous FROM bri.customer_service_state s WHERE s.tenant_id=t FOR UPDATE;
  IF coalesce(previous,'active') = target THEN
@@ -670,3 +674,270 @@ REVOKE ALL ON FUNCTION bri.ed25519_le(bytea), bri.ed25519_pow(numeric,numeric,nu
   bri.integration_replay(uuid), bri.integration_redact(jsonb), bri.integration_remember(uuid,integer,jsonb) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION bri.integration_verify(text,text,text,text,text,text,jsonb,text,bytea,text),
   bri.integration_replay(uuid), bri.integration_remember(uuid,integer,jsonb) TO bri_integration_api;
+
+-- ---------------------------------------------------------------- 2.6 operations (part 2b): environments and entitlements
+-- Errors: RAISE 'integration:<code>' with an optional JSON HINT for details.
+CREATE FUNCTION bri.integration_actor() RETURNS uuid LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+ SELECT principal_id FROM bri.integration_service_principal
+$$;
+
+-- The environment as BRS may see it (contract §7.2). Administrators are listed by account only; their names and
+-- addresses are added by the BRI API from the identity provider.
+CREATE FUNCTION bri.integration_environment(t text) RETURNS jsonb
+ LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+DECLARE l bri.commercial_links; x bri.tenants; e bri.entitlement_revisions; s bri.customer_service_state; a bri.client_activation;
+  m bri.customer_setup_mode; emergency integer; admins jsonb; status text;
+BEGIN
+ SELECT * INTO l FROM bri.commercial_links WHERE tenant_id=t;
+ IF NOT FOUND THEN RAISE EXCEPTION 'integration:environment_not_linked' USING ERRCODE='P0002'; END IF;
+ SELECT * INTO x FROM bri.tenants WHERE tenant_id=t;
+ SELECT * INTO e FROM bri.entitlement_revisions r WHERE r.tenant_id=t ORDER BY r.revision DESC LIMIT 1;
+ SELECT max(r.revision) INTO emergency FROM bri.entitlement_revisions r WHERE r.tenant_id=t AND r.source='emergency'
+   AND NOT EXISTS (SELECT FROM bri.entitlement_revisions k WHERE k.tenant_id=t AND k.acknowledged_emergency=r.revision);
+ SELECT * INTO s FROM bri.customer_service_state WHERE tenant_id=t;
+ SELECT * INTO a FROM bri.client_activation WHERE tenant_id=t;
+ SELECT * INTO m FROM bri.customer_setup_mode WHERE tenant_id=t;
+ status := CASE WHEN m.tenant_id IS NULL THEN CASE WHEN clock_timestamp() >= x.created_at + interval '90 days' THEN 'unavailable' ELSE 'not_used' END
+                WHEN m.ended_at IS NOT NULL THEN 'ended_early' WHEN clock_timestamp() >= m.expires_at THEN 'expired' ELSE 'active' END;
+ SELECT coalesce(jsonb_agg(jsonb_build_object('administrator_id', mm.principal_id, 'account_id', i.auth_user_id,
+          'membership_status', mm.status, 'eligible', EXISTS (SELECT FROM bri.governance_eligible g WHERE g.tenant_id=t AND g.principal_id=mm.principal_id),
+          'prepared_at', mm.created_at) ORDER BY mm.created_at), '[]'::jsonb)
+   INTO admins
+   FROM bri.auth_tenant_memberships mm JOIN bri.auth_identity_links i USING(principal_id)
+  WHERE mm.tenant_id=t AND mm.membership_type='admin' AND i.provider_type='native';
+ RETURN jsonb_build_object(
+  'tenant_id', t, 'brs_environment_ref', l.brs_environment_ref, 'brs_customer_id', l.brs_customer_id,
+  'name', x.display_name, 'created_at', x.created_at, 'linked_at', l.linked_at,
+  'service_status', coalesce(s.status,'active'), 'service_changed_at', s.changed_at,
+  'entitlements', jsonb_build_object('revision', e.revision, 'source', CASE WHEN e.source='initial' THEN 'brs' ELSE e.source END,
+     'applied_at', e.applied_at, 'modules', e.modules, 'service_status', e.service_status,
+     'reconciliation_required', emergency IS NOT NULL, 'emergency_revision', emergency),
+  'activation', jsonb_build_object('activated', a.tenant_id IS NOT NULL, 'activated_at', a.activated_at,
+     'eligible_administrators', bri.customer_eligible_admins(t), 'minimum_eligible_administrators', 2),
+  'administrators', admins,
+  'setup_mode', jsonb_build_object('status', status, 'enabled_at', m.enabled_at, 'expires_at', m.expires_at, 'ended_at', m.ended_at,
+     'available_until', x.created_at + interval '90 days'));
+END $$;
+
+CREATE FUNCTION bri.integration_read(rid uuid) RETURNS jsonb
+ LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+DECLARE r bri.integration_requests; ref text; t text;
+BEGIN
+ SELECT * INTO r FROM bri.integration_requests x WHERE x.request_id=rid AND x.txid=txid_current()
+   AND x.operation IN ('environments.read','environments.lookup');
+ IF NOT FOUND OR session_user <> 'bri_integration_api' THEN RAISE EXCEPTION 'integration:operation_not_permitted' USING ERRCODE='42501'; END IF;
+ IF r.operation = 'environments.read' THEN
+   t := r.tenant_id;
+   IF NOT EXISTS (SELECT FROM bri.tenants x WHERE x.tenant_id=t) THEN RAISE EXCEPTION 'integration:environment_not_found' USING ERRCODE='P0002'; END IF;
+ ELSE
+   IF jsonb_array_length(r.query) <> 1 OR r.query->0->>0 <> 'brs_environment_ref' THEN RAISE EXCEPTION 'integration:validation_failed' USING ERRCODE='22023'; END IF;
+   ref := r.query->0->>1;
+   SELECT l.tenant_id INTO t FROM bri.commercial_links l WHERE l.brs_environment_ref=ref;
+   IF t IS NULL THEN RAISE EXCEPTION 'integration:environment_not_found' USING ERRCODE='P0002'; END IF;
+ END IF;
+ RETURN bri.integration_environment(t);
+END $$;
+
+-- Link an existing tenant once (contract §7.2). Nothing in the tenant changes; revision 0 records its current state.
+CREATE FUNCTION bri.integration_link(rid uuid) RETURNS jsonb
+ LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+DECLARE r bri.integration_requests := bri.integration_request(rid, 'environments.link'); ref text; customer uuid; t text;
+BEGIN
+ ref := r.body->>'brs_environment_ref'; t := r.body->>'tenant_id';
+ IF (SELECT count(*) FROM jsonb_object_keys(r.body)) <> 3 OR ref IS NULL OR ref !~ '^BRS-ENV-[0-9]{5,}$' OR t IS NULL
+ OR coalesce(r.body->>'brs_customer_id','') !~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN
+   RAISE EXCEPTION 'integration:validation_failed' USING ERRCODE='22023';
+ END IF;
+ customer := (r.body->>'brs_customer_id')::uuid;
+ IF NOT EXISTS (SELECT FROM bri.tenants x WHERE x.tenant_id=t) THEN RAISE EXCEPTION 'integration:environment_not_found' USING ERRCODE='P0002'; END IF;
+ IF EXISTS (SELECT FROM bri.commercial_links l WHERE l.tenant_id=t OR l.brs_environment_ref=ref) THEN
+   RAISE EXCEPTION 'integration:environment_conflict' USING ERRCODE='23505';
+ END IF;
+ INSERT INTO bri.commercial_links(tenant_id,brs_environment_ref,brs_customer_id,linked_via,request_id) VALUES (t,ref,customer,'link',rid);
+ INSERT INTO bri.entitlement_revisions(tenant_id,revision,source,modules,service_status,operator,request_id)
+ VALUES (t, 0, 'initial',
+   jsonb_build_object('knowledge', coalesce((SELECT enabled FROM bri.customer_modules WHERE tenant_id=t AND module='knowledge'), false),
+                      'ai', coalesce((SELECT enabled FROM bri.customer_modules WHERE tenant_id=t AND module='ai'), false)),
+   coalesce((SELECT status FROM bri.customer_service_state WHERE tenant_id=t), 'active'), r.operator_name, rid);
+ INSERT INTO bri.security_audit_events(tenant_id,actor_principal_id,subject_principal_id,event_type,outcome,request_id)
+ VALUES (t, bri.integration_actor(), NULL, 'platform.customer.linked', 'success', rid);
+ RETURN bri.integration_environment(t);
+END $$;
+
+-- Provision a new environment (contract §7.2), exactly as the platform customer creation does, attributed to BRS.
+-- Idempotent on the BRS reference: the same reference, customer and name return the existing environment.
+CREATE FUNCTION bri.integration_provision(rid uuid, OUT status integer, OUT environment jsonb)
+ LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+DECLARE r bri.integration_requests := bri.integration_request(rid, 'environments.provision'); ref text; customer uuid;
+  name text; sector text; t text; l bri.commercial_links; actor uuid := bri.integration_actor();
+  unsafe text := '[[:cntrl:]\u00ad\u061c\u180e\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff\ufff9-\ufffb\U000e0000-\U000e007f]';
+BEGIN
+ ref := r.body->>'brs_environment_ref'; name := btrim(r.body->>'name'); sector := btrim(r.body->>'organisation_type');
+ IF (SELECT count(*) FROM jsonb_object_keys(r.body)) <> 4 OR ref IS NULL OR ref !~ '^BRS-ENV-[0-9]{5,}$'
+ OR coalesce(r.body->>'brs_customer_id','') !~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+ OR name IS NULL OR length(name) NOT BETWEEN 2 AND 120 OR name ~ unsafe
+ OR sector IS NULL OR length(sector) NOT BETWEEN 2 AND 60 OR sector ~ unsafe THEN
+   RAISE EXCEPTION 'integration:validation_failed' USING ERRCODE='22023';
+ END IF;
+ customer := (r.body->>'brs_customer_id')::uuid;
+ t := 'tenant-' || lower(ref);
+ PERFORM bri.lock_user_provisioning_governance();
+ SELECT * INTO l FROM bri.commercial_links x WHERE x.brs_environment_ref=ref;
+ IF FOUND THEN
+   IF l.brs_customer_id <> customer OR (SELECT display_name FROM bri.tenants x WHERE x.tenant_id=l.tenant_id) <> name THEN
+     RAISE EXCEPTION 'integration:environment_conflict' USING ERRCODE='23505';
+   END IF;
+   status := 200; environment := bri.integration_environment(l.tenant_id); RETURN;
+ END IF;
+ IF EXISTS (SELECT FROM bri.tenants x WHERE x.tenant_id=t) THEN RAISE EXCEPTION 'integration:environment_conflict' USING ERRCODE='23505'; END IF;
+ PERFORM set_config('bri.correlation_id', rid::text, true);
+ INSERT INTO bri.tenants(tenant_id,display_name,sector) VALUES (t,name,sector);
+ INSERT INTO bri.org_nodes(tenant_id,node_id,node_type,display_name,parent_node_id) VALUES (t,'root','root',name,NULL);
+ INSERT INTO bri.tenant_admin_policies(tenant_id,min_emergency_admins) VALUES (t,2);
+ INSERT INTO bri.app_roles(tenant_id,role_id,display_name) VALUES (t,'platform-customer-administration','Platform customer administration');
+ INSERT INTO bri.role_permissions(tenant_id,role_id,permission) VALUES (t,'platform-customer-administration','platform:client_admin:manage');
+ INSERT INTO bri.security_audit_events(tenant_id,actor_principal_id,subject_principal_id,event_type,outcome,request_id)
+ VALUES (t,actor,actor,'platform.tenant.created','success',rid);
+ INSERT INTO bri.commercial_links(tenant_id,brs_environment_ref,brs_customer_id,linked_via,request_id) VALUES (t,ref,customer,'provision',rid);
+ INSERT INTO bri.entitlement_revisions(tenant_id,revision,source,modules,service_status,operator,request_id)
+ VALUES (t,0,'initial','{"knowledge":false,"ai":false}','active',r.operator_name,rid);
+ INSERT INTO bri.security_audit_events(tenant_id,actor_principal_id,subject_principal_id,event_type,outcome,request_id)
+ VALUES (t,actor,NULL,'platform.customer.provisioned','success',rid);
+ status := 201; environment := bri.integration_environment(t);
+END $$;
+
+-- Apply modules and service status for a revision; shared by BRS revisions and the platform emergency revision.
+CREATE FUNCTION bri.apply_entitlement_state(t text, modules jsonb, svc text, why text, via text, platform_actor uuid,
+ operator text, rid uuid) RETURNS integer
+ LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+DECLARE actor uuid := coalesce(platform_actor, bri.integration_actor()); mod text; want boolean; had boolean;
+  previous text; ended integer := 0; p uuid;
+BEGIN
+ IF session_user NOT IN ('bri_integration_api','bri_customer_admin_api') THEN RAISE EXCEPTION 'integration:operation_not_permitted' USING ERRCODE='42501'; END IF;
+ FOREACH mod IN ARRAY ARRAY['knowledge','ai'] LOOP
+   want := (modules->>mod)::boolean;
+   SELECT m.enabled INTO had FROM bri.customer_modules m WHERE m.tenant_id=t AND m.module=mod FOR UPDATE;
+   IF coalesce(had,false) IS DISTINCT FROM want THEN
+     INSERT INTO bri.customer_modules AS m(tenant_id,module,enabled,changed_by) VALUES (t,mod,want,actor)
+     ON CONFLICT (tenant_id,module) DO UPDATE SET enabled=excluded.enabled, changed_by=excluded.changed_by, changed_at=clock_timestamp();
+     INSERT INTO bri.security_audit_events(tenant_id,actor_principal_id,subject_principal_id,event_type,outcome,request_id)
+     VALUES (t,actor,NULL,CASE WHEN want THEN 'platform.customer.module_enabled' ELSE 'platform.customer.module_disabled' END,'success',rid);
+   END IF;
+ END LOOP;
+ SELECT s.status INTO previous FROM bri.customer_service_state s WHERE s.tenant_id=t FOR UPDATE;
+ IF coalesce(previous,'active') <> svc THEN
+   INSERT INTO bri.customer_service_state AS s(tenant_id,status,reason,changed_by,changed_via)
+   VALUES (t,svc,why,platform_actor,via)
+   ON CONFLICT (tenant_id) DO UPDATE SET status=excluded.status, reason=excluded.reason, changed_by=excluded.changed_by,
+     changed_via=excluded.changed_via, changed_at=clock_timestamp();
+   INSERT INTO bri.customer_service_history(tenant_id,status,reason,changed_by,changed_via,operator,request_id)
+   VALUES (t,svc,why,platform_actor,via,operator,rid);
+   IF svc = 'suspended' THEN
+     FOR p IN SELECT m.principal_id FROM bri.auth_tenant_memberships m
+              WHERE m.tenant_id=t AND m.status='active'
+                AND NOT EXISTS (SELECT FROM bri.platform_superadmins g WHERE g.principal_id=m.principal_id AND g.status='active')
+                AND NOT EXISTS (SELECT FROM bri.auth_tenant_memberships o WHERE o.principal_id=m.principal_id AND o.status='active'
+                                AND o.tenant_id<>t AND NOT bri.customer_suspended(o.tenant_id))
+     LOOP
+       PERFORM bri.invalidate_security_sessions(p, actor, 'membership', rid, t);  -- organisation access withdrawn
+       ended := ended + 1;
+     END LOOP;
+   END IF;
+   INSERT INTO bri.security_audit_events(tenant_id,actor_principal_id,subject_principal_id,event_type,outcome,request_id)
+   VALUES (t,actor,NULL,CASE WHEN svc='suspended' THEN 'platform.customer.suspended' ELSE 'platform.customer.reactivated' END,'success',rid);
+ END IF;
+ RETURN ended;
+END $$;
+
+-- BRS entitlement revision (contract §7.3, §7.4).
+CREATE FUNCTION bri.integration_entitlements(rid uuid) RETURNS jsonb
+ LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+DECLARE r bri.integration_requests := bri.integration_request(rid, 'entitlements.sync'); t text := r.tenant_id;
+  cur bri.entitlement_revisions; rev integer; modules jsonb; svc text; why text; emergency integer; ack integer; ended integer;
+BEGIN
+ IF NOT EXISTS (SELECT FROM bri.commercial_links l WHERE l.tenant_id=t) THEN
+   IF EXISTS (SELECT FROM bri.tenants x WHERE x.tenant_id=t) THEN RAISE EXCEPTION 'integration:environment_not_linked' USING ERRCODE='P0002'; END IF;
+   RAISE EXCEPTION 'integration:environment_not_found' USING ERRCODE='P0002';
+ END IF;
+ modules := r.body->'modules'; svc := r.body->>'service_status'; why := nullif(btrim(coalesce(r.body->>'reason','')),'');
+ IF jsonb_typeof(r.body->'revision') <> 'number' OR jsonb_typeof(modules) <> 'object'
+ OR (SELECT array_agg(k ORDER BY k) FROM jsonb_object_keys(modules) k) <> ARRAY['ai','knowledge']
+ OR jsonb_typeof(modules->'knowledge') <> 'boolean' OR jsonb_typeof(modules->'ai') <> 'boolean'
+ OR svc IS NULL OR svc NOT IN ('active','suspended')
+ OR EXISTS (SELECT FROM jsonb_object_keys(r.body) k WHERE k NOT IN ('revision','modules','service_status','reason','acknowledge_emergency_revision'))
+ OR (why IS NOT NULL AND (char_length(why) NOT BETWEEN 3 AND 500 OR why ~ '[\x00-\x08\x0b-\x1f\x7f]'))
+ OR (r.body ? 'acknowledge_emergency_revision' AND jsonb_typeof(r.body->'acknowledge_emergency_revision') <> 'number') THEN
+   RAISE EXCEPTION 'integration:validation_failed' USING ERRCODE='22023';
+ END IF;
+ rev := (r.body->>'revision')::integer;
+ IF rev < 1 THEN RAISE EXCEPTION 'integration:validation_failed' USING ERRCODE='22023'; END IF;
+ ack := (r.body->>'acknowledge_emergency_revision')::integer;
+ PERFORM pg_advisory_xact_lock(hashtextextended('bri.entitlements:' || t, 0));
+ SELECT * INTO cur FROM bri.entitlement_revisions x WHERE x.tenant_id=t ORDER BY x.revision DESC LIMIT 1;
+ IF rev = cur.revision AND cur.modules = modules AND cur.service_status = svc THEN
+   RETURN jsonb_build_object('revision', rev, 'changed', false, 'applied_at', cur.applied_at, 'modules', cur.modules,
+                             'service_status', cur.service_status, 'sessions_ended', 0);
+ END IF;
+ IF rev <= cur.revision THEN
+   RAISE EXCEPTION 'integration:stale_revision' USING ERRCODE='55000',
+     HINT = jsonb_build_object('applied_revision', cur.revision,
+                               'reason', CASE WHEN rev = cur.revision THEN 'revision_content_differs' ELSE 'older_revision' END)::text;
+ END IF;
+ SELECT max(x.revision) INTO emergency FROM bri.entitlement_revisions x WHERE x.tenant_id=t AND x.source='emergency'
+   AND NOT EXISTS (SELECT FROM bri.entitlement_revisions k WHERE k.tenant_id=t AND k.acknowledged_emergency=x.revision);
+ IF emergency IS NOT NULL AND ack IS DISTINCT FROM emergency THEN
+   RAISE EXCEPTION 'integration:reconciliation_required' USING ERRCODE='55000', HINT = jsonb_build_object('emergency_revision', emergency)::text;
+ END IF;
+ IF ack IS NOT NULL AND emergency IS NULL THEN RAISE EXCEPTION 'integration:validation_failed' USING ERRCODE='22023'; END IF;
+ IF svc <> cur.service_status THEN
+   IF NOT 'bri.lifecycle.manage' = ANY (r.operator_permissions) THEN
+     RAISE EXCEPTION 'integration:operator_not_permitted' USING ERRCODE='42501';
+   END IF;
+   IF why IS NULL THEN RAISE EXCEPTION 'integration:validation_failed' USING ERRCODE='22023', HINT='{"fields":{"reason":"required to change service_status"}}'; END IF;
+ END IF;
+ ended := bri.apply_entitlement_state(t, modules, svc, coalesce(why, 'Entitlement revision ' || rev), 'integration', NULL, r.operator_name, rid);
+ INSERT INTO bri.entitlement_revisions(tenant_id,revision,source,modules,service_status,reason,acknowledged_emergency,operator,request_id)
+ VALUES (t,rev,'brs',modules,svc,why,ack,r.operator_name,rid);
+ INSERT INTO bri.security_audit_events(tenant_id,actor_principal_id,subject_principal_id,event_type,outcome,request_id)
+ VALUES (t,bri.integration_actor(),NULL,'platform.customer.entitlements_applied','success',rid);
+ RETURN jsonb_build_object('revision', rev, 'changed', true, 'applied_at', clock_timestamp(), 'modules', modules,
+                           'service_status', svc, 'sessions_ended', ended);
+END $$;
+
+-- Emergency revision by a BRI platform administrator on a linked customer (contract §7.4): authenticator within
+-- 60 minutes, a reason, the next revision number, marked for reconciliation in BRS.
+CREATE FUNCTION bri.apply_emergency_revision(t text, uid uuid, sid uuid, issuer text, totp timestamptz,
+ modules jsonb, svc text, why text, correlation uuid) RETURNS integer
+ LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+DECLARE actor uuid; cur bri.entitlement_revisions;
+BEGIN
+ IF session_user <> 'bri_customer_admin_api' OR correlation IS NULL OR svc NOT IN ('active','suspended')
+ OR jsonb_typeof(modules) <> 'object' OR (SELECT array_agg(k ORDER BY k) FROM jsonb_object_keys(modules) k) <> ARRAY['ai','knowledge']
+ OR jsonb_typeof(modules->'knowledge') <> 'boolean' OR jsonb_typeof(modules->'ai') <> 'boolean' THEN
+   RAISE EXCEPTION 'Emergency revision denied' USING ERRCODE='42501';
+ END IF;
+ why := btrim(coalesce(why,''));
+ IF char_length(why) NOT BETWEEN 3 AND 500 OR why ~ '[\x00-\x08\x0b-\x1f\x7f]' THEN
+   RAISE EXCEPTION 'Give a reason of 3 to 500 characters.' USING ERRCODE='22023';
+ END IF;
+ PERFORM set_config('bri.auth_user_id',uid::text,true), set_config('bri.correlation_id',correlation::text,true);
+ actor := bri.customer_lifecycle_actor(uid, sid, issuer, totp);
+ IF NOT EXISTS (SELECT FROM bri.commercial_links l WHERE l.tenant_id=t) THEN
+   RAISE EXCEPTION 'Emergency revisions apply to customers managed in BRS only' USING ERRCODE='55000';
+ END IF;
+ PERFORM pg_advisory_xact_lock(hashtextextended('bri.entitlements:' || t, 0));
+ SELECT * INTO cur FROM bri.entitlement_revisions x WHERE x.tenant_id=t ORDER BY x.revision DESC LIMIT 1;
+ PERFORM bri.apply_entitlement_state(t, modules, svc, why, 'emergency', actor, NULL, correlation);
+ INSERT INTO bri.entitlement_revisions(tenant_id,revision,source,modules,service_status,reason,operator,request_id)
+ VALUES (t,cur.revision+1,'emergency',modules,svc,why,'BRI platform administrator',correlation);
+ INSERT INTO bri.security_audit_events(tenant_id,actor_principal_id,subject_principal_id,event_type,outcome,request_id)
+ VALUES (t,actor,NULL,'platform.customer.emergency_revision','success',correlation);
+ RETURN cur.revision+1;
+END $$;
+
+REVOKE ALL ON FUNCTION bri.integration_actor(), bri.integration_environment(text), bri.integration_read(uuid), bri.integration_link(uuid),
+  bri.integration_provision(uuid), bri.apply_entitlement_state(text,jsonb,text,text,text,uuid,text,uuid),
+  bri.integration_entitlements(uuid), bri.apply_emergency_revision(text,uuid,uuid,text,timestamptz,jsonb,text,text,uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION bri.integration_read(uuid), bri.integration_link(uuid), bri.integration_provision(uuid),
+  bri.integration_entitlements(uuid) TO bri_integration_api;
+GRANT EXECUTE ON FUNCTION bri.apply_emergency_revision(text,uuid,uuid,text,timestamptz,jsonb,text,text,uuid) TO bri_customer_admin_api;
