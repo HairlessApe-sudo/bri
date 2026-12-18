@@ -1,6 +1,6 @@
 # BRI integration contract v1 (BRS Control Centre → BRI)
 
-**Version 1.1.1, 2026-12-18** (see the changelog at the end).
+**Version 1.1.2, 2026-12-18** (see the changelog at the end).
 - **Status:** published for implementation; BRI implementation in progress.
 - **Owners:**
   - BRI side: Claude (BRI repository);
@@ -175,7 +175,7 @@ Treat a timeout or connection loss after sending as **outcome unknown**: retry w
   - If the password was lost, issue new sign-in details (§7.6) with a new Idempotency-Key.
 - **Same key, different digest:** `409 idempotency_conflict`.
 - **Provisioning is also idempotent on `brs_environment_ref`:** repeating it with the same customer and name returns the existing environment (200).
-- **Entitlements are also idempotent on `revision`:** the same revision with identical content returns 200 with `"changed": false`.
+- **Entitlements are also idempotent on `revision`** (§7.3), independently of the Idempotency-Key.
 
 ## 7. Operations
 
@@ -184,7 +184,7 @@ All paths are under `/integration/v1`. `{tenant_id}` is BRI's tenant id from the
 ### 7.1 `GET /capabilities` (`bri.customers.read`)
 
 ```json
-{"contract":"bri-integration-v1","contract_version":"1.0.0","product":"bri",
+{"contract":"bri-integration-v1","contract_version":"1.1.2","product":"bri",
  "capabilities":["environments.provision","environments.link","entitlements.sync","lifecycle.suspend",
                  "onboarding.administrators","onboarding.activation","onboarding.recovery"],
  "modules":[{"key":"knowledge","label":"Knowledge library"},{"key":"ai","label":"BRI AI"}],
@@ -259,7 +259,17 @@ Permission `bri.entitlements.manage`, plus `bri.lifecycle.manage` when `service_
 ```
 
 - **Full state, not a delta.** `modules` must list every module from capabilities.
-- **`revision`:** integer, monotonic per environment. It must be greater than the applied revision (else `409 stale_revision`). Gaps are allowed.
+- **`revision`:** integer ≥ 1, monotonic per environment. Gaps are allowed. BRI compares it with the applied revision:
+
+| Request | Result |
+|---|---|
+| `revision` > applied | Applied; **200** with `"changed": true` (or `false` if the state already matched) |
+| `revision` = applied **and** `modules` and `service_status` identical to what was applied | Identical replay: **200** with `"changed": false`, nothing done, no new audit entry. This holds whatever the Idempotency-Key, so a lost response may also be resolved by re-sending the same revision |
+| `revision` = applied **but** different content | **409 `stale_revision`**, `details: {"applied_revision": n, "reason": "revision_content_differs"}`. A revision number is never reused for different content; send a higher revision |
+| `revision` < applied | **409 `stale_revision`**, `details: {"applied_revision": n, "reason": "older_revision"}` |
+
+  - `reason` and `acknowledge_emergency_revision` are not part of the content comparison.
+  - `capabilities.contract_version` reports the contract version BRI implements.
 - **`reason`:** required (3–500 characters) when `service_status` differs from the applied one; recorded in BRI's history.
 - **Suspension** (`active` → `suspended`):
   - blocks the BRI environment for everyone, on the website and the API;
@@ -376,6 +386,7 @@ brs-test-1
 
 ## 10. Changelog
 
+- **1.1.2 (2026-12-18):** the capabilities example reports `contract_version` `1.1.2`. §7.3 defines precisely: an identical replay of the applied revision gives 200 `changed: false`; the same revision with different content, or an older revision, gives `409 stale_revision` with `details.reason` (`revision_content_differs`, `older_revision`). No wire change.
 - **1.1.1 (2026-12-18):** §7.7 no longer defines a confirmation endpoint. Administrators confirm themselves in BRI when they finish setup (existing rule); BRS reads `confirmed`. Nothing else changes.
 - **1.1.0 (2026-12-18), Owner security clarifications:**
   1. Mutations require MFA within 60 minutes; reads keep the 12-hour staff session window or the reconciliation-service assertion (§4, §4.2).
