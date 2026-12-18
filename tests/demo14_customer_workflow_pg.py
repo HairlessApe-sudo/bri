@@ -112,6 +112,77 @@ def install_0013(migration):
     migration.execute((FOLDER / '0009_platform_customer_insight_readback.sql').read_text(), prepare=False)
 
 
+def integration_verification(cluster, migration):
+    """R5-3: the database verifies BRS-signed requests itself (contract 1.1 §3-§4)."""
+    import base64
+    import hashlib
+    import json as _json
+    from datetime import datetime, timedelta, timezone
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    b64 = lambda b: base64.urlsafe_b64encode(b).rstrip(b'=').decode()
+    key = Ed25519PrivateKey.from_private_bytes(hashlib.sha256(b'bri-integration-contract-v1 test key A').digest())
+    public = key.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+    migration.execute("SELECT bri.register_integration_key('brs-test-1', %s, bri.integration_operations(), 30)", (b64(public),))
+    api = cluster.connect('bri_integration_api')
+    now = lambda: datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+
+    def operator(**extra):
+        return b64(_json.dumps({'sub': 'op-1', 'name': 'Test Operator', 'aal': 'aal2', 'mfa_at': now(),
+                                'permissions': ['bri.customers.read', 'bri.entitlements.manage'], **extra}).encode())
+
+    def signed(method, path, body=b'', idem=None, op=None, ts=None, sign_body=None):
+        op = op or operator()
+        ts = ts or now()
+        nonce = b64(os.urandom(16))
+        canonical = '\n'.join(['BRI-INTEGRATION-V1', method, path, '', ts, nonce, idem or '', 'brs-test-1',
+                               hashlib.sha256(op.encode()).hexdigest(), hashlib.sha256(sign_body if sign_body is not None else body).hexdigest()])
+        return ('brs-test-1', ts, nonce, idem, method, path, '[]', op, body, b64(key.sign(canonical.encode())))
+
+    def verify(args):
+        with api.transaction():
+            return api.execute('SELECT * FROM bri.integration_verify(%s,%s,%s,%s,%s,%s,%s::jsonb,%s,%s,%s)', args).fetchone()
+
+    def refused(args, code):
+        try:
+            verify(args)
+        except psycopg.Error as exc:
+            assert f'integration:{code}' in str(exc), (code, str(exc))
+            return
+        raise AssertionError(f'{code} expected')
+
+    request = signed('GET', '/integration/v1/capabilities')
+    assert verify(request)[1] == 'capabilities'
+    refused(request, 'nonce_reused')
+    body = b'{"revision":1,"modules":{"knowledge":true,"ai":false},"service_status":"active"}'
+    idem = str(uuid4())
+    path = '/integration/v1/environments/tenant-x01/entitlements'
+    assert verify(signed('PUT', path, body, idem))[1:] == ('entitlements.sync', 'tenant-x01')
+    refused(signed('PUT', path, body.replace(b'true', b'false'), idem, sign_body=body), 'invalid_signature')
+    old = (datetime.now(timezone.utc) - timedelta(minutes=61)).strftime('%Y-%m-%dT%H:%M:%SZ')
+    refused(signed('PUT', path, body, idem, op=operator(mfa_at=old)), 'operator_mfa_stale')
+    assert verify(signed('GET', '/integration/v1/environments/tenant-x01', op=operator(mfa_at=old)))[1] == 'environments.read'
+    refused(signed('POST', '/integration/v1/environments', b'{}', idem), 'operator_not_permitted')
+    service = b64(_json.dumps({'sub': 'service:brs-reconciliation', 'name': 'BRS reconciliation', 'aal': 'service',
+                               'permissions': ['bri.customers.read']}).encode())
+    assert verify(signed('GET', '/integration/v1/environments/tenant-x01', op=service))[1] == 'environments.read'
+    refused(signed('PUT', path, body, idem, op=service), 'operator_invalid')
+    late = (datetime.now(timezone.utc) - timedelta(minutes=6)).strftime('%Y-%m-%dT%H:%M:%SZ')
+    refused(signed('GET', '/integration/v1/capabilities', ts=late), 'timestamp_out_of_range')
+    other = Ed25519PrivateKey.generate()
+    forged = list(signed('GET', '/integration/v1/capabilities'))
+    forged[-1] = b64(other.sign(b'anything'))
+    refused(tuple(forged), 'invalid_signature')
+    # The integration login can execute nothing else.
+    try:
+        with api.transaction():
+            api.execute("SELECT bri.register_integration_key('brs-evil', %s, bri.integration_operations(), 30)", (b64(public),))
+        raise AssertionError('key registration by the integration login')
+    except psycopg.errors.InsufficientPrivilege:
+        pass
+    api.close()
+
+
 def install_0014(migration):
     with migration.transaction():
         migration.execute((FOLDER / '0014_commercial_integration.sql').read_text(), prepare=False)
@@ -1025,7 +1096,13 @@ def qualify():
                           'prepares a replacement administrator; all of it is in the administrative history')
 
             # --- DB-7 (0014): customer suspension and reactivation ---
+            owner.execute('CREATE ROLE bri_integration_api LOGIN NOINHERIT')
             install_0014(migration)
+            integration_verification(cluster, migration)
+            checks.append('R5-3. the database verifies BRS-signed requests itself: a valid signature passes; a replayed nonce, a '
+                          'changed body, a forged signature or a late timestamp is refused; a change needs MFA within 60 minutes '
+                          '(reads within 12 hours, or the reconciliation service for reads only); the permission must be signed; the '
+                          'integration login cannot register keys')
             os.environ['BRI_CUSTOMER_SUSPENSION'] = 'qualified'
             records_before = owner.execute('SELECT count(*) FROM bri.library_records WHERE tenant_id=%s', (T,)).fetchone()[0]
             people_before = owner.execute("SELECT count(*) FROM bri.auth_tenant_memberships WHERE tenant_id=%s", (T,)).fetchone()[0]
